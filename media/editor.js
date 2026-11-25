@@ -1724,26 +1724,6 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         releaseTocBodyMinWidthIfWide();
         tocManager.setTranscriptVisible(visible);
         scheduleEditorOverflowStateUpdate();
-    }, text => {
-        if (compositionUpdateGate.composing || compositionUpdateGate.finalizing) return;
-        const selection = captureEditorSelection(editor, node => domUtils.getCaretAnchorOffset(node), lastEditorSelection);
-        if (selection) {
-            restoreSwitchedEditorSelection(selection);
-        } else {
-            editor.focus();
-            const range = document.createRange();
-            range.selectNodeContents(editor);
-            range.collapse(false);
-            window.getSelection().removeAllRanges();
-            window.getSelection().addRange(range);
-        }
-        if (!editor.contains(window.getSelection()?.anchorNode) || toolbarManager.isSelectionOnReadOnlyObject()) return;
-        typingUndoGroup.break();
-        stateManager.saveState();
-        if (insertPlainTextWithLineBreaksAtSelection(text, { lineBreakMode: 'soft' })) {
-            notifyChange();
-            stateManager.commitStateAfterChange();
-        }
     }, revealTranscription);
     function revealTranscription({ load = true, focus = true } = {}) {
         const { collapsed, preferredWidth, bodyMinWidth } = transcriptLayout;
@@ -1847,7 +1827,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         onInsertMath: () => mathManager.insert(),
         canInsertMath: () => mathManager.canInsert(),
         onInsertMathBlock: () => insertMathBlock(),
-        onTranscribe: () => transcriptPanel.onToolbarClick(),
+        onTranscribe: event => transcriptPanel.onToolbarClick(event),
         onOpenSettings: () => openManulDownSettings(),
         onExportHtml: () => vscode.postMessage({ type: 'exportHtml' }),
         onExportPdf: () => vscode.postMessage({ type: 'openPdfPreview' }),
@@ -24835,6 +24815,9 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 break;
             case 'transcriptionTime':
                 transcriptPanel.tick(message.elapsedMs);
+                break;
+            case 'clipboardWriteResult':
+                transcriptPanel.clipboardResult(message);
                 break;
             case 'init':
                 applySettings(message.settings);

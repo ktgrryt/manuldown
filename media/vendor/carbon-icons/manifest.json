@@ -34,6 +34,7 @@
     "microphone": "svg/32/microphone.svg",
     "pause": "svg/16/pause.svg",
     "play--filled": "svg/16/play--filled.svg",
-    "stop--filled": "svg/16/stop--filled.svg"
+    "stop--filled": "svg/16/stop--filled.svg",
+    "trash-can": "svg/32/trash-can.svg"
   }
 }

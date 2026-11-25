@@ -37,7 +37,7 @@
     "colors": [
       {
         "id": "manulDown.recordingForeground",
-        "description": "Foreground color of the active recording icon in the ManulDown toolbar.",
+        "description": "Foreground color of active recording indicators in ManulDown.",
         "defaults": {
           "dark": "#F87171",
           "light": "#B4232B",

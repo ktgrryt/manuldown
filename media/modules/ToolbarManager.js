@@ -109,7 +109,7 @@ export class ToolbarManager {
                 e.preventDefault();
                 if (button.disabled) return;
                 const command = button.getAttribute('data-command');
-                this.executeCommand(command);
+                this.executeCommand(command, e);
                 // ダイアログを開くコマンドはダイアログ側でフォーカスを管理するため、ここではスキップ
                 if (shouldRefocusEditor(command)) {
                     setTimeout(() => this.editor.focus(), 0);
@@ -276,7 +276,7 @@ export class ToolbarManager {
             event.preventDefault();
             if (item.disabled) return;
             if (command !== 'export') this.closeOverflowMenu({ restoreSelection: true });
-            this.executeCommand(command);
+            this.executeCommand(command, event);
             if (shouldRefocusEditor(command)) setTimeout(() => this.editor.focus(), 0);
         });
         return item;
@@ -495,7 +495,7 @@ export class ToolbarManager {
      * フォーマットコマンドを実行
      * @param {string} command - 実行するコマンド
      */
-    executeCommand(command) {
+    executeCommand(command, event) {
         if (command === 'export') {
             if (this.overflowMenu?.hidden) this.openOverflowMenu();
             // Clicking Export moves focus into the submenu if it opened on hover.
@@ -516,7 +516,7 @@ export class ToolbarManager {
             return;
         }
         if (command === 'transcribe') {
-            this.onTranscribe?.();
+            this.onTranscribe?.(event);
             return;
         }
         if (command === 'settings') {
