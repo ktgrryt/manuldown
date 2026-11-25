@@ -30,6 +30,10 @@
     "page-break": "svg/32/page-break.svg",
     "undo": "svg/32/undo.svg",
     "redo": "svg/32/redo.svg",
-    "renew": "svg/32/renew.svg"
+    "renew": "svg/32/renew.svg",
+    "microphone": "svg/32/microphone.svg",
+    "pause": "svg/16/pause.svg",
+    "play--filled": "svg/16/play--filled.svg",
+    "stop--filled": "svg/16/stop--filled.svg"
   }
 }

@@ -65,7 +65,7 @@ export class TableOfContentsManager {
         }
         this.editor.addEventListener('scroll', this.onScroll, { passive: true });
 
-        if (!this.enabled) {
+        if (!this.enabled && !this.transcriptVisible) {
             this.hide();
             return;
         }
@@ -82,7 +82,7 @@ export class TableOfContentsManager {
         const nextEnabled = Boolean(enabled);
         if (this.enabled === nextEnabled) return;
         this.enabled = nextEnabled;
-        if (!this.enabled) {
+        if (!this.enabled && !this.transcriptVisible) {
             this.hide();
             return;
         }
@@ -92,6 +92,11 @@ export class TableOfContentsManager {
     /**
      * 目次を非表示にする
      */
+    setTranscriptVisible(visible) {
+        this.transcriptVisible = visible;
+        this.update();
+    }
+
     hide() {
         this.cancelPendingReveal();
         this.tocContainer.classList.add('hidden');
@@ -106,7 +111,12 @@ export class TableOfContentsManager {
     update() {
         this.cancelPendingReveal();
 
-        if (!this.enabled) {
+        if (this.transcriptVisible) {
+            this.tocContainer.classList.remove('hidden', 'no-headings');
+            this.setTocVisibleState(true);
+            return;
+        }
+        if (!this.enabled && !this.transcriptVisible) {
             this.hide();
             return;
         }
@@ -304,6 +314,7 @@ export class TableOfContentsManager {
 
     setTocVisibleState(visible) {
         document.body.dataset.tocVisible = visible ? 'true' : 'false';
+        this.tocContainer.inert = !visible || this.tocContainer.clientWidth === 0;
     }
 
     normalizeScrollDuration(duration) {

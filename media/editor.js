@@ -4,6 +4,7 @@ import { StateManager } from './modules/StateManager.js';
 import { ListManager } from './modules/ListManager.js';
 import { MarkdownConverter } from './modules/MarkdownConverter.js';
 import { MermaidViewer } from './modules/MermaidViewer.js';
+import { TranscriptPanel } from './modules/TranscriptPanel.js';
 import { ToolbarManager } from './modules/ToolbarManager.js';
 import { SearchManager } from './modules/SearchManager.js';
 import { createMarkdownClipboardHtml } from './modules/MarkdownClipboard.js';
@@ -123,6 +124,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
 
     const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
     const TOC_PANEL_DEFAULT_WIDTH = 150;
+    const TRANSCRIPT_PANEL_DEFAULT_WIDTH = 300;
     const TOC_PANEL_MIN_WIDTH = 0;
     const TOC_PANEL_MAX_WIDTH = 480;
     const TOC_SCROLL_DURATION_MS = 120;
@@ -137,9 +139,9 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     const SOFT_LINE_BREAK_ATTRIBUTE = 'data-mdw-soft-break';
     const INLINE_CODE_RIGHT_CARET_ANCHOR = '\u200B';
 
-    function normalizeTocPanelWidth(value) {
+    function normalizeTocPanelWidth(value, defaultWidth = TOC_PANEL_DEFAULT_WIDTH) {
         if (typeof value !== 'number' || !Number.isFinite(value)) {
-            return TOC_PANEL_DEFAULT_WIDTH;
+            return defaultWidth;
         }
         return Math.max(TOC_PANEL_MIN_WIDTH, Math.min(TOC_PANEL_MAX_WIDTH, Math.round(value)));
     }
@@ -149,7 +151,6 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         toolbarVisible: initialSettings.toolbarVisible !== false,
         toolbarItems: initialSettings.toolbarItems,
         tocEnabled: initialSettings.tocEnabled !== false,
-        tocPanelWidth: normalizeTocPanelWidth(initialSettings.tocPanelWidth),
         useVsCodeCtrlP: initialSettings.useVsCodeCtrlP !== false,
         listDashStyle: initialSettings.listDashStyle === true,
         calloutDefaultService: resolveCalloutService(initialSettings.calloutDefaultService),
@@ -1544,26 +1545,29 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     // collapsed panel is a choice for this editor, so both live in the
     // Webview state (kept while the tab is hidden), not in the shared
     // settings.
-    const readTocLayoutState = () => {
-        const state = vscode.getState() || {};
-        const bodyMinWidth = state.tocBodyMinWidth;
-        return {
-            bodyMinWidth: typeof bodyMinWidth === 'number' && Number.isFinite(bodyMinWidth) && bodyMinWidth >= 0
-                ? Math.round(bodyMinWidth)
-                : null,
-            collapsed: state.tocCollapsed === true
-        };
+    const storedPanelState = vscode.getState() || {};
+    const readBodyMinWidth = width => Number.isFinite(width) && width >= 0 ? Math.round(width) : null;
+    const outlineLayout = {
+        preferredWidth: normalizeTocPanelWidth(initialSettings.tocPanelWidth),
+        bodyMinWidth: readBodyMinWidth(storedPanelState.tocBodyMinWidth),
+        collapsed: storedPanelState.tocCollapsed === true
     };
-    const storedTocLayout = readTocLayoutState();
-    let tocBodyMinWidth = storedTocLayout.bodyMinWidth;
-    let tocCollapsed = storedTocLayout.collapsed;
+    const transcriptLayout = {
+        preferredWidth: normalizeTocPanelWidth(storedPanelState.transcriptPanelWidth, TRANSCRIPT_PANEL_DEFAULT_WIDTH),
+        bodyMinWidth: readBodyMinWidth(storedPanelState.transcriptBodyMinWidth),
+        collapsed: storedPanelState.transcriptCollapsed === true
+    };
+    let panelLayout = outlineLayout;
 
-    const saveTocLayoutState = () => {
+    const savePanelLayout = (widthChanged = false) => {
         const state = vscode.getState() || {};
-        if ((state.tocBodyMinWidth ?? null) === tocBodyMinWidth && (state.tocCollapsed === true) === tocCollapsed) {
-            return;
+        if (panelLayout === transcriptLayout) {
+            vscode.setState({ ...state, transcriptPanelWidth: panelLayout.preferredWidth,
+                transcriptBodyMinWidth: panelLayout.bodyMinWidth, transcriptCollapsed: panelLayout.collapsed });
+        } else {
+            vscode.setState({ ...state, tocBodyMinWidth: panelLayout.bodyMinWidth, tocCollapsed: panelLayout.collapsed });
+            if (widthChanged) vscode.postMessage({ type: 'tocPanelWidthChanged', width: panelLayout.preferredWidth });
         }
-        vscode.setState({ ...state, tocBodyMinWidth, tocCollapsed });
     };
 
     // The editor spans the Webview: the width editor.css reads as 100vw.
@@ -1574,16 +1578,23 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     // (see TocPanelLayout.js), so the panel follows the editor edge in the
     // same layout as the body.
     // A collapsed panel keeps its chosen width to come back to.
-    const getTocPreferredWidth = () => (tocCollapsed ? 0 : settingsState.tocPanelWidth);
+    const getTocPreferredWidth = () => (panelLayout.collapsed ? 0 : panelLayout.preferredWidth);
+    const getPanelBodyMinWidth = () => {
+        const bodyMinWidth = getTocBodyMinWidth(panelLayout.bodyMinWidth);
+        // Keep both the transcript and the document reachable in a narrow editor group.
+        return panelLayout === transcriptLayout
+            ? Math.min(bodyMinWidth, Math.round(getTocLayoutContainerWidth() * 0.4))
+            : bodyMinWidth;
+    };
 
     const applyTocPanelWidth = () => {
         document.body.style.setProperty('--toc-preferred-width', `${getTocPreferredWidth()}px`);
-        document.body.style.setProperty('--toc-body-min-width', `${getTocBodyMinWidth(tocBodyMinWidth)}px`);
+        document.body.style.setProperty('--toc-body-min-width', `${getPanelBodyMinWidth()}px`);
     };
     applyTocPanelWidth();
 
     const getRenderedTocPanelWidth = () =>
-        fitTocPanelWidth(getTocLayoutContainerWidth(), getTocPreferredWidth(), tocBodyMinWidth);
+        fitTocPanelWidth(getTocLayoutContainerWidth(), getTocPreferredWidth(), getPanelBodyMinWidth());
 
     // Applies a width chosen by dragging or with the keyboard, which also
     // opens a collapsed panel. When that leaves the body narrower than
@@ -1591,20 +1602,20 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     // width.
     const setTocPanelWidthFromUser = (width) => {
         const nextWidth = normalizeTocPanelWidth(width);
-        if (tocCollapsed && nextWidth === 0) {
+        if (panelLayout.collapsed && nextWidth === 0) {
             return false;
         }
         const nextBodyMinWidth = fitTocBodyMinWidth(getTocLayoutContainerWidth(), nextWidth);
         if (
-            !tocCollapsed &&
-            nextWidth === settingsState.tocPanelWidth &&
-            nextBodyMinWidth === tocBodyMinWidth
+            !panelLayout.collapsed &&
+            nextWidth === panelLayout.preferredWidth &&
+            nextBodyMinWidth === panelLayout.bodyMinWidth
         ) {
             return false;
         }
-        tocCollapsed = false;
-        settingsState.tocPanelWidth = nextWidth;
-        tocBodyMinWidth = nextBodyMinWidth;
+        panelLayout.collapsed = false;
+        panelLayout.preferredWidth = nextWidth;
+        panelLayout.bodyMinWidth = nextBodyMinWidth;
         applyTocPanelWidth();
         scheduleEditorOverflowStateUpdate();
         return true;
@@ -1616,13 +1627,13 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     const releaseTocBodyMinWidthIfWide = () => {
         const nextBodyMinWidth = releaseTocBodyMinWidth(
             getTocLayoutContainerWidth(),
-            settingsState.tocPanelWidth,
-            tocBodyMinWidth
+            panelLayout.preferredWidth,
+            panelLayout.bodyMinWidth
         );
-        if (nextBodyMinWidth === tocBodyMinWidth) return;
-        tocBodyMinWidth = nextBodyMinWidth;
+        if (nextBodyMinWidth === panelLayout.bodyMinWidth) return;
+        panelLayout.bodyMinWidth = nextBodyMinWidth;
         applyTocPanelWidth();
-        saveTocLayoutState();
+        savePanelLayout();
     };
     releaseTocBodyMinWidthIfWide();
 
@@ -1638,22 +1649,20 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             document.body.classList.remove('toc-fitting');
         }, 200);
         releaseTocBodyMinWidthIfWide();
+        if (panelLayout === transcriptLayout) applyTocPanelWidth();
     });
 
     // Double-clicking the panel edge collapses the panel or brings it back
     // (see toggleTocPanelCollapsed). It switches at once, without the
     // transitions on positions derived from the panel width.
     const toggleTocPanel = () => {
-        const previousWidth = settingsState.tocPanelWidth;
+        const previousWidth = panelLayout.preferredWidth;
         const next = toggleTocPanelCollapsed({
+            ...panelLayout,
             containerWidth: getTocLayoutContainerWidth(),
-            preferredWidth: settingsState.tocPanelWidth,
-            bodyMinWidth: tocBodyMinWidth,
-            collapsed: tocCollapsed
-        }, TOC_PANEL_DEFAULT_WIDTH);
-        settingsState.tocPanelWidth = next.preferredWidth;
-        tocBodyMinWidth = next.bodyMinWidth;
-        tocCollapsed = next.collapsed;
+            effectiveBodyMinWidth: getPanelBodyMinWidth()
+        }, panelLayout === transcriptLayout ? TRANSCRIPT_PANEL_DEFAULT_WIDTH : TOC_PANEL_DEFAULT_WIDTH);
+        Object.assign(panelLayout, next);
 
         document.body.classList.add('toc-fitting');
         applyTocPanelWidth();
@@ -1662,13 +1671,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             document.body.classList.remove('toc-fitting');
         }
         scheduleEditorOverflowStateUpdate();
-        saveTocLayoutState();
-        if (settingsState.tocPanelWidth !== previousWidth) {
-            vscode.postMessage({
-                type: 'tocPanelWidthChanged',
-                width: settingsState.tocPanelWidth
-            });
-        }
+        savePanelLayout(panelLayout.preferredWidth !== previousWidth);
     };
 
     const isTocVisible = () => document.body.dataset.tocVisible === 'true';
@@ -1723,6 +1726,41 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         enabled: settingsState.tocEnabled,
         scrollDuration: TOC_SCROLL_DURATION_MS
     });
+    const transcriptPanel = new TranscriptPanel(vscode, visible => {
+        panelLayout = visible ? transcriptLayout : outlineLayout;
+        applyTocPanelWidth();
+        releaseTocBodyMinWidthIfWide();
+        tocManager.setTranscriptVisible(visible);
+        scheduleEditorOverflowStateUpdate();
+    }, text => {
+        if (compositionUpdateGate.composing || compositionUpdateGate.finalizing) return;
+        const selection = captureEditorSelection(editor, node => domUtils.getCaretAnchorOffset(node), lastEditorSelection);
+        if (selection) {
+            restoreSwitchedEditorSelection(selection);
+        } else {
+            editor.focus();
+            const range = document.createRange();
+            range.selectNodeContents(editor);
+            range.collapse(false);
+            window.getSelection().removeAllRanges();
+            window.getSelection().addRange(range);
+        }
+        if (!editor.contains(window.getSelection()?.anchorNode) || toolbarManager.isSelectionOnReadOnlyObject()) return;
+        typingUndoGroup.break();
+        stateManager.saveState();
+        if (insertPlainTextWithLineBreaksAtSelection(text, { lineBreakMode: 'soft' })) {
+            notifyChange();
+            stateManager.commitStateAfterChange();
+        }
+    }, revealTranscription);
+    function revealTranscription({ load = true, focus = true } = {}) {
+        const reopen = transcriptLayout.collapsed || transcriptLayout.preferredWidth === 0;
+        transcriptLayout.collapsed = false;
+        if (transcriptLayout.preferredWidth === 0) transcriptLayout.preferredWidth = TRANSCRIPT_PANEL_DEFAULT_WIDTH;
+        transcriptPanel.show(true, load);
+        if (reopen) savePanelLayout();
+        if (focus) document.getElementById('transcript-title').focus({ preventScroll: true });
+    }
     const inlineTocManager = new InlineTocManager(editor, {
         isMac,
         getCaretRect: range => cursorManager._getCaretRect(range),
@@ -1808,6 +1846,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         onInsertMath: () => mathManager.insert(),
         canInsertMath: () => mathManager.canInsert(),
         onInsertMathBlock: () => insertMathBlock(),
+        onTranscribe: () => transcriptPanel.onToolbarClick(),
         onOpenSettings: () => openManulDownSettings(),
         onExportHtml: () => vscode.postMessage({ type: 'exportHtml' }),
         onExportPdf: () => vscode.postMessage({ type: 'openPdfPreview' }),
@@ -2011,7 +2050,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             settingsState.tocEnabled = nextSettings.tocEnabled;
         }
         if (typeof nextSettings.tocPanelWidth === 'number') {
-            settingsState.tocPanelWidth = normalizeTocPanelWidth(nextSettings.tocPanelWidth);
+            outlineLayout.preferredWidth = normalizeTocPanelWidth(nextSettings.tocPanelWidth);
         }
         if (typeof nextSettings.useVsCodeCtrlP === 'boolean') {
             settingsState.useVsCodeCtrlP = nextSettings.useVsCodeCtrlP;
@@ -18557,18 +18596,12 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 const shouldCommit = commit && tocResizeState.changed;
                 tocResizeState = null;
                 document.body.classList.remove('toc-resizing');
-                if (shouldCommit) {
-                    saveTocLayoutState();
-                    vscode.postMessage({
-                        type: 'tocPanelWidthChanged',
-                        width: settingsState.tocPanelWidth
-                    });
-                }
+                if (shouldCommit) savePanelLayout(true);
             };
 
             tocResizer.addEventListener('mousedown', (e) => {
                 if (e.button !== 0) return;
-                if (!settingsState.tocEnabled || !isTocVisible()) return;
+                if (!isTocVisible()) return;
 
                 hideImageResizeOverlay();
                 clearImageSelectionForLayoutResize();
@@ -18604,7 +18637,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
 
             tocResizer.addEventListener('dblclick', (e) => {
                 if (e.button !== 0) return;
-                if (!settingsState.tocEnabled || !isTocVisible()) return;
+                if (!isTocVisible()) return;
                 hideImageResizeOverlay();
                 clearImageSelectionForLayoutResize();
                 toggleTocPanel();
@@ -18622,7 +18655,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             window.addEventListener('blur', () => stopTocResize(true));
 
             tocResizer.addEventListener('keydown', (e) => {
-                if (!settingsState.tocEnabled || !isTocVisible()) return;
+                if (!isTocVisible()) return;
                 const step = e.shiftKey ? 24 : 12;
                 const key = e.key;
                 let delta = 0;
@@ -18643,11 +18676,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                     return;
                 }
 
-                saveTocLayoutState();
-                vscode.postMessage({
-                    type: 'tocPanelWidthChanged',
-                    width: settingsState.tocPanelWidth
-                });
+                savePanelLayout(true);
 
                 e.preventDefault();
                 e.stopPropagation();
@@ -24757,6 +24786,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         setupEditor();
         tableManager.wrapTables();
         tocManager.setup();
+        if (vscode.getState()?.transcriptView) transcriptPanel.show(true);
 
         document.addEventListener('selectionchange', () => {
             const selection = window.getSelection();
@@ -24790,6 +24820,21 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         }
 
         switch (message.type) {
+            case 'openTranscription':
+                transcriptPanel.openRecorder();
+                break;
+            case 'showRecording':
+                revealTranscription();
+                break;
+            case 'transcriptionHistory':
+                transcriptPanel.menu.history(message);
+                break;
+            case 'transcriptionState':
+                if (transcriptPanel.render(message)) toolbarManager.updateOverflowLayout();
+                break;
+            case 'transcriptionTime':
+                transcriptPanel.tick(message.elapsedMs);
+                break;
             case 'init':
                 applySettings(message.settings);
                 pendingInitialSelection = message.selection || null;

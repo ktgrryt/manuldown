@@ -1,0 +1,341 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+const { randomUUID } = require('node:crypto');
+const { AudioWindows, wave } = require('../out/transcription/Audio');
+const { applyResult, saveMarkdown, SessionStore, transcriptText } = require('../out/transcription/Sessions');
+const { Recording } = require('../out/transcription/Recording');
+const { Assets, trustedDownload } = require('../out/transcription/Assets');
+
+const draft = document => ({ id: randomUUID(), document, created: Date.now(), elapsedMs: 0,
+    source: 'mic', model: 'base', completed: false, entries: [] });
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const tone = ms => {
+    const samples = Buffer.alloc(ms * 32);
+    for (let i = 0; i < samples.length; i += 2) samples.writeInt16LE(Math.round(1500 * Math.sin(i * 0.13)), i);
+    return samples;
+};
+async function temp(t) {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'manuldown-audio-test-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    return dir;
+}
+
+test('continuous speech is visible before stop and every input sample belongs to exactly one final window', () => {
+    const source = tone(17531);
+    const jobs = [];
+    const stream = new AudioWindows(job => jobs.push(job));
+    // Exercise split Int16 samples and 20 ms frames at pipe boundaries.
+    for (let i = 0; i < source.length; i += 2503) stream.push(source.subarray(i, i + 2503));
+    assert.equal(jobs[0].final, false);
+    assert.equal(jobs[0].endMs, 4000);
+    assert.ok(jobs.some(job => job.final));
+    stream.flush();
+    assert.equal(stream.elapsedMs, 17531);
+    const finals = jobs.filter(job => job.final);
+    assert.deepEqual(Buffer.concat(finals.map(job => job.pcm)), source);
+    assert.equal(finals.at(-1).endMs, 17531);
+});
+
+test('a quiet boundary finalizes speech, silence advances the timeline and tail WAV is padded just for inference', () => {
+    const jobs = [];
+    const stream = new AudioWindows(job => jobs.push(job));
+    stream.push(Buffer.alloc(4000 * 32));
+    stream.push(Buffer.concat([tone(3500), Buffer.alloc(500 * 32)]));
+    stream.push(tone(120));
+    stream.flush();
+    assert.deepEqual(jobs.map(j => [j.startMs, j.endMs, j.final]), [[4000, 8000, true], [8000, 8120, true]]);
+    const wav = wave(jobs[1].pcm);
+    assert.equal(wav.readUInt32LE(24), 16000);
+    assert.equal(wav.readUInt32LE(40), 32000);
+    assert.deepEqual(wav.subarray(44, 44 + jobs[1].pcm.length), jobs[1].pcm);
+});
+
+test('only a partial result can be revised, including a final empty hypothesis', () => {
+    const session = draft('file:///report.md');
+    const entry = { sessionId: session.id, startMs: 0, endMs: 4000, text: 'first', final: false };
+    applyResult(session, entry);
+    applyResult(session, { ...entry, endMs: 6000, text: 'finished', final: true });
+    assert.equal(transcriptText(session), '[0:00] Mic: finished');
+    assert.throws(() => applyResult(session, entry));
+    applyResult(session, { ...entry, startMs: 6000, endMs: 6200 });
+    applyResult(session, { ...entry, startMs: 6000, endMs: 6200, text: '', final: true });
+    assert.equal(session.entries.length, 1);
+});
+
+test('speech from different inputs can overlap and revisions affect only their own input', () => {
+    const session = { ...draft('file:///meeting.md'), source: 'both' };
+    const entry = { sessionId: session.id, startMs: 2000, endMs: 6000, final: false };
+    applyResult(session, { ...entry, source: 'system', text: 'remote draft' });
+    applyResult(session, { ...entry, source: 'mic', startMs: 1000, text: 'local draft' });
+    applyResult(session, { ...entry, source: 'system', final: true, text: 'remote' });
+    applyResult(session, { ...entry, source: 'mic', startMs: 1000, final: true, text: '' });
+    assert.equal(transcriptText(session), '[0:02] System: remote');
+    assert.throws(() => applyResult(session, { ...entry, source: 'system', startMs: 3000 }), /committed speech/);
+    assert.equal(transcriptText({ ...session, entries: [{ ...entry, text: 'legacy mix' }] }), '[0:02] Mixed audio: legacy mix');
+});
+
+test('stereo capture preserves both inputs through partial recognition, pause, resume and Markdown export', async t => {
+    const session = { ...draft('file:///meeting.md'), source: 'both' };
+    const stereo = (mic, system) => {
+        assert.equal(mic.length, system.length);
+        const frames = Buffer.alloc(mic.length * 2);
+        for (let i = 0; i < mic.length; i += 2) {
+            frames.writeInt16LE(mic.readInt16LE(i), i * 2);
+            frames.writeInt16LE(system.readInt16LE(i), i * 2 + 2);
+        }
+        return frames;
+    };
+    const mic = tone(4000);
+    const system = Buffer.from(mic);
+    for (let i = 0; i < system.length; i += 2) system.writeInt16LE(-mic.readInt16LE(i), i);
+    let feed;
+    const recorder = new Recording(session, {
+        async decode(pcm) {
+            if (pcm.equals(mic)) return 'local';
+            if (pcm.equals(system)) return 'remote';
+            assert.deepEqual(pcm, tone(500));
+            return 'remote after pause';
+        },
+        dispose() {},
+    }, send => { feed = send; return { async stop() {}, dispose() {} }; }, async () => {}, () => {});
+    recorder.resume();
+    const pcm = stereo(mic, system);
+    for (let i = 0; i < pcm.length; i += 2503) feed(pcm.subarray(i, i + 2503));
+    await settle();
+    assert.deepEqual(session.entries.map(e => [e.source, e.final]), [['mic', false], ['system', false]]);
+    await recorder.pause();
+    assert.equal(session.elapsedMs, 4000);
+    recorder.resume();
+    feed(stereo(Buffer.alloc(500 * 32), tone(500)));
+    await recorder.stop();
+    assert.equal(session.elapsedMs, 4500);
+    assert.equal(session.completed, true);
+    assert.deepEqual(session.entries.map(e => [e.source, e.startMs, e.final]),
+        [['mic', 0, true], ['system', 0, true], ['system', 4000, true]]);
+    const file = path.join(await temp(t), 'meeting.md');
+    await saveMarkdown(session, file);
+    assert.equal(await fs.readFile(file, 'utf8'),
+        '[0:00] Mic: local\n\n[0:00] System: remote\n\n[0:04] System: remote after pause\n');
+});
+
+test('drafts recover independently by document and UUID and discarding preserves other recordings', async t => {
+    const root = await temp(t);
+    const store = new SessionStore(root);
+    const doc = 'file:///workspace/notes.md';
+    const first = draft(doc), newer = draft(doc), other = draft('file:///other/notes.md');
+    newer.created += 1;
+    first.savedFile = 'file:///export.md';
+    await Promise.all([first, newer, other].map(s => store.write(s)));
+    const recovered = new SessionStore(root);
+    assert.deepEqual(await recovered.history(doc), [newer, first]);
+    await recovered.discard(newer);
+    assert.deepEqual(await store.history(doc), [first]);
+    assert.deepEqual(await store.history(other.document), [other]);
+});
+
+test('capture stop drains trailing buffers and pause/resume keeps one monotonic timeline', async () => {
+    const session = draft('file:///one.md');
+    let feed, releases = 0, destroyed = 0;
+    const history = [];
+    const recorder = new Recording(session, { decode: async pcm => String(pcm.length), dispose() { destroyed++; } },
+        send => { feed = send; return { async stop() { releases++; feed(tone(75)); }, dispose() {} }; },
+        async s => { history.push(structuredClone(s)); }, () => {});
+    recorder.resume();
+    feed(tone(4000));
+    await settle();
+    assert.equal(session.entries[0].final, false);
+    assert.equal(recorder.phase, 'recording');
+    await recorder.pause();
+    assert.equal(recorder.phase, 'paused');
+    assert.equal(session.entries[0].endMs, 4075);
+    assert.equal(session.entries[0].final, true);
+    recorder.resume();
+    feed(tone(300));
+    await recorder.stop();
+    assert.equal(releases, 2);
+    assert.equal(destroyed, 1);
+    assert.equal(session.completed, true);
+    assert.equal(session.entries[1].startMs, 4075);
+    assert.equal(session.entries[1].endMs, 4450);
+    assert.equal(history.at(-1).completed, true);
+});
+
+test('an inference failure stops capture and preserves the last durable hypothesis', async () => {
+    const session = draft('file:///one.md');
+    let feed, closed = false, calls = 0;
+    const recorder = new Recording(session, { async decode() { if (++calls > 1) throw Error('engine error'); return 'draft'; }, dispose() {} },
+        send => { feed = send; return { async stop() { closed = true; }, dispose() {} }; }, async () => {}, () => {});
+    recorder.resume();
+    feed(tone(4000)); await settle();
+    feed(tone(4000)); await settle(); await settle();
+    assert.equal(recorder.phase, 'ended');
+    assert.equal(session.completed, false);
+    assert.equal(session.error, 'engine error');
+    assert.equal(session.entries[0].text, 'draft');
+    assert.ok(closed);
+});
+
+test('rejects untrusted redirects, credentials and altered cached models before launching inference', async t => {
+    for (const url of ['http://github.com/x', 'https://github.com.example.org', 'https://github.com:444',
+        'https://user@huggingface.co/a', 'https://localhost/a', 'https://evil-hf.co/a']) assert.equal(trustedDownload(new URL(url)), false, url);
+    assert.ok(trustedDownload(new URL('https://cas-bridge.xethub.hf.co/x')));
+    const assets = new Assets(await temp(t), '');
+    await fs.mkdir(path.dirname(assets.modelPath('base')));
+    await fs.writeFile(assets.modelPath('base'), 'corrupt');
+    await assert.rejects(assets.model('base', new AbortController().signal, () => {}), /Invalid base model/);
+});
+
+test('verified downloads publish atomically and a digest mismatch leaves the old file and no partials', async t => {
+    const { Readable } = require('node:stream');
+    const { EventEmitter } = require('node:events');
+    const { createHash } = require('node:crypto');
+    const https = require('node:https');
+    const { download } = require('../out/transcription/Assets');
+    const dir = await temp(t), target = path.join(dir, 'asset');
+    const content = Buffer.from('model fixture');
+    const hash = createHash('sha256').update(content).digest('hex');
+    const signal = new AbortController().signal;
+    t.mock.method(https, 'get', (_url, _options, callback) => {
+        const response = Object.assign(Readable.from([content]), { statusCode: 200, headers: {} });
+        queueMicrotask(() => callback(response));
+        return Object.assign(new EventEmitter(), { setTimeout() {} });
+    });
+    const url = 'https://huggingface.co/model';
+    await download(url, target, hash, content.length, signal, () => {});
+    assert.deepEqual(await fs.readFile(target), content);
+    for (const [badHash, limit, error] of [['00', content.length, /verification/], [hash, 2, /limit/]]) {
+        await assert.rejects(download(url, target, badHash, limit, signal, () => {}), error);
+        assert.deepEqual(await fs.readdir(dir), ['asset']);
+        assert.deepEqual(await fs.readFile(target), content);
+    }
+});
+
+test('simultaneous Markdown exports never replace a previous export', async t => {
+    const target = path.join(await temp(t), 'meeting.md');
+    const recordings = ['one', 'two'].map(text => {
+        const s = draft('file:///meeting.md');
+        applyResult(s, { sessionId: s.id, startMs: 2000, endMs: 3500, text, final: true });
+        return s;
+    });
+    const results = await Promise.allSettled(recordings.map(s => saveMarkdown(s, target)));
+    assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+    assert.equal(results.find(r => r.status === 'rejected').reason.code, 'EEXIST');
+    const saved = await fs.readFile(target, 'utf8');
+    assert.match(saved, /^\[0:02\] Mic: (one|two)\n$/);
+    await assert.rejects(saveMarkdown(recordings[0], target), { code: 'EEXIST' });
+    assert.equal(await fs.readFile(target, 'utf8'), saved);
+});
+
+test('transcription controls use the chosen input, document history and model setting', async t => {
+    const Module = require('node:module');
+    const original = Module._load;
+    const errors = [], captures = [];
+    let configured = 'tiny';
+    const config = {
+        get: () => configured || 'base', inspect: () => ({ globalValue: configured }),
+        async update(_key, value) { configured = value; },
+    };
+    const vscode = {
+        UIKind: { Desktop: 1 }, ExtensionKind: { UI: 1 }, ConfigurationTarget: { Global: 1 },
+        ProgressLocation: { Notification: 15 }, StatusBarAlignment: { Left: 1 },
+        Uri: { parse: str => ({ fsPath: str }) }, env: { language: 'ja', uiKind: 1 },
+        workspace: { getConfiguration: () => config },
+        commands: { registerCommand: () => ({ dispose() {} }) },
+        window: {
+            withProgress: (_options, work) => work({ report() {} }, { onCancellationRequested: () => ({ dispose() {} }) }),
+            showErrorMessage: msg => errors.push(msg),
+            showInformationMessage() {},
+            createStatusBarItem: () => ({ hide() {}, dispose() {}, show() {} }),
+        },
+    };
+    Module._load = function (id, ...args) { return id === 'vscode' ? vscode : original.call(this, id, ...args); };
+    let Controller, migrate;
+    try {
+        const module = require('../out/transcription/Controller');
+        Controller = module.TranscriptionController;
+        migrate = module.migrateTranscriptionModel;
+    } finally { Module._load = original; }
+    t.mock.method(Assets.prototype, 'runtime', async () => ({}));
+    t.mock.method(require('../out/transcription/Processes'), 'captureCommand', async (_runtime, source) => {
+        captures.push(source);
+        return {};
+    });
+    const models = [];
+    t.mock.method(Assets.prototype, 'model', async model => { models.push(model); return 'fixture'; });
+    t.mock.method(Recording.prototype, 'resume', function () { this.phase = 'recording'; });
+    const fixture = async (t, scheme = 'file', host = 1) => {
+        const root = await temp(t);
+        const states = [];
+        const storage = { scheme, fsPath: root, with: () => ({ scheme: 'file', fsPath: root }) };
+        const controller = new Controller({ globalStorageUri: storage, extension: { extensionKind: host }, asAbsolutePath: v => v },
+            (_doc, state) => states.push(state), async () => {});
+        t.after(() => controller.dispose());
+        return { controller, states, root };
+    };
+
+    await t.test('migrates the previous choice and respects an explicit setting', async () => {
+        let previous = 'small';
+        const context = { globalState: { get: () => previous, update: (_key, value) => { previous = value; } } };
+        await migrate(context);
+        assert.equal(configured, 'tiny');
+        assert.equal(previous, undefined);
+        previous = 'small'; configured = undefined;
+        await migrate(context);
+        assert.equal(configured, 'small');
+        assert.equal(previous, undefined);
+        configured = 'tiny';
+    });
+
+    for (const [label, scheme, ui, host, error] of [
+        ['local file profile', 'file', 1, 1], ['local desktop profile', 'vscode-userdata', 1, 1],
+        ['remote workspace host', 'file', 1, 2, /remote host/], ['web client', 'file', 2, 1, /desktop app/],
+        ['virtual storage', 'memfs', 1, 1, /filesystem directory/],
+    ]) {
+        await t.test(label, async t => {
+            const { controller, states } = await fixture(t, scheme, host);
+            vscode.env.uiKind = ui;
+            errors.length = captures.length = models.length = 0;
+            const doc = 'file:///private.md';
+            await controller.handle(doc, 'start', undefined, 'invalid');
+            assert.deepEqual(captures, []);
+            await controller.handle(doc, 'start', undefined, 'both');
+            if (error) {
+                assert.match(errors[0], error);
+                assert.deepEqual(captures, []);
+                return;
+            }
+            assert.deepEqual(errors, []);
+            assert.deepEqual(captures, ['both']);
+            assert.equal(states.at(-1).session.source, 'both');
+            assert.deepEqual(models, ['tiny']);
+            await controller.handle(doc, 'stop');
+            assert.equal(states.at(-1).phase, 'idle');
+            configured = 'small';
+            await controller.manageConfiguredModel('download');
+            assert.equal(models.at(-1), 'small');
+            configured = 'tiny';
+        });
+    }
+
+    await t.test('history discards only the identified document record and keeps the current selection when possible', async t => {
+        const { controller, states, root } = await fixture(t);
+        const doc = 'file:///notes.md';
+        const store = new SessionStore(path.join(root, 'transcription'));
+        const a = draft(doc), b = draft(doc), other = draft('file:///other.md');
+        await Promise.all([a, b, other].map(s => store.write(s)));
+        await controller.handle(doc, 'open', a.id);
+        await controller.handle(doc, 'discard', other.id, undefined, 1);
+        assert.deepEqual((await store.history(other.document)).map(s => s.id), [other.id]);
+        await Promise.all([controller.handle(doc, 'discard', b.id, undefined, 2),
+            controller.handle(doc, 'history', undefined, undefined, 4)]);
+        assert.equal(states.filter(m => m.type === 'transcriptionState').at(-1).session.id, a.id);
+        assert.deepEqual(states.find(m => m.requestId === 2).items.map(s => s.id), [a.id]);
+        assert.deepEqual(states.find(m => m.requestId === 4).items.map(s => s.id), [a.id]);
+        await controller.handle(doc, 'discard', a.id, undefined, 3);
+        assert.equal(states.at(-1).session, undefined);
+        assert.deepEqual(states.find(m => m.requestId === 3).items, []);
+    });
+});

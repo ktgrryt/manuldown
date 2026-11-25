@@ -1,0 +1,84 @@
+export const sampleRate = 16000;
+const frameBytes = 640; // 20 ms, signed 16-bit mono
+const step = 200; // 4 seconds
+export interface AudioWindow { startMs: number; endMs: number; final: boolean; pcm: Buffer; }
+
+// Pending audio is decoded again with more right-hand context. Only commit at
+// a quiet interval, explicit flush, or a low-energy cut in continuous speech.
+export class AudioWindows {
+    private frames: Buffer[] = [];
+    private energy: number[] = [];
+    private remainder: Buffer = Buffer.alloc(0);
+    private untilUpdate = step;
+    private startSample = 0;
+    private bytes = 0;
+    constructor(private emit: (window: AudioWindow) => void) {}
+    get elapsedMs() { return Math.floor(this.bytes * 500 / sampleRate); }
+    push(bytes: Buffer) {
+        this.bytes += bytes.length;
+        const data = this.remainder.length ? Buffer.concat([this.remainder, bytes]) : bytes;
+        let i = 0;
+        for (; i + frameBytes <= data.length; i += frameBytes) {
+            this.append(data.subarray(i, i + frameBytes));
+            if (--this.untilUpdate === 0) { this.update(); }
+        }
+        this.remainder = data.subarray(i);
+    }
+    private append(frame: Buffer) {
+        this.frames.push(frame);
+        let sum = 0;
+        for (let i = 0; i < frame.length; i += 2) { sum += frame.readInt16LE(i) ** 2; }
+        this.energy.push(Math.sqrt(sum / (frame.length / 2)));
+    }
+    private update() {
+        let quiet = 0;
+        let cut = 0;
+        for (let i = 0; i < this.energy.length; i++) {
+            quiet = this.energy[i] < 105 ? quiet + 1 : 0;
+            if (quiet >= 15) { cut = i + 1; }
+        }
+        if (cut < 50 && this.frames.length >= 3 * step) {
+            // Limit latency/memory during uninterrupted dictation.
+            let best = Infinity;
+            for (let i = this.frames.length - 100; i < this.frames.length - 1; i++) {
+                const level = this.energy[i - 1] + this.energy[i] + this.energy[i + 1];
+                if (level <= best) { best = level; cut = i + 1; }
+            }
+        }
+        if (cut >= 50) { this.output(cut, true); }
+        if (this.frames.length >= 50) { this.output(this.frames.length, false); }
+        this.untilUpdate = step;
+    }
+    private output(count: number, final: boolean) {
+        const pcm = Buffer.concat(this.frames.slice(0, count));
+        const end = this.startSample + pcm.length / 2;
+        if (this.energy.slice(0, count).some(rms => rms > 30)) {
+            this.emit({ startMs: this.startSample / 16, endMs: end / 16, pcm, final });
+        }
+        if (final) {
+            this.startSample = end;
+            this.frames.splice(0, count);
+            this.energy.splice(0, count);
+        }
+    }
+    flush() {
+        const size = this.remainder.length & ~1;
+        if (size) { this.append(this.remainder.subarray(0, size)); }
+        this.remainder = Buffer.alloc(0);
+        if (this.frames.length) { this.output(this.frames.length, true); }
+        this.untilUpdate = step;
+    }
+}
+
+export function wave(pcm: Buffer) {
+    // Whisper needs at least one second to reliably decode a short tail.
+    const audio = Buffer.alloc(Math.max(sampleRate * 2, pcm.length) + 44);
+    audio.write('RIFF'); audio.writeUInt32LE(audio.length - 8, 4);
+    audio.write('WAVEfmt ', 8); audio.writeUInt32LE(16, 16);
+    audio.writeUInt16LE(1, 20); audio.writeUInt16LE(1, 22);
+    audio.writeUInt32LE(sampleRate, 24); audio.writeUInt32LE(sampleRate * 2, 28);
+    audio.writeUInt16LE(2, 32); audio.writeUInt16LE(16, 34);
+    audio.write('data', 36); audio.writeUInt32LE(audio.length - 44, 40);
+    pcm.copy(audio, 44);
+    return audio;
+}

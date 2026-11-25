@@ -1,3 +1,5 @@
+import { transcriptionHtml } from '../transcription/PanelHtml';
+import { TranscriptionController } from '../transcription/Controller';
 import * as vscode from 'vscode';
 import * as os from 'os';
 import * as path from 'path';
@@ -118,7 +120,33 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     } | undefined;
     private readonly workspaceLinkPicker = new WorkspaceLinkPicker();
     private pdfPreviewProvider: PdfPreviewProvider | undefined;
+    private transcription?: TranscriptionController;
+    private pendingRecordingPanel?: string;
     public explicitlyRequested = false;
+
+    public finishTranscription() { return this.transcription?.finish(); }
+
+    public getTranscriptionController() {
+        if (!this.transcription) {
+            this.transcription = new TranscriptionController(this.context,
+                (doc, payload) => { void this.webviewPanels.get(doc)?.webview.postMessage(payload); },
+                async doc => {
+                    const panel = this.webviewPanels.get(doc);
+                    if (panel) { panel.reveal(panel.viewColumn); }
+                    if (panel && this.initializedPanels.has(panel)) {
+                        await panel.webview.postMessage({ type: 'showRecording' });
+                    } else {
+                        this.pendingRecordingPanel = doc;
+                        if (!panel) {
+                            try { await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.parse(doc), MarkdownEditorProvider.viewType); }
+                            catch (error) { this.pendingRecordingPanel = undefined; throw error; }
+                        }
+                    }
+                });
+            this.context.subscriptions.push(this.transcription);
+        }
+        return this.transcription;
+    }
 
     constructor(private readonly context: vscode.ExtensionContext) {
         // Initialize Turndown service with proper settings for nested lists
@@ -1506,6 +1534,11 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         webviewPanel.webview.onDidReceiveMessage(
             async (message) => {
                 switch (message.type) {
+                    case 'transcription':
+                        if (!editorDisposed && this.webviewPanels.get(documentKey) === webviewPanel) {
+                            await this.getTranscriptionController().handle(documentKey, message.action, message.id, message.source, message.requestId);
+                        }
+                        break;
                     case 'exportHtml':
                         try {
                             await exportHtml(this.context.extensionUri, document.uri, captureExport, resolveExportImage);
@@ -1624,6 +1657,11 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                                 settings: this.getWebviewSettings(),
                             });
                             this.initializedPanels.add(webviewPanel);
+                            this.transcription?.reconnect(documentKey);
+                            if (this.pendingRecordingPanel === documentKey) {
+                                this.pendingRecordingPanel = undefined;
+                                void webviewPanel.webview.postMessage({ type: 'showRecording' });
+                            }
                         }
                         await this.postCustomSlashCommands(webviewPanel.webview);
                         break;
@@ -2388,6 +2426,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             }
             clearExpectedWillSaveUpdates();
             if (this.webviewPanels.get(documentKey) === webviewPanel) {
+                this.transcription?.disconnect(documentKey);
                 this.webviewPanels.delete(documentKey);
                 this.pendingSourceSelections.delete(documentKey);
                 this.sourceSelectionOrigins.delete(documentKey);
@@ -5180,6 +5219,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         const imageSources = settings.allowRemoteImages
             ? `${webview.cspSource} https: data:`
             : `${webview.cspSource} data:`;
+        const transcription = transcriptionHtml();
         const toolbarVisibleAttr = settings.toolbarVisible ? 'true' : 'false';
         const tocEnabledAttr = settings.tocEnabled ? 'true' : 'false';
 
@@ -5357,6 +5397,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             Math Block
         </button>
         <div class="toolbar-separator"></div>
+        ${transcription.button}
         <button class="toolbar-btn" data-command="export" data-overflow-only title="Export" hidden>
             Export
         </button>
@@ -5375,14 +5416,15 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         <div id="editor-scrollbar-indicator" aria-hidden="true">
             <div id="editor-scrollbar-thumb"></div>
         </div>
-        <div id="toc-resizer" role="separator" aria-orientation="vertical" aria-label="Resize table of contents panel" tabindex="0"></div>
+        <div id="toc-resizer" role="separator" aria-orientation="vertical" aria-label="Resize side panel" tabindex="0"></div>
         <div id="toc-container">
-            <div id="toc-header">Index</div>
+            ${transcription.panel}
             <div id="toc-content">
                 <div id="toc-empty"></div>
             </div>
         </div>
     </div>
+    ${transcription.popup}
     <script nonce="${nonce}">window.__manulDownSettings = ${settingsJson};</script>
     <script nonce="${nonce}" src="${prismJsUri}"></script>
     <script type="module" nonce="${nonce}" src="${scriptUri}"></script>

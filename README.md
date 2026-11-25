@@ -12,6 +12,7 @@ ManulDown is a VSCode extension for editing Markdown while viewing the rendered 
 - Image paste and drag-and-drop, with images following document moves
 - URL and workspace file links, footnotes, and an automatic table of contents
 - Syntax-highlighted code blocks, TeX formulas, and Mermaid diagrams
+- Local live transcription of microphone and system audio
 - PDF preview, page break and layout adjustments, and export
 - Automatic Markdown syntax conversion, search, and Undo/Redo
 - VSCode theme support, including high contrast themes
@@ -43,6 +44,24 @@ Open **… → Settings** and search for `manulDown.toolbar.items` (**Toolbar: I
 | **Image** | Import and insert an image file |
 
 Markdown patterns such as `# Heading`, `**bold**`, `*italic*`, `- item`, and `1. item` convert as you type. To create a code block, type a language fence such as `` ```javascript `` and press `Enter`.
+
+### Local live transcription
+
+1. In a local desktop VS Code window, click the toolbar microphone to open the input menu and the **Transcription** side panel together. You can also use **…** or **ManulDown: Local Transcription**. Notify participants and obtain the required permissions. Select **Microphone**, **System audio**, or **Microphone + system audio** in the popup to start recording.
+2. On first use ManulDown downloads the CPU runtime and the selected multilingual model. The default is **base** (about 141 MiB). In VS Code Settings, open `manulDown.transcription.model` to select **tiny**, **base** or **small** for the next recording. The same setting offers actions to download or delete the selected model. Tiny uses less memory and can help a slower machine keep up. Downloads use pinned versions and SHA-256 verification. Once installed, recognition works offline.
+3. The transcription panel starts at 300 px and adapts to narrower editors. Drag its edge to adjust the width for this tab. Choose **×** to return to the outline at its previous width. The toolbar microphone shows recording status, including **Preparing**, **Recording** and **Finishing**. The elapsed time appears during recording and while paused. Click the microphone to open the panel and pause or resume the recording. Use the panel’s stop button to finish. With the toolbar hidden, click the recording time in the VS Code status bar to return to the recording document and its controls. One recording runs per VS Code window. Pausing releases the audio inputs.
+4. Speech appears about every four seconds plus inference time. The timeline labels each utterance **Mic** (microphone) or **System** (system audio). When both inputs are selected, ManulDown transcribes them separately, including when they overlap. Older recordings with mixed inputs show **Mixed audio**. Markdown exports, inserted text and copied text include the same input labels. A partial utterance can change as more speech arrives. Stop drains the last audio and finalizes the transcript. Scroll up to read earlier speech and use **Back to latest** to follow again.
+5. Choose **Insert all** to insert the transcript at the editor selection. Selecting utterances changes the button to **Insert selected** with a count and reveals a copy action. Insertion supports Undo. After recording, use **Save as Markdown…** in the panel header to export to a new file. Click the clock in the panel header to open **Recording history** for this document. Select a row to open it, or choose **Discard… → Discard recording** on that row to delete the local record. Exported files are kept.
+
+| Desktop platform | Audio input and requirements |
+| --- | --- |
+| macOS 13.3+ on Apple Silicon or Intel | AVFoundation captures the default microphone. ScreenCaptureKit captures system audio. Allow Microphone and, for system audio, Screen & System Audio Recording (Screen Recording on earlier versions) in Privacy & Security. Install Xcode Command Line Tools for the one-time helper build. |
+| Windows 10/11 on x64 or ARM64 | WASAPI captures the default microphone and the default playback endpoint using loopback. Enable microphone access for desktop apps. Setup uses Windows tar, the .NET Framework 4.x compiler, and the Microsoft Visual C++ runtime for the selected architecture. |
+| Ubuntu-compatible Linux on x64 or ARM64 | Requires the upstream whisper.cpp binary’s system libraries, FFmpeg with PulseAudio input at `/usr/bin/ffmpeg`, and a PulseAudio or PipeWire-Pulse session. System audio also requires `/usr/bin/pactl` with `get-default-sink` and a monitor source for that sink. |
+
+The extension stores models, runtime files and per-document recovery records in `globalStorageUri/transcription/{models,runtime,sessions}`. In a standard VS Code profile this is under `User/globalStorage/ktgrryt.manuldown/` in the VS Code user-data directory. Recovery records contain plaintext speech and the document URI. An interrupted recording can be reopened from **Recording history**, up to the last written recognition result. Audio stays in memory and local process pipes. The extension sends no speech or transcript over the network. Only explicit insert or export actions write transcript text to Markdown.
+
+Performance depends on the model and CPU. Four seconds of the official English speech sample took about 0.64–0.69 seconds per recognition on an Apple M1 with a warm base model. Initial model loading takes longer. Long continuous speech may split at a low-energy point, and quiet speech, overlapping speakers and music can affect accuracy. Windows and Linux start the upstream CLI per inference window. Recording requires desktop VS Code with ManulDown running in the local extension host. The macOS inference path has been exercised with recorded speech. Live device permissions and routing on each platform still need hardware verification.
 
 ### Links
 
@@ -211,6 +230,7 @@ Use **… → Settings** in the toolbar or `/settings` to open ManulDown setting
 | `manulDown.list.dashStyle` | `false` | Use `-` for bullet markers |
 | `manulDown.list.indentSize` | `2` | Indentation width when the document style cannot be detected (`2` or `4` spaces) |
 | `manulDown.images.moveWithDocument` | `true` | Move images with document moves and renames |
+| `manulDown.transcription.model` | `base` | Local model for the next recording (`tiny`, `base`, or `small`). |
 | `manulDown.pdf.browserPath` | Empty | Chrome, Edge, or Chromium executable for PDF export and rendering Word illustrations. An empty value enables automatic detection (user settings only). |
 | `manulDown.security.allowRemoteImages` | `false` | Display remote HTTP/HTTPS images |
 | `manulDown.security.allowRemoteImageImport` | `false` | Download and import remote HTTP/HTTPS images |

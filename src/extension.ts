@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { MarkdownEditorProvider } from './editor/MarkdownEditorProvider';
 import { registerMarkdownImageMover } from './editor/MarkdownImageMover';
+import { migrateTranscriptionModel } from './transcription/Controller';
 
 const MARKDOWN_ASSOCIATION_PROMPT_KEY = 'manulDown.markdownAssociationPromptShown';
 const MANULDOWN_EDITOR_VIEW_TYPE = 'manulDown.editor';
@@ -8,6 +9,8 @@ const MANULDOWN_CONFIGURATION_SECTION = 'manulDown';
 const OPEN_BY_DEFAULT_SETTING_KEY = 'openByDefault';
 const MARKDOWN_FILE_ASSOCIATION_KEY = '*.md';
 const PREVIOUS_MARKDOWN_ASSOCIATION_KEY = 'manulDown.previousMarkdownEditorAssociation';
+
+let activeProvider: MarkdownEditorProvider | undefined;
 
 export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(registerMarkdownImageMover());
@@ -27,6 +30,7 @@ export function activate(context: vscode.ExtensionContext) {
 
     // Register the custom editor provider
     const provider = new MarkdownEditorProvider(context);
+    activeProvider = provider;
     const registration = vscode.window.registerCustomEditorProvider(
         MANULDOWN_EDITOR_VIEW_TYPE,
         provider,
@@ -38,7 +42,13 @@ export function activate(context: vscode.ExtensionContext) {
         }
     );
 
-    context.subscriptions.push(registration);
+    context.subscriptions.push(registration, vscode.commands.registerCommand('manulDown.openTranscription', () => {
+        provider.postMessageToActiveEditor({ type: 'openTranscription' }, { reveal: true });
+    }));
+    context.subscriptions.push(
+        vscode.commands.registerCommand('manulDown.downloadTranscriptionModel', () => provider.getTranscriptionController().manageConfiguredModel('download')),
+        vscode.commands.registerCommand('manulDown.deleteTranscriptionModel', () => provider.getTranscriptionController().manageConfiguredModel('delete'))
+    );
 
     // Register command to open with WYSIWYG editor
     const openEditorCommand = vscode.commands.registerCommand(
@@ -239,9 +249,13 @@ export function activate(context: vscode.ExtensionContext) {
         }
     });
     context.subscriptions.push(configurationListener);
+    return migrateTranscriptionModel(context).catch(error => console.warn('ManulDown: could not migrate transcription model', error));
 }
 
 export function deactivate() {
+    const provider = activeProvider;
+    activeProvider = undefined;
+    return provider?.finishTranscription();
 }
 
 async function initializeDefaultMarkdownAssociation(context: vscode.ExtensionContext): Promise<void> {

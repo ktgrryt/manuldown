@@ -9,7 +9,7 @@ const exportFormats = new Map([
     ['exportHtml', 'HTML'],
     ['exportWord', 'DOCX'],
 ]);
-const documentCommands = new Set(['settings', 'export', ...exportFormats.keys()]);
+const documentCommands = new Set(['settings', 'transcribe', 'export', ...exportFormats.keys()]);
 
 function shouldRefocusEditor(command) {
     return command !== 'table' && command !== 'link' && command !== 'image' && command !== 'footnote' &&
@@ -32,6 +32,7 @@ export class ToolbarManager {
         this.onInsertMath = options.onInsertMath || null;
         this.canInsertMath = options.canInsertMath || (() => true);
         this.onInsertMathBlock = options.onInsertMathBlock || null;
+        this.onTranscribe = options.onTranscribe;
         this.onOpenSettings = options.onOpenSettings || null;
         this.onExportHtml = options.onExportHtml || null;
         this.onExportWord = options.onExportWord || null;
@@ -255,6 +256,8 @@ export class ToolbarManager {
         if (typeof ResizeObserver === 'function') {
             this.overflowResizeObserver = new ResizeObserver(scheduleLayout);
             this.overflowResizeObserver.observe(this.toolbar);
+            const microphone = this.commandButtons.get('transcribe');
+            if (microphone) this.overflowResizeObserver.observe(microphone);
         }
         window.addEventListener('resize', scheduleLayout);
         this.updateOverflowLayout();
@@ -319,6 +322,12 @@ export class ToolbarManager {
             item.hasAttribute('data-command') && !item.hasAttribute('data-overflow-only') &&
             this.isToolbarCommandEnabled(item.getAttribute('data-command'))
         );
+        // Give the live recording readout space before moving other tools into the menu.
+        // getGroupedToolbarItems still lays out the chosen buttons in their original order.
+        const microphone = this.commandButtons.get('transcribe');
+        if (microphone?.hasAttribute('data-recording-phase')) {
+            this.toolbarButtons = [microphone, ...this.toolbarButtons.filter(button => button !== microphone)];
+        }
         const hasOverflowOnlyCommands = this.toolbarItems.some((item) =>
             item.hasAttribute('data-overflow-only') && this.isToolbarCommandEnabled(item.getAttribute('data-command'))
         );
@@ -504,6 +513,10 @@ export class ToolbarManager {
         }
         if (command === 'exportPdf') {
             if (this.onExportPdf) this.onExportPdf();
+            return;
+        }
+        if (command === 'transcribe') {
+            this.onTranscribe?.();
             return;
         }
         if (command === 'settings') {

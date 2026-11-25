@@ -12,6 +12,7 @@ ManulDownは、Markdownの表示結果を見ながら編集できるVSCode拡張
 - 画像の貼り付け・ドラッグ＆ドロップと、文書移動時の画像の追随
 - URL・ワークスペース内ファイルへのリンク、脚注、自動目次
 - シンタックスハイライト付きコードブロック、TeX数式、Mermaid図
+- マイク・PC内部音声のローカルリアルタイム文字起こし
 - PDFプレビュー、プレビュー内での改ページ・用紙設定の調整とエクスポート
 - Markdown記法の自動変換、検索、Undo/Redo
 - 高コントラストを含むVSCodeテーマへの追従
@@ -43,6 +44,24 @@ ManulDownは、Markdownの表示結果を見ながら編集できるVSCode拡張
 | **Image** | 画像ファイルを取り込んで挿入 |
 
 `# 見出し`、`**太字**`、`*斜体*`、`- 項目`、`1. 項目` などのMarkdown記法も入力中に変換します。コードブロックは `` ```javascript `` のように言語を指定して `Enter` で作成できます。
+
+### ローカルでのリアルタイム文字起こし
+
+1. ローカルのデスクトップ版VS Codeでツールバーのマイクを押すと、右パネルが **Transcription** に切り替わり、入力元のメニューが開きます。幅が狭い場合は **…**、ツールバーを非表示にしている場合は **ManulDown: Local Transcription** からも開けます。参加者への告知と必要な許可を確認し、マイクの横に開くメニューで **Microphone**（マイク）、**System audio**（PC内部音声）、**Microphone + system audio**（両方） のいずれかを選ぶと録音が始まります。
+2. 初回はCPU用ランタイムと選択した多言語モデルを取得します。既定は **base**（約141 MiB）です。VS Codeの設定で `manulDown.transcription.model` を開くと、**tiny**・**base**・**small** から次の録音に使うモデルを選べます。事前ダウンロードとキャッシュの削除もこの設定から操作できます。処理が追いつかない場合は、メモリ消費も少ないtinyを選べます。配布バージョンとSHA-256を固定して検証し、取得後の音声認識はオフラインで動作します。
+3. 文字起こしパネルの初期幅は300pxで、エディターが狭いときは自動で縮みます。パネルの境界をドラッグすると、そのタブの文字起こし幅を調整できます。右上の **×** を押すと、目次が元の幅に戻ります。ツールバーのマイクの横に **Preparing**（準備中）、**Recording**（録音中）、**Finishing**（終了処理中）などの状態が表示されます。録音中と一時停止中は経過時間も表示されます。マイクを押すとパネルが開き、録音の一時停止・再開を切り替えられます。録音を終えるにはパネルの停止ボタンを押します。ツールバーを非表示にしている場合は、VS Codeのステータスバーにある録音時間を押すと録音中の文書と操作パネルに戻れます。同時録音はウィンドウごとに1件です。一時停止すると音声入力を解放します。
+4. 約4秒ごとに、その時点までの発話を認識します。表示には推論時間が加わります。各発言には **Mic**（マイク）または **System**（PC内部音声）が付き、時刻順に並びます。両方を選んだときは、音が重なっても入力ごとに認識します。以前に音声を混ぜて録った履歴は **Mixed audio** と表示します。Markdownへの書き出し、本文への挿入、コピーにも入力元が付きます。「partial」と表示される発話は続きの音声に応じて更新され、停止すると末尾まで処理して確定します。過去の発言にスクロールすると追従が止まり、**Back to latest** で戻れます。
+5. **Insert all** で文字起こしを本文の選択位置に挿入できます。発言を選ぶとボタンに選択件数が表示され、その発言だけを挿入またはコピーできます。挿入はUndoで取り消せます。録音後はパネル上部の **Save as Markdown…** から新しいファイルに書き出せます。パネル上部の時計アイコンを押すと **Recording history** が開き、この文書の記録が並びます。行を選ぶと内容が開き、各行の **Discard… → Discard recording** でその記録を削除できます。書き出したファイルは保持されます。
+
+| デスクトップ環境 | 入力・動作条件 |
+| --- | --- |
+| macOS 13.3以降、Apple Silicon／Intel | 標準マイクはAVFoundation、内部音声はScreenCaptureKitを使用します。「プライバシーとセキュリティ」で「マイク」と、内部音声を使う場合は「画面収録とシステムオーディオ録音」（旧版は「画面収録」）を許可します。初回のヘルパービルドにはXcode Command Line Toolsが必要です。 |
+| Windows 10／11、x64／ARM64 | WASAPIで標準マイクと標準再生デバイスのループバックを取得します。デスクトップアプリのマイクアクセスを許可してください。Windows標準のtar、.NET Framework 4.xコンパイラ、対象CPU用のMicrosoft Visual C++ランタイムを使用します。 |
+| Ubuntu互換Linux、x64／ARM64 | 公式whisper.cppバイナリが必要とするシステムライブラリ、PulseAudio入力付きの `/usr/bin/ffmpeg`、PulseAudioまたはPipeWire-Pulseが必要です。内部音声には `get-default-sink` が使える `/usr/bin/pactl` と標準出力のモニターソースも必要です。 |
+
+モデル、ランタイム、復元用の記録は `globalStorageUri/transcription/{models,runtime,sessions}` に保存します。標準プロファイルではVS Codeのユーザーデータディレクトリにある `User/globalStorage/ktgrryt.manuldown/` の配下です。復元用の記録には発言の平文とドキュメントURIが含まれます。異常終了時は **Recording history** から最後に書き込まれた認識結果まで復元できます。音声はメモリとローカルプロセス間のパイプで扱い、音声・文字起こし内容を外部へ送信しません。Markdownへの書き込みは、挿入またはファイルへの保存を選んだときに行います。
+
+速度はCPUとモデルによって変わります。Apple M1と読み込み済みbaseモデルでは、公式の英語サンプルの冒頭4秒を約0.64〜0.69秒で認識しました。初回はモデルの読み込み時間が加わります。長い連続発話は音量の低い位置で分割するため、単語の途中で区切られることがあります。小声、同時発話、音楽も認識精度に影響します。Windows・Linuxでは推論ごとに公式CLIを起動します。録音にはデスクトップ版VS Codeと、手元のPCで動作するManulDown拡張ホストが必要です。macOSの認識経路は録音済み音声で確認済みです。各OSの実デバイスでの許可と音声ルーティングは未検証です。
 
 ### リンク
 
@@ -213,6 +232,7 @@ PDF出力はVS Code Desktopのローカル環境に対応し、Google Chromeま�
 | `manulDown.list.dashStyle` | `false` | 箇条書きのマーカーに `-` を使用 |
 | `manulDown.list.indentSize` | `2` | 文書のスタイルを検出できない場合のインデント幅（`2` / `4` スペース） |
 | `manulDown.images.moveWithDocument` | `true` | 文書の移動・名前変更に画像を追随 |
+| `manulDown.transcription.model` | `base` | 次の録音で使うローカル文字起こしモデル（`tiny`・`base`・`small`）。 |
 | `manulDown.pdf.browserPath` | 空文字 | PDF生成とWord出力時の図の描画に使うChrome・Edge・Chromiumの実行ファイル。空の場合は自動検出（ユーザー設定のみ） |
 | `manulDown.security.allowRemoteImages` | `false` | リモートのHTTP/HTTPS画像を表示 |
 | `manulDown.security.allowRemoteImageImport` | `false` | リモートのHTTP/HTTPS画像をダウンロードして取り込み |

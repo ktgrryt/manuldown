@@ -32,6 +32,10 @@ body {
     --md-icon-undo: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Cpath%20d%3D%22M20%2C10H7.8149l3.5874-3.5859L10%2C5%2C4%2C11%2C10%2C17l1.4023-1.4146L7.8179%2C12H20a6%2C6%2C0%2C0%2C1%2C0%2C12H12v2h8a8%2C8%2C0%2C0%2C0%2C0-16Z%22%2F%3E%3C%2Fsvg%3E");
     --md-icon-redo: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Cpath%20d%3D%22M12%2C10H24.1851L20.5977%2C6.4141%2C22%2C5%2C28%2C11%2C22%2C17l-1.4023-1.4146L24.1821%2C12H12a6%2C6%2C0%2C0%2C0%2C0%2C12h8v2H12a8%2C8%2C0%2C0%2C1%2C0-16Z%22%2F%3E%3C%2Fsvg%3E");
     --md-icon-renew: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Cpath%20d%3D%22M12%2C10H6.78A11%2C11%2C0%2C0%2C1%2C27%2C16h2A13%2C13%2C0%2C0%2C0%2C6%2C7.68V4H4v8h8Z%22%2F%3E%3Cpath%20d%3D%22M20%2C22h5.22A11%2C11%2C0%2C0%2C1%2C5%2C16H3a13%2C13%2C0%2C0%2C0%2C23%2C8.32V28h2V20H20Z%22%2F%3E%3C%2Fsvg%3E");
+    --md-icon-microphone: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Cpath%20d%3D%22M23%2C14v3A7%2C7%2C0%2C0%2C1%2C9%2C17V14H7v3a9%2C9%2C0%2C0%2C0%2C8%2C8.94V28H11v2H21V28H17V25.94A9%2C9%2C0%2C0%2C0%2C25%2C17V14Z%22%2F%3E%3Cpath%20d%3D%22M16%2C22a5%2C5%2C0%2C0%2C0%2C5-5V7A5%2C5%2C0%2C0%2C0%2C11%2C7V17A5%2C5%2C0%2C0%2C0%2C16%2C22ZM13%2C7a3%2C3%2C0%2C0%2C1%2C6%2C0V17a3%2C3%2C0%2C0%2C1-6%2C0Z%22%2F%3E%3C%2Fsvg%3E");
+    --md-icon-pause: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2016%2016%22%3E%3Cpath%20d%3D%22M6%2C4v8H4V4H6%20M6%2C3H4C3.4%2C3%2C3%2C3.4%2C3%2C4v8c0%2C0.6%2C0.4%2C1%2C1%2C1h2c0.6%2C0%2C1-0.4%2C1-1V4C7%2C3.4%2C6.6%2C3%2C6%2C3z%22%2F%3E%3Cpath%20d%3D%22M12%2C4v8h-2V4H12%20M12%2C3h-2C9.4%2C3%2C9%2C3.4%2C9%2C4v8c0%2C0.6%2C0.4%2C1%2C1%2C1h2c0.6%2C0%2C1-0.4%2C1-1V4C13%2C3.4%2C12.6%2C3%2C12%2C3z%22%2F%3E%3C%2Fsvg%3E");
+    --md-icon-play--filled: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2016%2016%22%3E%3Cpath%20d%3D%22M8%2C1C4.1%2C1%2C1%2C4.1%2C1%2C8s3.1%2C7%2C7%2C7s7-3.1%2C7-7S11.9%2C1%2C8%2C1z%20M11.7%2C8.4l-5.5%2C3c-0.2%2C0.1-0.3%2C0.1-0.5%2C0c-0.2-0.1-0.2-0.3-0.2-0.4V5%09c0-0.2%2C0.1-0.3%2C0.2-0.4c0.2-0.1%2C0.3-0.1%2C0.5%2C0l5.5%2C3C12%2C7.7%2C12.1%2C8%2C11.9%2C8.2C11.9%2C8.3%2C11.8%2C8.4%2C11.7%2C8.4L11.7%2C8.4z%22%2F%3E%3C%2Fsvg%3E");
+    --md-icon-stop--filled: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2016%2016%22%3E%3Cpath%20d%3D%22M8%2C1C4.1%2C1%2C1%2C4.1%2C1%2C8s3.1%2C7%2C7%2C7s7-3.1%2C7-7S11.9%2C1%2C8%2C1z%20M11%2C10c0%2C0.6-0.4%2C1-1%2C1H6c-0.6%2C0-1-0.4-1-1V6c0-0.6%2C0.4-1%2C1-1h4%09c0.6%2C0%2C1%2C0.4%2C1%2C1V10z%22%2F%3E%3C%2Fsvg%3E");
 }
 
 .md-icon {
@@ -74,3 +78,7 @@ body {
 .md-icon--undo { --md-icon: var(--md-icon-undo); }
 .md-icon--redo { --md-icon: var(--md-icon-redo); }
 .md-icon--renew { --md-icon: var(--md-icon-renew); }
+.md-icon--microphone { --md-icon: var(--md-icon-microphone); }
+.md-icon--pause { --md-icon: var(--md-icon-pause); }
+.md-icon--play--filled { --md-icon: var(--md-icon-play--filled); }
+.md-icon--stop--filled { --md-icon: var(--md-icon-stop--filled); }

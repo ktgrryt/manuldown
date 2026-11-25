@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>manuldown.transcription.capture</string>
+<key>CFBundleName</key><string>ManulDown Audio Capture</string>
+<key>NSMicrophoneUsageDescription</key><string>Record microphone audio for the local transcript you started in ManulDown.</string>
+<key>NSScreenCaptureUsageDescription</key><string>Capture system audio for your local transcript. No screen images are recorded.</string>
+</dict></plist>

@@ -48,6 +48,22 @@
     ],
     "commands": [
       {
+        "command": "manulDown.openTranscription",
+        "title": "Local Transcription",
+        "category": "ManulDown",
+        "enablement": "activeCustomEditorId == 'manulDown.editor'"
+      },
+      {
+        "command": "manulDown.downloadTranscriptionModel",
+        "title": "Download Configured Transcription Model",
+        "category": "ManulDown"
+      },
+      {
+        "command": "manulDown.deleteTranscriptionModel",
+        "title": "Delete Configured Transcription Model",
+        "category": "ManulDown"
+      },
+      {
         "command": "manulDown.openEditor",
         "title": "Open with ManulDown Editor",
         "category": "ManulDown",
@@ -289,6 +305,14 @@
     "configuration": {
       "title": "ManulDown",
       "properties": {
+        "manulDown.transcription.model": {
+          "type": "string",
+          "scope": "application",
+          "enum": ["tiny", "base", "small"],
+          "enumDescriptions": ["Fastest, 74 MiB", "Balanced, 141 MiB", "Most accurate, 465 MiB"],
+          "default": "base",
+          "markdownDescription": "Model for the next local recording. Downloads automatically on first use. [Download this model](command:manulDown.downloadTranscriptionModel) · [Delete the cached model](command:manulDown.deleteTranscriptionModel)"
+        },
         "manulDown.pdf.browserPath": {
           "type": "string",
           "scope": "application",

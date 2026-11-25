@@ -1,0 +1,170 @@
+import * as path from 'path';
+import * as fs from 'fs/promises';
+import { createReadStream, createWriteStream } from 'fs';
+import { createHash, randomUUID } from 'crypto';
+import { get } from 'https';
+import { pipeline } from 'stream/promises';
+import { Transform } from 'stream';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+
+const run = promisify(execFile);
+export const models = {
+    tiny: { size: 77691713, hash: 'be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21' },
+    base: { size: 147951465, hash: '60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe' },
+    small: { size: 487601967, hash: '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b' },
+};
+export type Model = keyof typeof models;
+const revision = '5359861c739e955e79d9a303bcbc70fb988958b1';
+const release = 'b5454';
+const mac = ['whisper-b5454-xcframework.zip', 'e57f8c48933000acabc13bb913fbe82805d483a2deff692cc6738836bd92393b'];
+const binaries = new Map<string, string[]>([
+    ['darwin-arm64', mac], ['darwin-x64', mac],
+    ['win32-x64', ['whisper-bin-x64.zip', '6ba69e3482d7826214f90a6a9c84ca07782aec1e1d0c6a7c30c994fd5d816ccb']],
+    ['win32-arm64', ['whisper-bin-win-cpu-arm64.zip', '28c37e7b598c3d9bbfef94f3bd67f2ee6f12b7c86f3da5edcf5e4308d615ff6d']],
+    ['linux-arm64', ['whisper-bin-ubuntu-arm64.tar.gz', '6b95ebfc60447df48e70ef00a73bdc3f41679ed2d01ef465827206a2ff325149']],
+    ['linux-x64', ['whisper-bin-ubuntu-x64.tar.gz', 'a72becf15d7917f990f6313867a52638b82b7f9ef237fb0c980dac56a135781c']],
+]);
+export function trustedDownload(url: URL) {
+    const host = url.hostname;
+    return url.protocol === 'https:' && !url.username && !url.password && (!url.port || url.port === '443') &&
+        (['github.com', 'release-assets.githubusercontent.com', 'huggingface.co', 'api.nuget.org'].includes(host) ||
+        host.endsWith('.hf.co') || host.endsWith('.huggingface.co'));
+}
+
+async function response(url: URL, signal: AbortSignal, redirects = 0): Promise<import('http').IncomingMessage> {
+    if (!trustedDownload(url) || redirects > 8) { throw new Error('Untrusted download redirect.'); }
+    const stream = await new Promise<import('http').IncomingMessage>((resolve, reject) => {
+        const request = get(url, { signal }, resolve);
+        request.setTimeout(60000, () => request.destroy(new Error('Download timed out.')));
+        request.on('error', reject);
+    });
+    if (stream.statusCode === 200) { return stream; }
+    stream.destroy();
+    if ([301,302,303,307,308].includes(stream.statusCode ?? 0) && stream.headers.location) {
+        return response(new URL(stream.headers.location, url), signal, redirects + 1);
+    }
+    throw new Error(`Download failed (HTTP ${stream.statusCode}).`);
+}
+
+export async function download(url: string, target: string, hash: string, limit: number, signal: AbortSignal,
+    progress: (bytes: number) => void) {
+    const temp = target + '.' + randomUUID() + '.part';
+    try {
+        const digest = createHash('sha256');
+        let bytes = 0;
+        const verify = new Transform({ transform(chunk, _encoding, callback) {
+            bytes += chunk.length;
+            if (bytes > limit) { callback(new Error('Download exceeded its size limit.')); return; }
+            digest.update(chunk);
+            progress(bytes);
+            callback(null, chunk);
+        } });
+        await pipeline(await response(new URL(url), signal), verify, createWriteStream(temp, { flags: 'wx', mode: 0o600 }), { signal });
+        if (digest.digest('hex') !== hash) { throw new Error('SHA-256 verification failed. Please retry the download.'); }
+        await fs.rename(temp, target);
+    } finally { await fs.rm(temp, { force: true }); }
+}
+
+export async function exists(file: string) {
+    try { await fs.access(file); return true; } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') { return false; }
+        throw e;
+    }
+}
+
+export interface Runtime { executable: string; capture: string; }
+export class Assets {
+    constructor(readonly root: string, private native: string) {}
+    modelPath(name: Model) { return path.join(this.root, 'models', 'ggml-' + name + '.bin'); }
+    async model(name: Model, signal: AbortSignal, report: (message: string) => void) {
+        const file = this.modelPath(name);
+        if (await exists(file)) {
+            const hash = createHash('sha256');
+            for await (const bytes of createReadStream(file, { signal })) { hash.update(bytes); }
+            if (hash.digest('hex') !== models[name].hash) { throw new Error(`Invalid ${name} model. Delete the cached model in the ManulDown transcription settings and download it again.`); }
+            return file;
+        }
+        await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+        await download(`https://huggingface.co/ggerganov/whisper.cpp/resolve/${revision}/ggml-${name}.bin`, file,
+            models[name].hash, models[name].size, signal, bytes => report(`${name} · ${Math.floor(bytes * 100 / models[name].size)}%`));
+        return file;
+    }
+    async runtime(signal: AbortSignal, report: (message: string) => void): Promise<Runtime> {
+        const platform = process.platform;
+        const key = platform + '-' + process.arch;
+        const asset = binaries.get(key);
+        if (!asset) { throw new Error('Unsupported recording platform: ' + key); }
+        // Native helpers built before stereo output cannot be used for dual-input recording.
+        const captureVersion = platform === 'linux' ? 1 : 2;
+        const dir = path.join(this.root, 'runtime', `${release}-${captureVersion}-${key}`);
+        const info = (root: string) => ({
+            executable: path.join(root, platform === 'darwin' ? 'recognize' : platform === 'win32' ? 'Release/whisper-cli.exe' : `whisper-bin-ubuntu-${process.arch}/whisper-cli`),
+            capture: platform === 'linux' ? '/usr/bin/ffmpeg' : path.join(root, platform === 'win32' ? 'capture.exe' : 'capture'),
+        });
+        if (platform === 'linux' && !await exists(info(dir).capture)) {
+            throw new Error('Install FFmpeg with PulseAudio support (/usr/bin/ffmpeg) before recording.');
+        }
+        if (await exists(info(dir).executable) && await exists(info(dir).capture)) { return info(dir); }
+        await fs.mkdir(path.dirname(dir), { recursive: true, mode: 0o700 });
+        const stage = await fs.mkdtemp(dir + '.install-');
+        const archive = path.join(stage, 'download');
+        const winRoot = process.env.SystemRoot || 'C:\\Windows';
+        const tar = platform === 'win32' ? path.join(winRoot, 'System32', 'tar.exe') : '/usr/bin/tar';
+        const options = { cwd: stage, signal, timeout: 240000, windowsHide: true };
+        try {
+            if (platform === 'darwin') {
+                const { stdout } = await run('/usr/bin/sw_vers', ['-productVersion'], options);
+                const [major, minor] = stdout.trim().split('.').map(Number);
+                if (major < 13 || (major === 13 && minor < 3)) { throw new Error('Local transcription requires macOS 13.3 or later.'); }
+                try { await run('/usr/bin/xcrun', ['--find', 'swiftc'], options); } catch (error) {
+                    if (signal.aborted) { throw error; }
+                    throw new Error('Install the Xcode Command Line Tools with xcode-select --install, then retry.');
+                }
+            }
+            await download(`https://github.com/ggml-org/whisper.cpp/releases/download/${release}/${asset[0]}`,
+                archive, asset[1], 80 * 1024 * 1024, signal, bytes => report(`whisper.cpp · ${Math.floor(bytes / 1048576)} MiB`));
+            report('Preparing the local audio tools…');
+            if (platform === 'darwin') {
+                const framework = 'build-apple/whisper.xcframework/macos-arm64_x86_64';
+                await run('/usr/bin/unzip', ['-qo', archive, framework + '/whisper.framework/*'], options);
+                await fs.rename(path.join(stage, framework, 'whisper.framework'), path.join(stage, 'whisper.framework'));
+                await run('/usr/bin/xcrun', ['clang++', '-O2', '-std=c++17', '-F', stage, '-Wl,-rpath,@executable_path', path.join(this.native, 'recognize.cpp'), '-framework', 'whisper', '-o', 'recognize'], options);
+                await run('/usr/bin/xcrun', ['swiftc', '-O', '-parse-as-library', path.join(this.native, 'capture.swift'), '-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__info_plist', '-Xlinker', path.join(this.native, 'capture.plist'), '-o', 'capture'], options);
+            } else {
+                const { stdout } = await run(tar, ['-tf', archive], options);
+                const needed = platform === 'win32' ?
+                    /^Release\/(whisper-cli\.exe|(?:ggml[\w-]*|whisper|libomp[\w.-]*)\.dll)$/ :
+                    /^whisper-bin-ubuntu-(?:arm64|x64)\/(?:whisper-cli|LICENSE|lib(?:ggml[\w-]*|whisper)\.so[.\d]*)$/;
+                const files = stdout.split(/\r?\n/).filter(entry => needed.test(entry));
+                if (!files.length) { throw new Error('Unexpected whisper.cpp archive layout.'); }
+                await run(tar, ['-xf', archive, ...files], options);
+                if (platform === 'win32') {
+                    await download('https://api.nuget.org/v3-flatcontainer/naudio/1.10.0/naudio.1.10.0.nupkg', archive,
+                        'e4a80eed41dad794695f9c114432de4667d20bdfa80825aa94d159708cf29217', 2000000, signal, () => {});
+                    await run(tar, ['-xf', archive, 'lib/net35/NAudio.dll'], options);
+                    await fs.rename(path.join(stage, 'lib/net35/NAudio.dll'), path.join(stage, 'NAudio.dll'));
+                    const csc = path.join(winRoot, 'Microsoft.NET/Framework/v4.0.30319/csc.exe');
+                    await run(csc, ['/nologo', '/optimize+', '/out:capture.exe', '/reference:NAudio.dll', path.join(this.native, 'Capture.cs')], options);
+                }
+            }
+            if (platform !== 'darwin') {
+                const cli = info(stage).executable;
+                const env = { ...process.env };
+                if (platform === 'linux') { env.LD_LIBRARY_PATH = path.dirname(cli); }
+                try { await run(cli, ['--version'], { ...options, env, cwd: path.dirname(cli) }); }
+                catch (error) {
+                    if (signal.aborted) { throw error; }
+                    const hint = platform === 'win32' ? 'Install the matching Microsoft Visual C++ runtime.' : 'Check glibc, libstdc++ and OpenMP compatibility.';
+                    throw new Error('The official whisper.cpp binary could not start. ' + hint);
+                }
+            }
+            await fs.access(info(stage).executable);
+            await fs.access(info(stage).capture);
+            await fs.rm(archive);
+            try { await fs.rename(stage, dir); }
+            catch (error) { if (!await exists(info(dir).executable)) { throw error; } }
+            return info(dir);
+        } finally { await fs.rm(stage, { recursive: true, force: true }); }
+    }
+}
