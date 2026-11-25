@@ -20,14 +20,282 @@ export class DOMUtils {
     }
 
     canInsertQuote(range) {
-        if (!range || this.getQuoteDepth(range.startContainer) >= 2 ||
-            this.getQuoteDepth(range.endContainer) >= 2) return false;
+        if (!range || this.getQuoteDepth(range.startContainer) >= 1 ||
+            this.getQuoteDepth(range.endContainer) >= 1) return false;
         if (!range.collapsed) {
             for (const quote of Array.from(this.editor.querySelectorAll('blockquote'))) {
-                if (this.getQuoteDepth(quote) >= 2 && range.intersectsNode(quote)) return false;
+                if (this.getQuoteDepth(quote) >= 1 && range.intersectsNode(quote)) return false;
             }
         }
         return true;
+    }
+
+    /** Allow consolidating a multi-block selection into one quote unless inside a single quote. */
+    canConsolidateSelectionInQuote(range) {
+        if (!range || range.collapsed) return false;
+        const startRoot = this.getEditingRoot(range.startContainer);
+        const endRoot = this.getEditingRoot(range.endContainer);
+        if (!startRoot || startRoot !== endRoot || this.getQuoteDepth(startRoot) >= 1) return false;
+        const elementOf = node => node?.nodeType === 1 ? node : node?.parentElement;
+        const startEl = elementOf(range.startContainer);
+        const endEl = elementOf(range.endContainer);
+        if (!startEl || !endEl) return false;
+        if (startEl.closest('li, td, th, pre, [contenteditable="false"]') ||
+            endEl.closest('li, td, th, pre, [contenteditable="false"]')) return false;
+        const startQuote = startEl.closest('blockquote');
+        const endQuote = endEl.closest('blockquote');
+        if (startQuote && startQuote === endQuote) return false;
+        return true;
+    }
+
+    _isExcludedQuoteChrome(node) {
+        return node?.nodeType === 1 && (
+            node.getAttribute?.('data-exclude-from-markdown') === 'true' ||
+            node.getAttribute?.('aria-hidden') === 'true' ||
+            node.classList?.contains('md-table-insert-line')
+        );
+    }
+
+    getAdjacentElementSibling(node, forward = true) {
+        let cursor = forward ? node?.nextSibling : node?.previousSibling;
+        while (cursor) {
+            if (cursor.nodeType === 3) {
+                if ((cursor.textContent || '').replace(/[\u200B\u2060\uFEFF]/g, '').trim() !== '') {
+                    return null;
+                }
+                cursor = forward ? cursor.nextSibling : cursor.previousSibling;
+                continue;
+            }
+            if (this._isExcludedQuoteChrome(cursor)) {
+                cursor = forward ? cursor.nextSibling : cursor.previousSibling;
+                continue;
+            }
+            return cursor.nodeType === 1 ? cursor : null;
+        }
+        return null;
+    }
+
+    getAdjacentBlockquote(node, forward = true) {
+        const sibling = this.getAdjacentElementSibling(node, forward);
+        return sibling?.tagName === 'BLOCKQUOTE' ? sibling : null;
+    }
+
+    _removeIgnorableSiblingsBetween(left, right) {
+        let cursor = left?.nextSibling;
+        while (cursor && cursor !== right) {
+            const next = cursor.nextSibling;
+            if (cursor.nodeType === 3 &&
+                (cursor.textContent || '').replace(/[\u200B\u2060\uFEFF]/g, '').trim() === '') {
+                cursor.remove();
+            }
+            cursor = next;
+        }
+    }
+
+    /** Merge immediately adjacent BLOCKQUOTE siblings while preserving any active selection. */
+    mergeAdjacentBlockquotes(blockquote, selection = null) {
+        if (!blockquote || blockquote.tagName !== 'BLOCKQUOTE' || !blockquote.parentNode) {
+            return blockquote;
+        }
+        const doc = blockquote.ownerDocument;
+        const win = doc?.defaultView;
+        const activeSelection = selection || (typeof win?.getSelection === 'function' ? win.getSelection() : null);
+        const savedRange = activeSelection && activeSelection.rangeCount > 0 && typeof activeSelection.getRangeAt === 'function'
+            ? (() => {
+                const r = activeSelection.getRangeAt(0);
+                return {
+                    startContainer: r.startContainer,
+                    startOffset: r.startOffset,
+                    endContainer: r.endContainer,
+                    endOffset: r.endOffset,
+                };
+            })()
+            : null;
+
+        let merged = false;
+        let prev;
+        while ((prev = this.getAdjacentBlockquote(blockquote, false))) {
+            const mappedStart = savedRange?.startContainer === blockquote
+                ? { container: prev, offset: prev.childNodes.length + savedRange.startOffset }
+                : null;
+            const mappedEnd = savedRange?.endContainer === blockquote
+                ? { container: prev, offset: prev.childNodes.length + savedRange.endOffset }
+                : null;
+            this._removeIgnorableSiblingsBetween(prev, blockquote);
+            while (blockquote.firstChild) prev.appendChild(blockquote.firstChild);
+            blockquote.remove();
+            blockquote = prev;
+            if (mappedStart) {
+                savedRange.startContainer = mappedStart.container;
+                savedRange.startOffset = mappedStart.offset;
+            }
+            if (mappedEnd) {
+                savedRange.endContainer = mappedEnd.container;
+                savedRange.endOffset = mappedEnd.offset;
+            }
+            merged = true;
+        }
+
+        let next;
+        while ((next = this.getAdjacentBlockquote(blockquote, true))) {
+            const mappedStart = savedRange?.startContainer === next
+                ? { container: blockquote, offset: blockquote.childNodes.length + savedRange.startOffset }
+                : null;
+            const mappedEnd = savedRange?.endContainer === next
+                ? { container: blockquote, offset: blockquote.childNodes.length + savedRange.endOffset }
+                : null;
+            this._removeIgnorableSiblingsBetween(blockquote, next);
+            while (next.firstChild) blockquote.appendChild(next.firstChild);
+            next.remove();
+            if (mappedStart) {
+                savedRange.startContainer = mappedStart.container;
+                savedRange.startOffset = mappedStart.offset;
+            }
+            if (mappedEnd) {
+                savedRange.endContainer = mappedEnd.container;
+                savedRange.endOffset = mappedEnd.offset;
+            }
+            merged = true;
+        }
+
+        if (merged && savedRange && activeSelection &&
+            typeof doc?.createRange === 'function' &&
+            typeof activeSelection.removeAllRanges === 'function' &&
+            typeof activeSelection.addRange === 'function' &&
+            savedRange.startContainer && savedRange.endContainer &&
+            this.editor.contains(savedRange.startContainer) &&
+            this.editor.contains(savedRange.endContainer)) {
+            try {
+                const restored = doc.createRange();
+                restored.setStart(savedRange.startContainer, savedRange.startOffset);
+                restored.setEnd(savedRange.endContainer, savedRange.endOffset);
+                activeSelection.removeAllRanges();
+                activeSelection.addRange(restored);
+            } catch (_e) {
+                // Caller may manage selection directly in synthetic test harnesses.
+            }
+        }
+
+        return blockquote;
+    }
+
+    mergeAdjacentBlockquotesIn(root = this.editor, selection = null) {
+        if (!root?.querySelectorAll) return;
+        for (const quote of Array.from(root.querySelectorAll('blockquote'))) {
+            if (quote.parentNode) {
+                this.mergeAdjacentBlockquotes(quote, selection);
+            }
+        }
+    }
+
+    _isEditableQuoteTextNode(node) {
+        if (!node || node.nodeType !== 3) return false;
+        const parent = node.parentElement;
+        if (!parent) return false;
+        if (parent.closest('[contenteditable="false"], [data-exclude-from-markdown="true"], [aria-hidden="true"], .code-block-toolbar, [data-mdw-math]')) {
+            return false;
+        }
+        // Skip pure HTML formatting newlines directly between block children.
+        if ((parent.tagName === 'BLOCKQUOTE' || parent.tagName === 'UL' || parent.tagName === 'OL') &&
+            (node.textContent || '').replace(/[\u200B\u2060\uFEFF]/g, '').trim() === '') {
+            return false;
+        }
+        return true;
+    }
+
+    getEditableTextNodes(root) {
+        if (!root) return [];
+        return this.getTextNodes(root).filter(node => this._isEditableQuoteTextNode(node));
+    }
+
+    _isEmptyQuoteParagraph(block) {
+        if (!block || !/^(P|DIV)$/.test(block.tagName)) return false;
+        const text = (block.textContent || '').replace(/[\u200B\u2060\uFEFF\u00A0]/g, '').trim();
+        if (text !== '') return false;
+        return !block.querySelector('img, hr, table, ul, ol, input, pre, blockquote, [data-mdw-math], [data-mdw-footnote-ref]');
+    }
+
+    getBlockquoteStartCaretTarget(blockquote) {
+        if (!blockquote) return null;
+        const firstBlock = Array.from(blockquote.children || []).find(child => !this._isExcludedQuoteChrome(child));
+        if (!firstBlock) return { node: blockquote, offset: 0 };
+        if (this._isEmptyQuoteParagraph(firstBlock)) {
+            return { node: firstBlock, offset: 0 };
+        }
+        if (firstBlock.tagName === 'PRE') {
+            const code = firstBlock.querySelector('code');
+            const codeText = code ? this.getFirstTextNode(code) : null;
+            return codeText ? { node: codeText, offset: 0 } : { node: code || firstBlock, offset: 0 };
+        }
+        const firstText = this.getEditableTextNodes(firstBlock)[0] || null;
+        return firstText ? { node: firstText, offset: 0 } : { node: firstBlock, offset: 0 };
+    }
+
+    getBlockquoteEndCaretTarget(blockquote) {
+        if (!blockquote) return null;
+        const blocks = Array.from(blockquote.children || []).filter(child => !this._isExcludedQuoteChrome(child));
+        const lastBlock = blocks[blocks.length - 1];
+        if (!lastBlock) return { node: blockquote, offset: 0 };
+        if (this._isEmptyQuoteParagraph(lastBlock)) {
+            return { node: lastBlock, offset: 0 };
+        }
+        if (lastBlock.tagName === 'PRE') {
+            const code = lastBlock.querySelector('code');
+            const codeText = code ? this.getLastTextNode(code) : null;
+            return codeText
+                ? { node: codeText, offset: (codeText.textContent || '').length }
+                : { node: code || lastBlock, offset: 0 };
+        }
+        const editableTexts = this.getEditableTextNodes(lastBlock);
+        const lastText = editableTexts.length > 0 ? editableTexts[editableTexts.length - 1] : null;
+        if (lastText) {
+            return { node: lastText, offset: (lastText.textContent || '').length };
+        }
+        return { node: lastBlock, offset: lastBlock.childNodes.length };
+    }
+
+    isRangeAtBlockquoteEnd(range, blockquote) {
+        if (!range || !range.collapsed || !blockquote) return false;
+        const elementOf = node => node?.nodeType === 1 ? node : node?.parentElement;
+        const startEl = elementOf(range.startContainer);
+        if (!startEl || !blockquote.contains(startEl)) return false;
+        if (startEl.closest('pre, table, ul, ol, [contenteditable="false"]')) return false;
+        const blocks = Array.from(blockquote.children || []).filter(child => !this._isExcludedQuoteChrome(child));
+        const lastBlock = blocks[blocks.length - 1];
+        if (!lastBlock) return range.startContainer === blockquote;
+        if (!/^(P|DIV)$/.test(lastBlock.tagName)) return false;
+        if (range.startContainer === blockquote) {
+            const lastIndex = Array.prototype.indexOf.call(blockquote.childNodes, lastBlock);
+            return range.startOffset > lastIndex || (this._isEmptyQuoteParagraph(lastBlock) && range.startOffset === lastIndex);
+        }
+        if (!lastBlock.contains(range.startContainer)) return false;
+        if (this._isEmptyQuoteParagraph(lastBlock)) return true;
+        const doc = blockquote.ownerDocument;
+        if (typeof doc?.createRange !== 'function') return false;
+        try {
+            const after = doc.createRange();
+            after.selectNodeContents(lastBlock);
+            after.setStart(range.startContainer, range.startOffset);
+            if ((after.toString() || '').replace(/[\u200B\u2060\uFEFF]/g, '') !== '') {
+                return false;
+            }
+            const frag = after.cloneContents();
+            if (frag.querySelector?.('img, hr, table, pre, ul, ol, input, [data-mdw-math], [data-mdw-footnote-ref]')) {
+                return false;
+            }
+            const brs = frag.querySelectorAll ? Array.from(frag.querySelectorAll('br')) : [];
+            if (brs.length === 0) return true;
+            if (brs.length > 1) return false;
+            // A single BR after the caret is only ignorable when it is the lone browser
+            // placeholder at the very end of the paragraph, never an explicit soft break.
+            const liveBrs = Array.from(lastBlock.querySelectorAll('br'));
+            const trailingBr = liveBrs[liveBrs.length - 1];
+            return !!trailingBr &&
+                !trailingBr.nextSibling &&
+                trailingBr.getAttribute('data-mdw-soft-break') !== 'true';
+        } catch (_e) {
+            return false;
+        }
     }
 
     /** Flatten pasted structure that cannot be inserted at this position. */
@@ -40,7 +308,7 @@ export class DOMUtils {
             const item = stack.pop();
             let { node, quotes, callouts } = item;
             if (node.tagName === 'BLOCKQUOTE') {
-                if (quotes >= 2) {
+                if (quotes >= 1) {
                     const children = Array.from(node.children);
                     while (node.firstChild) node.parentNode.insertBefore(node.firstChild, node);
                     node.remove();

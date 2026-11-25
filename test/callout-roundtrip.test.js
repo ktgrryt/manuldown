@@ -181,14 +181,15 @@ test('nested callouts preserve their source when the editable outer body changes
     }
 });
 
-test('only two quotation levels are editable and deeper source survives nearby edits', () => {
+test('only one quotation level is editable and deeper source survives nearby edits', () => {
     for (const source of [
-        '> First.\n>\n> > Second.\n> >\n> > > Third.\n> > > Fourth.\n',
-        '> > > > Original.\n\nOutside.\n',
-        ':::note\n> First.\n> > Second.\n> > > Third.\n:::\n',
+        '> First.\n>\n> > Second.\n> >\n> > > Third.\n',
+        '> First.\n>\n> > - item\n> > <FOO> <BAR>\n> >\n> > ```js title="a.js"\n> > \tcmd\n> > ```\n',
+        '> > > Original.\n\nOutside.\n',
+        ':::note\n> First.\n> > Second.\n:::\n',
     ]) {
         const editor = dom(render(source));
-        assert.ok(!editor.querySelector('blockquote blockquote blockquote'));
+        assert.ok(!editor.querySelector('blockquote blockquote'));
         assert.ok(editor.querySelector('[data-mdw-opaque-kind="quote-source"]'));
         assert.equal(save(editor.innerHTML, source), source);
         const editable = editor.querySelector('p');
@@ -211,9 +212,9 @@ test('forged read-only quotation metadata cannot restore text absent from the or
 
 test('the host rejects forged editor HTML that exceeds nesting limits', () => {
     for (const html of [
-        '<blockquote><blockquote><blockquote><p>Too deep</p></blockquote></blockquote></blockquote>',
+        '<blockquote><blockquote><p>Too deep</p></blockquote></blockquote>',
         '<div data-mdw-callout="true"><div data-mdw-callout="true">Nested</div></div>',
-    ]) assert.throws(() => save(html, ''), /cannot nest|two levels/);
+    ]) assert.throws(() => save(html, ''), /cannot nest|one level/);
 });
 
 test('a callout inside a list or ordinary quotation keeps its enclosing container', () => {

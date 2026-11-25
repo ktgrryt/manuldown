@@ -1368,7 +1368,7 @@ test('tabs inside fenced code blocks survive the round trip', () => {
 });
 
 test('editing quoted fenced code preserves recipe tabs and quote indentation', async () => {
-    for (const prefix of ['> ', '> > ', '>\t']) {
+    for (const prefix of ['> ', '  > ', '>\t']) {
         const source = `${prefix}\`\`\`make\n${prefix}target:\n${prefix}\tcommand\n${prefix}\`\`\`\n`;
         await withEditableDocument(source, (editor, domUtils) => {
             const code = editor.querySelector('pre code');
@@ -1377,13 +1377,13 @@ test('editing quoted fenced code preserves recipe tabs and quote indentation', a
             const output = new MarkdownEditorProvider({}).htmlToMarkdown(domUtils.getCleanedHTML(), createTextDocument(source));
             const rendered = require('@mixmark-io/domino').createWindow(new MarkdownDocument(createTextDocument(output)).toHtml());
             assert.equal(rendered.document.querySelector('pre code').textContent, 'target:\n\tnew-command\n');
-            assert.equal(rendered.document.querySelectorAll('blockquote').length, prefix === '> > ' ? 2 : 1);
+            assert.equal(rendered.document.querySelectorAll('blockquote').length, 1);
         });
     }
 });
 
 test('quoted code fences keep blank lines when loaded, edited and saved', async () => {
-    for (const prefix of ['> ', '> > ', '>\t']) {
+    for (const prefix of ['> ', '  > ', '>\t']) {
         for (const fence of ['```', '~~~']) {
             for (const blankPrefix of [prefix.trimEnd(), prefix]) {
                 const source = `${prefix}${fence}make\n${prefix}target:\n${blankPrefix}\n${prefix}\tcommand\n${prefix}${fence}\n`;

@@ -93,7 +93,7 @@ test('deep callouts and quotations stop before recursive parsing can block the h
         ]) {
             const document = new MarkdownDocument({ getText: () => source, uri: {} });
             const root = createWindow(document.toHtml()).document;
-            assert.ok(!root.querySelector('blockquote blockquote blockquote'));
+            assert.ok(!root.querySelector('blockquote blockquote'));
             assert.ok(!root.querySelector('[data-mdw-callout] [data-mdw-callout]'));
             document.getSourceBlocks();
         }

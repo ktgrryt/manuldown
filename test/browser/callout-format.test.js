@@ -648,27 +648,27 @@ test('callout format controls align with the title and preserve editing, history
         assert.equal(await evaluate(`document.querySelectorAll('.insert-command-menu .slash-command-item').length`), 0);
         await key('Escape', 'Escape', 27);
     });
-    await t.test('quote shortcuts stop at two levels and toolbar wrapping cannot add a third', async () => {
-        for (const depth of [1, 2]) {
+    await t.test('quote shortcuts stop at one level and toolbar wrapping cannot add a second', async () => {
+        for (const depth of [0, 1]) {
             await reset(`${'> '.repeat(depth)}Body.\n`);
             await evaluate(`(()=>{const editor=document.getElementById('editor'),node=editor.querySelector('p').firstChild,range=document.createRange();range.setStart(node,0);range.collapse(true);editor.focus();getSelection().removeAllRanges();getSelection().addRange(range);})()`);
             await connection.send('Input.insertText', { text: '>' }, sessionId);
             await connection.send('Input.insertText', { text: ' ' }, sessionId);
             await settle();
-            assert.equal(await evaluate(`document.querySelectorAll('#editor blockquote').length`), 2);
-            assert.equal(await evaluate(`!!document.querySelector('#editor blockquote blockquote blockquote')`), false);
-            if (depth === 2) {
+            assert.equal(await evaluate(`document.querySelectorAll('#editor blockquote').length`), 1);
+            assert.equal(await evaluate(`!!document.querySelector('#editor blockquote blockquote')`), false);
+            if (depth === 1) {
                 assert.match(await evaluate(`document.getElementById('editor').textContent`), /> Body\./);
                 await click('[data-command="quote"]'); await settle();
-                assert.equal(await evaluate(`document.querySelectorAll('#editor blockquote').length`), 2);
+                assert.equal(await evaluate(`document.querySelectorAll('#editor blockquote').length`), 1);
             }
         }
     });
-    await t.test('rich paste into a second-level quotation retains text without adding more levels', async () => {
-        await reset('> > Body.\n');
+    await t.test('rich paste into a quotation retains text without adding nested levels', async () => {
+        await reset('> Body.\n');
         await evaluate(`(()=>{const editor=document.getElementById('editor'),paragraph=editor.querySelector('p'),range=document.createRange();range.selectNodeContents(paragraph);range.collapse(false);editor.focus();getSelection().removeAllRanges();getSelection().addRange(range);const data=new DataTransfer();data.setData('text/html','<blockquote><blockquote><p><strong>Inserted.</strong></p></blockquote></blockquote>');data.setData('text/plain','Inserted.');editor.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));})()`);
         await settle();
-        assert.equal(await evaluate(`!!document.querySelector('#editor blockquote blockquote blockquote')`), false);
+        assert.equal(await evaluate(`!!document.querySelector('#editor blockquote blockquote')`), false);
         assert.match(await evaluate(`document.getElementById('editor').textContent`), /Inserted\./);
     });
     assert.deepEqual(await evaluate('window.editorErrors'), []);

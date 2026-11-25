@@ -1,6 +1,6 @@
 import { marked, Lexer, Tokenizer } from 'marked';
 
-export const MAX_QUOTE_DEPTH = 2;
+export const MAX_QUOTE_DEPTH = 1;
 export const MAX_CALLOUT_DEPTH = 1;
 
 type Nesting = { quotes: number; callouts: number };
@@ -24,7 +24,7 @@ export function markdownNesting(lexer: Lexer): Nesting {
     return nesting;
 }
 
-/** Stop before Marked recursively tokenizes a third quotation. */
+/** Stop before Marked recursively tokenizes a nested quotation. */
 export function boundedBlockquote(tokenizer: Tokenizer, source: string): any {
     const raw = (tokenizer as any).rules.block.blockquote.exec(source)?.[0];
     if (!raw) { return; }

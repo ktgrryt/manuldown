@@ -1057,7 +1057,7 @@ export class MarkdownConverter {
 
         // 引用構文をチェック > text（テキストが必要）
         const blockquoteMatch = rawText.match(/^\s*>\s+(.*)$/);
-        if (!isInTableCell && !isInListItem && this.domUtils.getQuoteDepth(textNode) < 2 && blockquoteMatch &&
+        if (!isInTableCell && !isInListItem && this.domUtils.getQuoteDepth(textNode) < 1 && blockquoteMatch &&
             (blockquoteMatch[1] !== '' || this.hasMeaningfulNodes(this.getLineContentAfter(textNode))) &&
             blockMarkerTyped(/^\s*>\s+$/)) {
             const content = blockquoteMatch[1];
@@ -1070,6 +1070,7 @@ export class MarkdownConverter {
             blockquote.appendChild(p);
 
             this.replaceLineWithBlock(textNode, blockquote);
+            this.domUtils.mergeAdjacentBlockquotes?.(blockquote, selection);
 
             // カーソル位置を復元
             const newRange = document.createRange();

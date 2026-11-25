@@ -50,15 +50,23 @@ const markdownConverterModulePromise = importModule('MarkdownConverter.js');
 const domUtilsModulePromise = importModule('DOMUtils.js');
 const typingUndoGroupModulePromise = importModule('TypingUndoGroup.js');
 
-test('quote shortcuts allow a second level and leave a third marker as text', async () => {
-    for (const depth of [1, 2]) {
+test('quote shortcuts allow one level and leave a second marker as text', async () => {
+    for (const depth of [0, 1]) {
         const html = '<blockquote>'.repeat(depth) + '<p>&gt; quoted</p>' + '</blockquote>'.repeat(depth);
         const result = await convertAt(html, editor => editor.querySelector('p').firstChild, 2, ' ');
-        assert.equal(result.converted, depth === 1);
-        assert.equal(result.editor.querySelectorAll('blockquote').length, 2);
-        assert.ok(!result.editor.querySelector('blockquote blockquote blockquote'));
-        assert.equal(result.editor.textContent, depth === 1 ? 'quoted' : '> quoted');
+        assert.equal(result.converted, depth === 0);
+        assert.equal(result.editor.querySelectorAll('blockquote').length, 1);
+        assert.ok(!result.editor.querySelector('blockquote blockquote'));
+        assert.equal(result.editor.textContent, depth === 0 ? 'quoted' : '> quoted');
     }
+});
+
+test('quote shortcut between two blockquotes merges all three into a single blockquote', async () => {
+    const html = '<blockquote><p>First</p></blockquote><p>&gt; Middle</p><blockquote><p>Last</p></blockquote>';
+    const result = await convertAt(html, editor => editor.children[1].firstChild, 2, ' ');
+    assert.equal(result.converted, true);
+    assert.equal(result.editor.querySelectorAll('blockquote').length, 1);
+    assert.equal(result.editor.innerHTML, '<blockquote><p>First</p><p>Middle</p><p>Last</p></blockquote>');
 });
 
 class CaretRange {

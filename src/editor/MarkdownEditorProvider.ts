@@ -3759,8 +3759,8 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     private htmlToMarkdown(html: string, document: vscode.TextDocument, footnoteContext: MarkdownConversionContext = { depth: 0 }): string {
         if (/<blockquote\b|data-mdw-callout=/i.test(html)) {
             const root = createWindow(html).document;
-            if (root.querySelector('blockquote blockquote blockquote, [data-mdw-callout="true"] [data-mdw-callout="true"]')) {
-                throw new Error('Callouts cannot nest, and quotations support at most two levels');
+            if (root.querySelector('blockquote blockquote, [data-mdw-callout="true"] [data-mdw-callout="true"]')) {
+                throw new Error('Callouts cannot nest, and quotations support at most one level');
             }
         }
         html = deduplicateFootnotes(html);

@@ -6,7 +6,7 @@ import { MAX_EDITABLE_FOOTNOTE_DEPTH, numberFootnotes, parseFootnoteDefinition }
 import { MarkdownSourceBlock } from './MarkdownSource';
 import { emptyMarkdownTocHtml, markdownTocRanges, matchMarkdownTocBlock, renderMarkdownTocs } from './MarkdownToc';
 import { calloutRanges, parseCallout, renderCallout, unsupportedCalloutSource } from './Callouts';
-import { boundedBlockquote, markdownNesting, MAX_CALLOUT_DEPTH, withMarkdownNesting } from './MarkdownNesting';
+import { boundedBlockquote, markdownNesting, MAX_CALLOUT_DEPTH, MAX_QUOTE_DEPTH, withMarkdownNesting } from './MarkdownNesting';
 
 function escapeOpaqueSourceForHtml(value: string): string {
     return value
@@ -788,6 +788,10 @@ export class MarkdownDocument {
             }
 
             const [, blockquotePrefix, indent, marker, spacing, possibleTaskPrefix] = listMatch;
+            if ((blockquotePrefix.match(/>/g)?.length ?? 0) > MAX_QUOTE_DEPTH) {
+                output.push(segment);
+                continue;
+            }
             // At least five spaces after the bullet start indented code, so a
             // following "[ ]" is literal code rather than a task checkbox.
             const taskPrefix = this.getVisualIndentWidth(spacing) >= 5 ? '' : possibleTaskPrefix;
@@ -1350,9 +1354,9 @@ export class MarkdownDocument {
     }
 
     /** Locate fences without treating list/quote prefixes as code content. */
-    private getFencedCodeLines(markdown: string): Array<{ kind: 'open' | 'body' | 'close'; offset: number } | null> {
+    private getFencedCodeLines(markdown: string): Array<{ kind: 'open' | 'body' | 'close'; offset: number; quoteDepth: number } | null> {
         type Container = { kind: 'quote' } | { kind: 'list'; width: number };
-        let fence: { marker: '`' | '~'; length: number; containers: Container[] } | null = null;
+        let fence: { marker: '`' | '~'; length: number; containers: Container[]; quoteDepth: number } | null = null;
         let activeContainers: Container[] = [];
         const consumeContainers = (line: string, containers: Container[]) => {
             let offset = 0;
@@ -1386,11 +1390,12 @@ export class MarkdownDocument {
                 const { offset, matched } = consumeContainers(line, fence.containers);
                 if (matched.length === fence.containers.length) {
                     activeContainers = matched;
+                    const quoteDepth = fence.quoteDepth;
                     if (this.isFenceClosingLine(line.slice(offset), fence.marker, fence.length)) {
                         fence = null;
-                        return { kind: 'close', offset };
+                        return { kind: 'close', offset, quoteDepth };
                     }
-                    return { kind: 'body', offset };
+                    return { kind: 'body', offset, quoteDepth };
                 }
                 fence = null;
             }
@@ -1421,8 +1426,9 @@ export class MarkdownDocument {
             if (!opening) {
                 return null;
             }
-            fence = { ...opening, containers };
-            return { kind: 'open', offset };
+            const quoteDepth = containers.filter(container => container.kind === 'quote').length;
+            fence = { ...opening, containers, quoteDepth };
+            return { kind: 'open', offset, quoteDepth };
         });
     }
 
@@ -1445,7 +1451,7 @@ export class MarkdownDocument {
         let protectedAny = false;
         const output = segments.map((segment, index) => {
             const fenced = fencedLines[index];
-            if (fenced?.kind !== 'body') {
+            if (fenced?.kind !== 'body' || fenced.quoteDepth > MAX_QUOTE_DEPTH) {
                 return segment;
             }
             const contentSegment = segment.slice(fenced.offset);
@@ -1481,7 +1487,7 @@ export class MarkdownDocument {
         const infoStrings: string[] = [];
         const output = segments.map((segment, index) => {
             const fenced = fencedLines[index];
-            if (fenced?.kind !== 'open') {
+            if (fenced?.kind !== 'open' || fenced.quoteDepth > MAX_QUOTE_DEPTH) {
                 return segment;
             }
             const lineEnding = segment.endsWith('\n') ? (segment.endsWith('\r\n') ? '\r\n' : '\n') : '';
@@ -1632,7 +1638,9 @@ export class MarkdownDocument {
             }
 
             const parsedQuoteLine = this.parseBlockquoteLine(line);
-            if (!parsedQuoteLine || parsedQuoteLine.content.trim() !== '') {
+            if (!parsedQuoteLine ||
+                parsedQuoteLine.content.trim() !== '' ||
+                (parsedQuoteLine.prefixTrimmed.match(/>/g)?.length ?? 0) > MAX_QUOTE_DEPTH) {
                 output.push(segment);
                 continue;
             }
@@ -1752,8 +1760,10 @@ export class MarkdownDocument {
                 continue;
             }
 
-            // Keep inline-code and indented-code lines untouched.
-            if (line.includes('`') || /^(?: {4,}|\t)/.test(line)) {
+            // Keep inline-code, indented-code, and read-only nested quote lines untouched.
+            if (line.includes('`') ||
+                /^(?: {4,}|\t)/.test(line) ||
+                (this.parseBlockquoteLine(line)?.prefixTrimmed.match(/>/g)?.length ?? 0) > MAX_QUOTE_DEPTH) {
                 output.push(segment);
                 continue;
             }

@@ -5247,6 +5247,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         blockquote.appendChild(p);
 
         tableManager._insertNodeAsBlock(range, blockquote);
+        domUtils.mergeAdjacentBlockquotes?.(blockquote, selection);
 
         deferCaretPlacement(() => {
             const sel = window.getSelection();
@@ -5279,9 +5280,10 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 block.innerHTML = '';
                 block.appendChild(document.createElement('br'));
             }
-            const blockquote = document.createElement('blockquote');
+            let blockquote = document.createElement('blockquote');
             block.parentNode.insertBefore(blockquote, block);
             blockquote.appendChild(block);
+            blockquote = domUtils.mergeAdjacentBlockquotes ? domUtils.mergeAdjacentBlockquotes(blockquote, selection) : blockquote;
 
             deferCaretPlacement(() => {
                 const sel = window.getSelection();
@@ -5311,7 +5313,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             const nodesToMove = getDirectNodesFromEditor(range);
             if (nodesToMove.length > 0) {
                 stateManager.saveState();
-                const blockquote = document.createElement('blockquote');
+                let blockquote = document.createElement('blockquote');
                 const paragraph = document.createElement('p');
                 const insertBeforeNode = nodesToMove[0];
                 editor.insertBefore(blockquote, insertBeforeNode);
@@ -5320,6 +5322,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                     paragraph.appendChild(document.createElement('br'));
                 }
                 blockquote.appendChild(paragraph);
+                blockquote = domUtils.mergeAdjacentBlockquotes ? domUtils.mergeAdjacentBlockquotes(blockquote, selection) : blockquote;
 
                 deferCaretPlacement(() => {
                     const sel = window.getSelection();
@@ -5381,6 +5384,12 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 continue;
             }
 
+            if (node.nodeType === Node.ELEMENT_NODE && node.tagName === 'BLOCKQUOTE') {
+                flushParagraph();
+                appendFragmentToBlockquote(blockquote, node);
+                continue;
+            }
+
             if (isQuoteContainerBlockNode(node)) {
                 flushParagraph();
                 blockquote.appendChild(node);
@@ -5412,23 +5421,44 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     function createLineExpandedQuoteRange(range) {
         if (!range) return null;
 
+        const isTouchingOnlyStartOfBlock = (targetRange, block) => {
+            if (!targetRange || !block || !block.contains(targetRange.endContainer)) return false;
+            if (block.contains(targetRange.startContainer)) return false;
+            try {
+                const probe = document.createRange();
+                probe.selectNodeContents(block);
+                probe.setEnd(targetRange.endContainer, targetRange.endOffset);
+                if ((probe.toString() || '').replace(/[\u200B\u2060\uFEFF]/g, '') !== '') return false;
+                const frag = probe.cloneContents();
+                return !frag.querySelector?.('br, img, hr, table, pre, ul, ol, input, [data-mdw-math], [data-mdw-footnote-ref]');
+            } catch (_e) {
+                return false;
+            }
+        };
+
         const expandedRange = range.cloneRange();
 
         const startProbe = range.cloneRange();
         startProbe.collapse(true);
-        const startLine = getCtrlKLineContainerFromRange(startProbe);
+        const rawStartLine = getCtrlKLineContainerFromRange(startProbe);
+        const startLine = (rawStartLine && domUtils.getParentElement(rawStartLine, 'BLOCKQUOTE')) || rawStartLine;
         if (startLine && startLine.parentNode && editor.contains(startLine)) {
             expandedRange.setStartBefore(startLine);
         }
 
         const endProbe = range.cloneRange();
         endProbe.collapse(false);
-        const endLine = getCtrlKLineContainerFromRange(endProbe);
+        const rawEndLine = getCtrlKLineContainerFromRange(endProbe);
+        const endLine = (rawEndLine && domUtils.getParentElement(rawEndLine, 'BLOCKQUOTE')) || rawEndLine;
         if (endLine &&
             endLine.parentNode &&
             editor.contains(endLine) &&
             rangeIntersectsNodeSafely(range, endLine)) {
-            expandedRange.setEndAfter(endLine);
+            if (isTouchingOnlyStartOfBlock(range, endLine)) {
+                expandedRange.setEndBefore(endLine);
+            } else {
+                expandedRange.setEndAfter(endLine);
+            }
         }
 
         return expandedRange;
@@ -5439,35 +5469,53 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         if (!selection || !selection.rangeCount || selection.isCollapsed) return false;
 
         const range = selection.getRangeAt(0);
-        if (!domUtils.canInsertQuote(range)) return false;
+        const canConsolidate = domUtils.canConsolidateSelectionInQuote
+            ? domUtils.canConsolidateSelectionInQuote(range)
+            : domUtils.canInsertQuote(range);
+        if (!canConsolidate) return false;
         if (!editor.contains(range.startContainer) || !editor.contains(range.endContainer)) {
             return false;
         }
 
         stateManager.saveState();
 
+        const editingRoot = domUtils.getEditingRoot(range.startContainer);
         const quoteRange = createLineExpandedQuoteRange(range) || range.cloneRange();
         const fragment = quoteRange.extractContents();
-        const blockquote = document.createElement('blockquote');
+        let blockquote = document.createElement('blockquote');
         appendFragmentToBlockquote(blockquote, fragment);
-        tableManager._insertNodeAsBlock(quoteRange, blockquote);
+        if (quoteRange.startContainer === editingRoot) {
+            quoteRange.deleteContents();
+            quoteRange.insertNode(blockquote);
+        } else {
+            tableManager._insertNodeAsBlock(quoteRange, blockquote);
+        }
+        domUtils.normalizeBlockNesting?.(blockquote, blockquote.parentNode);
+        const lastInsertedTarget = domUtils.getBlockquoteEndCaretTarget
+            ? domUtils.getBlockquoteEndCaretTarget(blockquote)
+            : null;
+        blockquote = domUtils.mergeAdjacentBlockquotes ? domUtils.mergeAdjacentBlockquotes(blockquote, selection) : blockquote;
 
         deferCaretPlacement(() => {
             const sel = window.getSelection();
             if (!sel) return;
             const newRange = document.createRange();
-            const lastTextNode = domUtils.getLastTextNode(blockquote);
-            if (lastTextNode) {
-                const offset = (lastTextNode.textContent || '').length;
-                newRange.setStart(lastTextNode, offset);
+            if (lastInsertedTarget && blockquote.contains(lastInsertedTarget.node)) {
+                newRange.setStart(lastInsertedTarget.node, lastInsertedTarget.offset);
             } else {
-                newRange.setStart(blockquote, blockquote.childNodes.length);
+                const lastTextNode = domUtils.getLastTextNode(blockquote);
+                if (lastTextNode) {
+                    newRange.setStart(lastTextNode, (lastTextNode.textContent || '').length);
+                } else {
+                    newRange.setStart(blockquote, blockquote.childNodes.length);
+                }
             }
             newRange.collapse(true);
             sel.removeAllRanges();
             sel.addRange(newRange);
             editor.focus();
             notifyChange();
+            stateManager.saveStateDebounced?.();
         });
 
         return true;
@@ -7759,21 +7807,32 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         const blockquote = domUtils.getParentElement(container, 'BLOCKQUOTE');
         if (!blockquote) return false;
 
-        if (!isCaretOnLastVisualLine(range, blockquote) && !isCaretNearBlockBottom(range, blockquote)) {
+        if (!isCaretOnBlockEdgeLine(range, blockquote, 'bottom')) {
             return false;
         }
 
-        const rects = range.getClientRects ? range.getClientRects() : null;
-        const rect = rects && rects.length > 0 ? rects[0] : range.getBoundingClientRect();
-        if (!rect) return true;
+        const rect = cursorManager._getVisualCaretRectForRange?.(range) ||
+            cursorManager._getCaretRect?.(range) ||
+            (() => {
+                const rects = range.getClientRects ? range.getClientRects() : null;
+                return rects && rects.length > 0 ? rects[0] : range.getBoundingClientRect();
+            })();
+        if (!rect || (!rect.height && !rect.top && !rect.bottom)) return true;
 
-        const probeX = rect.left + Math.min(10, Math.max(2, rect.width * 0.1));
+        const probeX = rect.left + Math.min(10, Math.max(2, (rect.width || 0) * 0.1));
         const probeY = rect.bottom + Math.max(4, Math.min(20, rect.height || 16));
         const nextRange = getCaretRangeFromPoint(probeX, probeY);
         if (nextRange) {
             const node = nextRange.startContainer;
             if (node && (node === blockquote || blockquote.contains(node))) {
-                return false;
+                const nextRect = cursorManager._getVisualCaretRectForRange?.(nextRange) ||
+                    cursorManager._getCaretRect?.(nextRange) ||
+                    nextRange.getBoundingClientRect?.();
+                // Chromium clamps points below the last block back onto the last line.
+                // Stay in the quote only when the hit is genuinely on a lower visual line.
+                if (nextRect && (nextRect.top || 0) > rect.bottom - 2) {
+                    return false;
+                }
             }
         }
 
@@ -8336,64 +8395,187 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         // 引用ブロックの先頭かチェック
         const blockquote = domUtils.getParentElement(container, 'BLOCKQUOTE');
         if (blockquote && range.collapsed) {
-            // カーソルが現在いる<p>要素を取得
-            const currentP = domUtils.getParentElement(container, 'P');
+            // blockquote直下の<p>要素のみ対象（引用内のリスト・テーブル・Callout内は各ハンドラに委譲）
+            let currentP = domUtils.getParentElement(container, 'P');
+            if (currentP && currentP.parentElement !== blockquote) {
+                currentP = null;
+            }
 
-            // <p>要素の先頭にカーソルがあるかチェック
+            // <p>要素の真の先頭（先行テキスト・<br>・画像等がない位置）にカーソルがあるかチェック
             let isAtParagraphStart = false;
-            if (currentP && blockquote.contains(currentP)) {
-                const pTextNodes = domUtils.getTextNodes(currentP);
-                if (pTextNodes.length > 0) {
-                    const firstTextNode = pTextNodes[0];
-                    if (container === firstTextNode && offset === 0) {
+            if (currentP) {
+                try {
+                    const beforeRange = document.createRange();
+                    beforeRange.selectNodeContents(currentP);
+                    beforeRange.setEnd(range.startContainer, range.startOffset);
+                    const beforeText = (beforeRange.toString() || '').replace(/[\u200B\u2060\uFEFF]/g, '');
+                    if (beforeText === '') {
+                        const beforeFrag = beforeRange.cloneContents ? beforeRange.cloneContents() : null;
+                        const hasBeforeAtoms = !!(beforeFrag && beforeFrag.querySelector &&
+                            beforeFrag.querySelector('br, img, hr, table, pre, ul, ol, input, [data-mdw-math], [data-mdw-footnote-ref]'));
+                        isAtParagraphStart = !hasBeforeAtoms;
+                    }
+                } catch (_e) {
+                    const pTextNodes = domUtils.getTextNodes(currentP);
+                    if (pTextNodes.length > 0) {
+                        isAtParagraphStart = container === pTextNodes[0] && offset === 0;
+                    } else if (container === currentP && offset === 0) {
                         isAtParagraphStart = true;
                     }
-                } else if (container === currentP && offset === 0) {
-                    isAtParagraphStart = true;
                 }
             }
 
-            // blockquote内のすべての<p>要素を取得
-            const paragraphs = Array.from(blockquote.querySelectorAll('p'));
-            const currentPIndex = paragraphs.indexOf(currentP);
+            const quoteChildren = Array.from(blockquote.children || []).filter(
+                child => !domUtils._isExcludedQuoteChrome?.(child)
+            );
+            const currentChildIndex = currentP ? quoteChildren.indexOf(currentP) : -1;
 
-            if (isAtParagraphStart && currentP) {
-                // 現在の段落を引用から抜け出す
-                const newP = document.createElement('p');
-                newP.innerHTML = currentP.innerHTML;
+            if (isAtParagraphStart && currentP && currentChildIndex !== -1) {
+                // 直前に隣接する別のblockquoteがある場合は、先頭段落で上のblockquoteと結合
+                if (currentChildIndex === 0 && domUtils.getAdjacentBlockquote?.(blockquote, false)) {
+                    const firstNode = (domUtils.getEditableTextNodes
+                        ? domUtils.getEditableTextNodes(currentP)[0]
+                        : domUtils.getFirstTextNode(currentP)) || null;
+                    domUtils.mergeAdjacentBlockquotes(blockquote, selection);
+                    deferCaretPlacement(() => {
+                        editor.focus();
+                        const newRange = document.createRange();
+                        if (firstNode && editor.contains(firstNode)) {
+                            newRange.setStart(firstNode, 0);
+                        } else {
+                            newRange.setStart(currentP, 0);
+                        }
+                        newRange.collapse(true);
+                        selection.removeAllRanges();
+                        selection.addRange(newRange);
+                        stateManager.saveStateDebounced?.();
+                    });
+                    notifyChange();
+                    return true;
+                }
 
-                if (currentPIndex === 0) {
-                    // 最初の段落の場合
-                    if (paragraphs.length === 1) {
-                        // 唯一の段落 - blockquote全体を段落に置き換え
-                        blockquote.replaceWith(newP);
-                    } else {
-                        // 他に段落がある - blockquoteの前に段落を挿入
-                        blockquote.parentElement.insertBefore(newP, blockquote);
-                        currentP.remove();
-                    }
-                } else {
-                    // 最初の段落ではない場合 - blockquoteを分割
-                    // 現在の段落より前の段落は元のblockquoteに残す
-                    // 現在の段落は通常の段落として抽出
-                    // 現在の段落より後の段落は新しいblockquoteに移動
-
-                    // 現在の段落より後の段落を収集
-                    const afterParagraphs = paragraphs.slice(currentPIndex + 1);
-
-                    // 現在の段落を削除
-                    currentP.remove();
-
-                    // 新しい段落をblockquoteの後に挿入
-                    blockquote.parentElement.insertBefore(newP, blockquote.nextSibling);
-
-                    // 後続の段落がある場合、新しいblockquoteを作成
-                    if (afterParagraphs.length > 0) {
-                        const newBlockquote = document.createElement('blockquote');
-                        afterParagraphs.forEach(p => {
-                            newBlockquote.appendChild(p);
+                // 2番目以降の非空段落の先頭でのBackspaceは、引用を勝手に分割せず引用内で前段落と結合・空行詰めを行う
+                if (currentChildIndex > 0 && !isEffectivelyEmptyBlock(currentP)) {
+                    const prevInQuote = quoteChildren[currentChildIndex - 1];
+                    if (prevInQuote && (prevInQuote.tagName === 'P' || prevInQuote.tagName === 'DIV') &&
+                        isEffectivelyEmptyBlock(prevInQuote)) {
+                        const firstNode = (domUtils.getEditableTextNodes
+                            ? domUtils.getEditableTextNodes(currentP)[0]
+                            : domUtils.getFirstTextNode(currentP)) || null;
+                        prevInQuote.remove();
+                        deferCaretPlacement(() => {
+                            editor.focus();
+                            const newRange = document.createRange();
+                            if (firstNode && editor.contains(firstNode)) {
+                                newRange.setStart(firstNode, 0);
+                            } else {
+                                newRange.setStart(currentP, 0);
+                            }
+                            newRange.collapse(true);
+                            selection.removeAllRanges();
+                            selection.addRange(newRange);
+                            stateManager.saveStateDebounced?.();
                         });
-                        newP.parentElement.insertBefore(newBlockquote, newP.nextSibling);
+                        notifyChange();
+                        return true;
+                    }
+
+                    if (prevInQuote && prevInQuote.tagName === 'P') {
+                        // 前の段落末尾のプレースホルダ<br>を除去して現在の段落を同じ引用内で連結する
+                        const prevBrs = Array.from(prevInQuote.querySelectorAll('br'));
+                        const trailingBr = prevBrs[prevBrs.length - 1];
+                        if (trailingBr && !trailingBr.nextSibling &&
+                            trailingBr.getAttribute('data-mdw-soft-break') !== 'true') {
+                            trailingBr.remove();
+                        }
+                        const joinTarget = domUtils.getBlockquoteEndCaretTarget
+                            ? (() => {
+                                const editableTexts = domUtils.getEditableTextNodes
+                                    ? domUtils.getEditableTextNodes(prevInQuote)
+                                    : domUtils.getTextNodes(prevInQuote);
+                                const lastText = editableTexts[editableTexts.length - 1];
+                                return lastText
+                                    ? { node: lastText, offset: (lastText.textContent || '').length }
+                                    : { node: prevInQuote, offset: prevInQuote.childNodes.length };
+                            })()
+                            : { node: prevInQuote, offset: prevInQuote.childNodes.length };
+                        while (currentP.firstChild) {
+                            prevInQuote.appendChild(currentP.firstChild);
+                        }
+                        currentP.remove();
+                        deferCaretPlacement(() => {
+                            editor.focus();
+                            const newRange = document.createRange();
+                            if (joinTarget && editor.contains(joinTarget.node)) {
+                                newRange.setStart(joinTarget.node, joinTarget.offset);
+                            } else {
+                                newRange.setStart(prevInQuote, prevInQuote.childNodes.length);
+                            }
+                            newRange.collapse(true);
+                            selection.removeAllRanges();
+                            selection.addRange(newRange);
+                            stateManager.saveStateDebounced?.();
+                        });
+                        notifyChange();
+                        return true;
+                    }
+                }
+
+                // 現在の行（<br>複数行段落の場合は先頭1行のみ）を引用から抜け出す
+                const newP = document.createElement('p');
+                const directBr = Array.from(currentP.childNodes).find(
+                    child => child.nodeType === Node.ELEMENT_NODE && child.tagName === 'BR'
+                );
+                const hasFollowingLineInSameP = !!(directBr && (
+                    directBr.nextSibling !== null && !(
+                        directBr.nextSibling.nodeType === Node.TEXT_NODE &&
+                        !directBr.nextSibling.nextSibling &&
+                        (directBr.nextSibling.textContent || '') === ''
+                    )
+                ));
+
+                if (hasFollowingLineInSameP) {
+                    while (currentP.firstChild && currentP.firstChild !== directBr) {
+                        newP.appendChild(currentP.firstChild);
+                    }
+                    directBr.remove();
+                    if (!Array.from(newP.childNodes).some(node => isRenderableEditorNode(node))) {
+                        newP.innerHTML = '';
+                        newP.appendChild(document.createElement('br'));
+                    }
+                    if (!Array.from(currentP.childNodes).some(node => isRenderableEditorNode(node)) &&
+                        !currentP.querySelector('br')) {
+                        currentP.appendChild(document.createElement('br'));
+                    }
+                    blockquote.parentElement.insertBefore(newP, blockquote);
+                } else {
+                    while (currentP.firstChild) {
+                        newP.appendChild(currentP.firstChild);
+                    }
+                    if (!Array.from(newP.childNodes).some(node => isRenderableEditorNode(node)) &&
+                        !newP.querySelector('br')) {
+                        newP.appendChild(document.createElement('br'));
+                    }
+
+                    if (currentChildIndex === 0) {
+                        if (quoteChildren.length === 1) {
+                            blockquote.replaceWith(newP);
+                        } else {
+                            blockquote.parentElement.insertBefore(newP, blockquote);
+                            currentP.remove();
+                        }
+                    } else {
+                        // blockquote直下の全後続要素（リスト・コードブロック・テーブル等も含む）を順序どおり移動
+                        const afterChildren = quoteChildren.slice(currentChildIndex + 1);
+                        currentP.remove();
+                        blockquote.parentElement.insertBefore(newP, blockquote.nextSibling);
+                        if (afterChildren.length > 0) {
+                            const newBlockquote = document.createElement('blockquote');
+                            afterChildren.forEach(child => {
+                                newBlockquote.appendChild(child);
+                            });
+                            newP.parentElement.insertBefore(newBlockquote, newP.nextSibling);
+                        }
                     }
                 }
 
@@ -8401,7 +8583,9 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 deferCaretPlacement(() => {
                     editor.focus();
                     const newRange = document.createRange();
-                    const firstNode = domUtils.getFirstTextNode(newP);
+                    const firstNode = (domUtils.getEditableTextNodes
+                        ? domUtils.getEditableTextNodes(newP)[0]
+                        : domUtils.getFirstTextNode(newP)) || null;
                     if (firstNode) {
                         newRange.setStart(firstNode, 0);
                     } else {
@@ -8410,6 +8594,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                     newRange.collapse(true);
                     selection.removeAllRanges();
                     selection.addRange(newRange);
+                    stateManager.saveStateDebounced?.();
                 });
 
                 notifyChange();
@@ -8567,6 +8752,41 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
 
                     notifyChange();
                     return true;
+                }
+            }
+        }
+
+        const currentBlockForQuoteMerge = getCurrentBlock(container);
+        if (currentBlockForQuoteMerge && range.collapsed) {
+            const editingRoot = domUtils.getEditingRoot(container);
+            const isRemovableEmptyLineBlock =
+                currentBlockForQuoteMerge.parentElement === editingRoot &&
+                /^(P|DIV)$/.test(currentBlockForQuoteMerge.tagName) &&
+                isEffectivelyEmptyBlock(currentBlockForQuoteMerge);
+            if (isRemovableEmptyLineBlock) {
+                const prevQuote = domUtils.getAdjacentBlockquote?.(currentBlockForQuoteMerge, false);
+                if (prevQuote) {
+                    const nextEl = domUtils.getAdjacentElementSibling?.(currentBlockForQuoteMerge, true);
+                    if (nextEl && /^(P|DIV)$/.test(nextEl.tagName) && isEffectivelyEmptyBlock(nextEl)) {
+                        // 直後に別の空行がまだ残っている場合は、上の引用へジャンプせず残りの空行にカーソルを保つ
+                        currentBlockForQuoteMerge.remove();
+                        placeCollapsedCaret(selection, nextEl, 0);
+                        notifyChange();
+                        stateManager.saveStateDebounced?.();
+                        return true;
+                    }
+                    const nextQuote = nextEl?.tagName === 'BLOCKQUOTE' ? nextEl : null;
+                    if (nextQuote) {
+                        const target = domUtils.getBlockquoteEndCaretTarget?.(prevQuote);
+                        currentBlockForQuoteMerge.remove();
+                        domUtils.mergeAdjacentBlockquotes?.(prevQuote, selection);
+                        if (target && editor.contains(target.node)) {
+                            placeCollapsedCaret(selection, target.node, target.offset);
+                        }
+                        notifyChange();
+                        stateManager.saveStateDebounced?.();
+                        return true;
+                    }
                 }
             }
         }
@@ -10104,6 +10324,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         // Backspace (Ctrl+H) または Delete
         const key = e.key.toLowerCase();
         const isCtrlH = isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && key === 'h';
+        const isCtrlD = isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && key === 'd';
         const isBackwardDelete = e.key === 'Backspace' || isCtrlH;
         const isForwardDelete = e.key === 'Delete';
         const labelTarget = range && range.startContainer
@@ -10136,7 +10357,15 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             }
             return false;
         }
-        if ((isBackwardDelete || isForwardDelete) && !e.metaKey && !e.altKey) {
+        if ((isBackwardDelete || isForwardDelete || isCtrlD) && !e.metaKey && !e.altKey) {
+            if (isCtrlD) {
+                if (range && range.collapsed && handleBlockquoteForwardDelete(selection, range)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return true;
+                }
+                return false;
+            }
             if (tableManager.hasActiveTableSelection() && tableManager.handleBackspaceKeydown(e)) {
                 return true;
             }
@@ -10214,6 +10443,21 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 const selectedListItems = getSelectedListItemsFromRange(range);
                 const rangeDeleteListAnchor = captureRangeDeleteListAnchor(selectedListItems);
                 const listStructureRestore = captureListStructureForDelete(range);
+                const startQuoteBeforeDelete = domUtils.getParentElement(range.startContainer, 'BLOCKQUOTE') ||
+                    (() => {
+                        const startBlock = getClosestBlockElement(range.startContainer);
+                        return startBlock ? domUtils.getAdjacentBlockquote?.(startBlock, false) : null;
+                    })();
+                const endQuoteBeforeDelete = domUtils.getParentElement(range.endContainer, 'BLOCKQUOTE') ||
+                    (() => {
+                        const endBlock = getClosestBlockElement(range.endContainer);
+                        return endBlock ? domUtils.getAdjacentBlockquote?.(endBlock, true) : null;
+                    })();
+                const shouldMergeQuotesAtDeleteSite = !!(
+                    startQuoteBeforeDelete &&
+                    endQuoteBeforeDelete &&
+                    startQuoteBeforeDelete !== endQuoteBeforeDelete
+                );
                 // 選択範囲がある場合は状態を保存
                 stateManager.saveState();
                 e.preventDefault();
@@ -10239,6 +10483,13 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                         );
                         if (didRestore || didPrune || restoredAnchorLine) {
                             normalizeListRenderingAfterStructureChange();
+                        }
+                        if (shouldMergeQuotesAtDeleteSite) {
+                            if (startQuoteBeforeDelete.isConnected) {
+                                domUtils.mergeAdjacentBlockquotes?.(startQuoteBeforeDelete, selection);
+                            } else if (endQuoteBeforeDelete.isConnected) {
+                                domUtils.mergeAdjacentBlockquotes?.(endQuoteBeforeDelete, selection);
+                            }
                         }
                         clearEditorIfOnlyEmptyBlockquoteShell(selection);
                     } catch (error) {
@@ -10276,8 +10527,13 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 }
             }
 
-            // Deleteキーの場合はデフォルト動作を許可
+            // Deleteキーの場合は引用境界の結合のみ先に処理し、それ以外はデフォルト動作を許可
             if (isForwardDelete) {
+                if (handleBlockquoteForwardDelete(selection, range)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return true;
+                }
                 return false;
             }
 
@@ -10295,6 +10551,81 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             return true;
         }
 
+        return false;
+    }
+
+    function handleBlockquoteForwardDelete(selection, range) {
+        if (!selection || !range || !range.collapsed) return false;
+        const container = range.startContainer;
+        const blockquote = domUtils.getParentElement(container, 'BLOCKQUOTE');
+        if (blockquote) {
+            const currentP = domUtils.getParentElement(container, 'P');
+            if (currentP && currentP.parentElement === blockquote && isEffectivelyEmptyBlock(currentP)) {
+                const nextInQuote = currentP.nextElementSibling;
+                if (nextInQuote && nextInQuote.parentElement === blockquote &&
+                    !domUtils._isExcludedQuoteChrome?.(nextInQuote)) {
+                    stateManager.saveState();
+                    currentP.remove();
+                    const firstText = (domUtils.getEditableTextNodes
+                        ? domUtils.getEditableTextNodes(nextInQuote)[0]
+                        : domUtils.getFirstTextNode(nextInQuote)) || null;
+                    placeCollapsedCaret(selection, firstText || nextInQuote, 0);
+                    notifyChange();
+                    stateManager.saveStateDebounced?.();
+                    return true;
+                }
+            }
+            if (domUtils.isRangeAtBlockquoteEnd?.(range, blockquote)) {
+                const nextQuote = domUtils.getAdjacentBlockquote?.(blockquote, true);
+                if (nextQuote) {
+                    stateManager.saveState();
+                    domUtils.mergeAdjacentBlockquotes(blockquote, selection);
+                    notifyChange();
+                    stateManager.saveStateDebounced?.();
+                    return true;
+                }
+                const editingRoot = domUtils.getEditingRoot(blockquote);
+                const nextSibling = domUtils.getAdjacentElementSibling?.(blockquote, true);
+                if (nextSibling && nextSibling.parentElement === editingRoot &&
+                    /^(P|DIV)$/.test(nextSibling.tagName) && isEffectivelyEmptyBlock(nextSibling)) {
+                    stateManager.saveState();
+                    nextSibling.remove();
+                    domUtils.mergeAdjacentBlockquotes?.(blockquote, selection);
+                    notifyChange();
+                    stateManager.saveStateDebounced?.();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        let currentBlock = container?.nodeType === Node.ELEMENT_NODE ? container : container?.parentElement;
+        while (currentBlock && currentBlock !== editor && !domUtils.isBlockElement(currentBlock)) {
+            currentBlock = currentBlock.parentElement;
+        }
+        const editingRoot = domUtils.getEditingRoot(container);
+        if (currentBlock === editingRoot && container === editingRoot) {
+            const direct = editingRoot.childNodes[range.startOffset];
+            if (direct?.nodeType === Node.ELEMENT_NODE && domUtils.isBlockElement(direct)) {
+                currentBlock = direct;
+            }
+        }
+        if (currentBlock && currentBlock.parentElement === editingRoot &&
+            /^(P|DIV)$/.test(currentBlock.tagName) && isEffectivelyEmptyBlock(currentBlock)) {
+            const nextQuote = domUtils.getAdjacentBlockquote?.(currentBlock, true);
+            if (nextQuote) {
+                stateManager.saveState();
+                const target = domUtils.getBlockquoteStartCaretTarget?.(nextQuote);
+                currentBlock.remove();
+                domUtils.mergeAdjacentBlockquotes?.(nextQuote, selection);
+                if (target && editor.contains(target.node)) {
+                    placeCollapsedCaret(selection, target.node, target.offset);
+                }
+                notifyChange();
+                stateManager.saveStateDebounced?.();
+                return true;
+            }
+        }
         return false;
     }
 
@@ -10652,7 +10983,14 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             const mergingLists = next && (next.tagName === 'UL' || next.tagName === 'OL') &&
                 previous?.tagName === next.tagName;
             const nextItem = mergingLists && Array.from(next.children).find(child => child.tagName === 'LI');
+            const mergingQuotes = next?.tagName === 'BLOCKQUOTE' && previous?.tagName === 'BLOCKQUOTE';
+            const nextQuoteTarget = mergingQuotes
+                ? (getPreferredFirstTextNodeForElement(next) || next.firstElementChild || next)
+                : null;
             block.remove();
+            if (mergingQuotes) {
+                domUtils.mergeAdjacentBlockquotes?.(previous, selection);
+            }
 
             if (next?.tagName === 'TABLE') tableManager.wrapTables();
             const wrapper = next?.closest?.('.md-table-wrapper');
@@ -10663,6 +11001,8 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 applySelectionRange(selection, hrRange);
             } else if (edge) {
                 tableManager._setCursorToEdge(edge, false);
+            } else if (nextQuoteTarget && editor.contains(nextQuoteTarget)) {
+                placeCollapsedCaret(selection, nextQuoteTarget, 0);
             } else if (next) {
                 placeCollapsedCaret(selection, wrapper || getPreferredFirstTextNodeForElement(next) || next, 0);
             } else if (previous) {
@@ -20554,10 +20894,14 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 return true;
             }
             if (hasTopLevelBlock) {
+                const insertedQuotes = nodes.filter(node => node.nodeType === Node.ELEMENT_NODE && node.tagName === 'BLOCKQUOTE');
                 tableManager._insertNodeAsBlock(range, fragment);
                 if (lastInsertedNode && lastInsertedNode.isConnected) {
                     setCaretToEndOfInsertedNode(selection, lastInsertedNode);
                 }
+                insertedQuotes.forEach(quote => {
+                    if (quote.isConnected) domUtils.mergeAdjacentBlockquotes?.(quote, selection);
+                });
             } else {
                 if (!range.collapsed) {
                     range.deleteContents();
@@ -21047,6 +21391,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             } else {
                 setCaretAfterNode(selection, blockquote);
             }
+            domUtils.mergeAdjacentBlockquotes?.(blockquote, selection);
             notifyChange();
             return true;
         };
@@ -21789,6 +22134,11 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                     }
                 }
             }
+            blocks.forEach((node) => {
+                if (node.nodeType === Node.ELEMENT_NODE && node.tagName === 'BLOCKQUOTE' && node.isConnected) {
+                    domUtils.mergeAdjacentBlockquotes?.(node, selection);
+                }
+            });
 
             notifyChange();
             return true;
