@@ -4,10 +4,14 @@ import * as fs from 'fs/promises';
 import { randomUUID } from 'crypto';
 import { Assets, exists, Model, models } from './Assets';
 import { Capture, captureCommand, Recognizer, Source } from './Processes';
-import { Recording } from './Recording';
+import { Phase, Recording } from './Recording';
 import { Session, SessionStore, sourceLabels, timeLabel, saveMarkdown } from './Sessions';
 
 const modelKey = 'manulDown.transcription.model';
+const recordingLabels = {
+    starting: 'Opening input', recording: 'Recording', pausing: 'Pausing',
+    paused: 'Paused', stopping: 'Finishing',
+};
 
 export async function migrateTranscriptionModel(context: vscode.ExtensionContext) {
     const legacy = context.globalState.get<Model>(modelKey);
@@ -28,6 +32,9 @@ export class TranscriptionController {
     private pending = new Map<string, { tail: Promise<void> }>();
     private status?: vscode.StatusBarItem;
     private timer?: NodeJS.Timeout;
+    private decorationChanges = new vscode.EventEmitter<vscode.Uri>();
+    private decorationProvider: vscode.Disposable;
+    private tabDecoration?: { doc: string; phase: Exclude<Phase, 'ended'>; badge: vscode.FileDecoration };
     private disposed = false;
     private finishing = false;
     private command: vscode.Disposable;
@@ -40,6 +47,10 @@ export class TranscriptionController {
         const root = path.join(directory.fsPath, 'transcription');
         this.assets = new Assets(root, context.asAbsolutePath('native/transcription'));
         this.store = new SessionStore(root);
+        this.decorationProvider = vscode.window.registerFileDecorationProvider({
+            onDidChangeFileDecorations: this.decorationChanges.event,
+            provideFileDecoration: uri => this.tabDecoration?.doc === uri.toString() ? this.tabDecoration.badge : undefined,
+        });
         this.command = vscode.commands.registerCommand('manulDown.transcriptionControls', () => {
             const doc = this.active?.session.document || this.setupDoc;
             if (doc) { return this.reveal(doc); }
@@ -187,14 +198,33 @@ export class TranscriptionController {
             this.status?.hide();
             if (error) { void vscode.window.showErrorMessage('Recording interrupted: ' + error); }
         } else { this.refreshStatus(); }
+        this.updateTabDecoration();
         this.snapshot(doc);
     }
+    private updateTabDecoration() {
+        const previous = this.tabDecoration;
+        const doc = this.active?.session.document;
+        const phase = this.active?.phase;
+        if (previous?.doc === doc && previous?.phase === phase) { return; }
+        this.tabDecoration = undefined;
+        if (doc && phase && phase !== 'ended') {
+            let mark = '…';
+            // VS Code applies one foreground color to combined file badges, including Git's.
+            if (phase === 'recording') { mark = '🔴'; }
+            if (phase === 'paused' || phase === 'pausing') { mark = 'Ⅱ'; }
+            this.tabDecoration = { doc, phase, badge: new vscode.FileDecoration(mark, recordingLabels[phase]) };
+        }
+        if (previous && previous.doc !== this.tabDecoration?.doc) {
+            this.decorationChanges.fire(vscode.Uri.parse(previous.doc));
+        }
+        if (this.tabDecoration) { this.decorationChanges.fire(vscode.Uri.parse(this.tabDecoration.doc)); }
+    }
     private refreshStatus() {
-        if (!this.active || !this.status) { return; }
+        if (!this.active || this.active.phase === 'ended' || !this.status) { return; }
         const { phase, session, busy } = this.active;
-        const labels = { starting: 'Starting', recording: 'Recording', pausing: 'Pausing',
-            paused: 'Paused', stopping: 'Finishing', ended: '' };
-        this.status.text = `$(${phase === 'paused' ? 'debug-pause' : 'mic'}) ${labels[phase]} ${timeLabel(session.elapsedMs)}${busy ? ' $(sync~spin)' : ''}`;
+        const name = path.posix.basename(vscode.Uri.parse(session.document).path)
+            .replace(/\$\([\w-]+(?:~[\w-]+)?\)/g, '\\$&');
+        this.status.text = `$(${phase === 'paused' ? 'debug-pause' : 'mic'}) ${recordingLabels[phase]} ${timeLabel(session.elapsedMs)} · ${name}${busy ? ' $(sync~spin)' : ''}`;
         this.status.show();
         this.send(session.document, { type: 'transcriptionTime', elapsedMs: session.elapsedMs });
     }
@@ -258,6 +288,8 @@ export class TranscriptionController {
         if (!this.finishing) { this.active?.dispose(); }
         clearInterval(this.timer);
         this.status?.dispose();
+        this.decorationProvider.dispose();
+        this.decorationChanges.dispose();
         this.command.dispose();
     }
 }

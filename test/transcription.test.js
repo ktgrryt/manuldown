@@ -233,6 +233,8 @@ test('transcription controls use the chosen input, document history and model se
     const Module = require('node:module');
     const original = Module._load;
     const errors = [], captures = [];
+    const fileDecorations = new Set();
+    const statusItems = [];
     let configured = 'tiny';
     const config = {
         get: () => configured || 'base', inspect: () => ({ globalValue: configured }),
@@ -241,14 +243,32 @@ test('transcription controls use the chosen input, document history and model se
     const vscode = {
         UIKind: { Desktop: 1 }, ExtensionKind: { UI: 1 }, ConfigurationTarget: { Global: 1 },
         ProgressLocation: { Notification: 15 }, StatusBarAlignment: { Left: 1 },
-        Uri: { parse: str => ({ fsPath: str }) }, env: { language: 'ja', uiKind: 1 },
+        Uri: { parse: str => ({ fsPath: str, path: new URL(str).pathname, toString: () => str }) },
+        env: { language: 'ja', uiKind: 1 },
+        EventEmitter: class {
+            listeners = [];
+            event = listener => this.listeners.push(listener);
+            fire(uri) { for (const listener of this.listeners) listener(uri); }
+            dispose() { this.listeners = []; }
+        },
+        FileDecoration: class {
+            constructor(badge, tooltip) { Object.assign(this, { badge, tooltip }); }
+        },
         workspace: { getConfiguration: () => config },
         commands: { registerCommand: () => ({ dispose() {} }) },
         window: {
             withProgress: (_options, work) => work({ report() {} }, { onCancellationRequested: () => ({ dispose() {} }) }),
             showErrorMessage: msg => errors.push(msg),
             showInformationMessage() {},
-            createStatusBarItem: () => ({ hide() {}, dispose() {}, show() {} }),
+            registerFileDecorationProvider(provider) {
+                fileDecorations.add(provider);
+                return { dispose: () => fileDecorations.delete(provider) };
+            },
+            createStatusBarItem() {
+                const status = { hide() {}, dispose() {}, show() {} };
+                statusItems.push(status);
+                return status;
+            },
         },
     };
     Module._load = function (id, ...args) { return id === 'vscode' ? vscode : original.call(this, id, ...args); };
@@ -265,7 +285,10 @@ test('transcription controls use the chosen input, document history and model se
     });
     const models = [];
     t.mock.method(Assets.prototype, 'model', async model => { models.push(model); return 'fixture'; });
-    t.mock.method(Recording.prototype, 'resume', function () { this.phase = 'recording'; });
+    t.mock.method(Recording.prototype, 'resume', function () {
+        this.phase = 'recording';
+        this.changed();
+    });
     const fixture = async (t, scheme = 'file', host = 1) => {
         const root = await temp(t);
         const states = [];
@@ -273,7 +296,7 @@ test('transcription controls use the chosen input, document history and model se
         const controller = new Controller({ globalStorageUri: storage, extension: { extensionKind: host }, asAbsolutePath: v => v },
             (_doc, state) => states.push(state), async () => {});
         t.after(() => controller.dispose());
-        return { controller, states, root };
+        return { controller, states, root, decorations: [...fileDecorations].at(-1) };
     };
 
     await t.test('migrates the previous choice and respects an explicit setting', async () => {
@@ -319,6 +342,33 @@ test('transcription controls use the chosen input, document history and model se
             configured = 'tiny';
         });
     }
+
+    await t.test('the recording document keeps its tab decoration while other editors are open', async t => {
+        const { controller, decorations } = await fixture(t);
+        const doc = 'file:///workspace/meeting.md';
+        const uri = vscode.Uri.parse(doc);
+        const other = vscode.Uri.parse('file:///workspace/other.md');
+        const updates = [];
+        decorations.onDidChangeFileDecorations(changed => {
+            updates.push([changed.toString(), decorations.provideFileDecoration(changed)?.badge]);
+        });
+        await controller.handle(doc, 'start', undefined, 'mic');
+        assert.equal(decorations.provideFileDecoration(uri)?.badge, '🔴');
+        assert.equal(decorations.provideFileDecoration(uri)?.tooltip, 'Recording');
+        assert.equal(decorations.provideFileDecoration(other), undefined);
+        assert.match(statusItems.at(-1).text, /Recording 0:00 · meeting\.md/);
+        await controller.handle(other.toString(), 'load');
+        assert.deepEqual(updates, [[doc, '🔴']]);
+        await controller.handle(doc, 'pause');
+        assert.equal(decorations.provideFileDecoration(uri)?.badge, 'Ⅱ');
+        assert.equal(decorations.provideFileDecoration(uri)?.tooltip, 'Paused');
+        await controller.handle(doc, 'resume');
+        assert.equal(decorations.provideFileDecoration(uri)?.badge, '🔴');
+        await controller.handle(doc, 'stop');
+        assert.equal(decorations.provideFileDecoration(uri), undefined);
+        assert.deepEqual(updates.at(-1), [doc, undefined]);
+        assert.ok(updates.every(([changed]) => changed === doc));
+    });
 
     await t.test('history discards only the identified document record and keeps the current selection when possible', async t => {
         const { controller, states, root } = await fixture(t);

@@ -48,7 +48,7 @@ test('transcription keeps its own panel width, preserves editing and inserts one
     }
     await state('recording', session);
     await waitFor("document.querySelectorAll('.transcript-entry').length === 2");
-    assert.deepEqual(await evaluate("[...document.querySelectorAll('.transcript-source')].map(label => label.textContent)"),
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('.transcript-source')].filter(label => label.checkVisibility()).map(label => label.textContent)"),
         ['Mic', 'System']);
     assert.equal(await evaluate(width), 300);
     await expectToolbarStatus('Recording');
@@ -221,8 +221,8 @@ test('the anchored history can open or discard a specific recording', { timeout:
 
     const micEntry = { source: 'mic', startMs: 0, endMs: 4000, text: 'Local', final: false };
     const systemEntry = { ...micEntry, source: 'system', text: 'Remote', final: true };
-    const showEntries = async entries => evaluate(`window.postMessage(${JSON.stringify({
-        type: 'transcriptionState', phase: 'idle', session: { id: 'new', source: 'both', entries, completed: true }
+    const showEntries = async (entries, source = 'both') => evaluate(`window.postMessage(${JSON.stringify({
+        type: 'transcriptionState', phase: 'idle', session: { id: source, source, entries, completed: true }
     })}, '*')`);
     await showEntries([systemEntry]);
     await waitFor("document.querySelectorAll('.transcript-entry').length === 1");
@@ -236,6 +236,39 @@ test('the anchored history can open or discard a specific recording', { timeout:
     await showEntries([systemEntry]);
     await waitFor("document.querySelectorAll('.transcript-entry').length === 1");
     assert.ok(await evaluate("document.activeElement.matches('.transcript-entry[data-source=system] input:checked')"));
+    for (const [entry, label] of [[micEntry, 'Mic'], [systemEntry, 'System']]) {
+        const text = 'Single input ' + label;
+        await showEntries([{ ...entry, text, final: true }], entry.source);
+        await waitFor("document.querySelector('.transcript-text')?.textContent === " + JSON.stringify(text));
+        assert.equal(await evaluate("document.querySelector('.transcript-source') === null"), true);
+        await click('.transcript-entry');
+        await click('[data-transcript-action=copy]');
+        assert.deepEqual(await evaluate('hostMessages.at(-1)'), { type: 'writeClipboard', text: `[0:00] ${label}: ${text}` });
+    }
+    assert.deepEqual(await evaluate('editorErrors'), []);
+});
+
+test('the transcription panel shrinks before the editor and recovers its chosen width', { timeout: 30000 }, async t => {
+    const { evaluate, waitFor, connection, sessionId, key } = await openEditor(t, '# Notes');
+    await evaluate("document.querySelector('.toolbar > [data-command=transcribe]').click()");
+    await waitFor("document.querySelector('#transcript-popup').checkVisibility()");
+    await key('Escape', 'Escape', 27);
+    const panel = "document.querySelector('#toc-container')";
+    const panelWidth = `${panel}.offsetWidth`;
+    await waitFor(panelWidth + ' === 300');
+    await evaluate("document.querySelector('#toc-resizer').dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowLeft', bubbles:true}))");
+    assert.equal(await evaluate(panelWidth), 312);
+    const editorOffset = "parseFloat(getComputedStyle(document.getElementById('editor')).paddingRight) - 20";
+    for (const [viewport, width] of [[750, 312], [680, 280], [550, 150], [430, 30],
+        [400, 0], [360, 0], [550, 150], [750, 312]]) {
+        await connection.send('Emulation.setDeviceMetricsOverride',
+            { width: viewport, height: 600, deviceScaleFactor: 1, mobile: false }, sessionId);
+        await waitFor(`innerWidth === ${viewport} && (${editorOffset}) === ${width}`);
+        if (width) assert.equal(await evaluate(panelWidth), width);
+        else assert.equal(await evaluate(panel + '.clientWidth'), 0);
+    }
+    await evaluate("document.querySelector('[data-transcript-action=close]').click()");
+    await waitFor(panelWidth + ' === 150');
     assert.deepEqual(await evaluate('editorErrors'), []);
 });
 

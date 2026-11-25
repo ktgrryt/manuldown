@@ -34,6 +34,18 @@
   ],
   "main": "./out/extension.js",
   "contributes": {
+    "colors": [
+      {
+        "id": "manulDown.recordingForeground",
+        "description": "Foreground color of the active recording icon in the ManulDown toolbar.",
+        "defaults": {
+          "dark": "#F87171",
+          "light": "#B4232B",
+          "highContrast": "#FF8080",
+          "highContrastLight": "#9E1821"
+        }
+      }
+    ],
     "customEditors": [
       {
         "viewType": "manulDown.editor",

@@ -129,10 +129,13 @@ export class TranscriptPanel {
         meta.className = 'transcript-meta';
         const stamp = document.createElement('span');
         stamp.className = 'transcript-stamp';
-        const label = document.createElement('span');
-        label.className = 'transcript-source';
-        label.textContent = sourceLabels[source];
-        meta.append(stamp, label);
+        meta.append(stamp);
+        if (this.session?.source === 'both') {
+            const label = document.createElement('span');
+            label.className = 'transcript-source';
+            label.textContent = sourceLabels[source];
+            meta.append(label);
+        }
         const check = document.createElement('input');
         check.type = 'checkbox';
         const body = document.createElement('span');

@@ -1,5 +1,5 @@
 /**
- * Fits the table of contents panel to the editor width.
+ * Fits the side panel to the editor width.
  *
  * The panel keeps the width the user chose while the body stays at least
  * TOC_BODY_MIN_WIDTH wide. When the editor gets narrower, the body keeps
@@ -67,14 +67,13 @@ export function releaseTocBodyMinWidth(containerWidth, preferredWidth, bodyMinWi
  * @param {number} layout.containerWidth - Width shared by the body and the panel.
  * @param {number} layout.preferredWidth - The panel width the user chose.
  * @param {number|null} layout.bodyMinWidth - The current body limit.
- * @param {number} [layout.effectiveBodyMinWidth] - Responsive body limit for the active panel.
  * @param {boolean} layout.collapsed - Whether the panel is collapsed.
  * @param {number} defaultWidth - The panel width to open a zero-width panel at.
  * @returns {{ preferredWidth: number, bodyMinWidth: number|null, collapsed: boolean }}
  */
 export function toggleTocPanelCollapsed(layout, defaultWidth) {
     const { containerWidth, preferredWidth, bodyMinWidth, collapsed } = layout;
-    const openWidth = fitTocPanelWidth(containerWidth, preferredWidth, layout.effectiveBodyMinWidth ?? bodyMinWidth);
+    const openWidth = fitTocPanelWidth(containerWidth, preferredWidth, bodyMinWidth);
     if (!collapsed && openWidth > 0) {
         return { preferredWidth, bodyMinWidth, collapsed: true };
     }

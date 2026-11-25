@@ -151,7 +151,7 @@ body.toc-resizing {
 }
 
 .toolbar-btn[data-recording-phase="recording"] .md-icon {
-    color: var(--vscode-debugIcon-breakpointForeground, #d9534f);
+    color: var(--vscode-manulDown-recordingForeground, #d9534f);
 }
 
 #toolbar-recording:not([hidden]) {

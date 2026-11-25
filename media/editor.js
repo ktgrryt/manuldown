@@ -125,6 +125,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
     const TOC_PANEL_DEFAULT_WIDTH = 150;
     const TRANSCRIPT_PANEL_DEFAULT_WIDTH = 300;
+    const TRANSCRIPT_PANEL_MIN_OPEN_WIDTH = 220;
     const TOC_PANEL_MIN_WIDTH = 0;
     const TOC_PANEL_MAX_WIDTH = 480;
     const TOC_SCROLL_DURATION_MS = 120;
@@ -1579,22 +1580,15 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     // same layout as the body.
     // A collapsed panel keeps its chosen width to come back to.
     const getTocPreferredWidth = () => (panelLayout.collapsed ? 0 : panelLayout.preferredWidth);
-    const getPanelBodyMinWidth = () => {
-        const bodyMinWidth = getTocBodyMinWidth(panelLayout.bodyMinWidth);
-        // Keep both the transcript and the document reachable in a narrow editor group.
-        return panelLayout === transcriptLayout
-            ? Math.min(bodyMinWidth, Math.round(getTocLayoutContainerWidth() * 0.4))
-            : bodyMinWidth;
-    };
 
     const applyTocPanelWidth = () => {
         document.body.style.setProperty('--toc-preferred-width', `${getTocPreferredWidth()}px`);
-        document.body.style.setProperty('--toc-body-min-width', `${getPanelBodyMinWidth()}px`);
+        document.body.style.setProperty('--toc-body-min-width', `${getTocBodyMinWidth(panelLayout.bodyMinWidth)}px`);
     };
     applyTocPanelWidth();
 
     const getRenderedTocPanelWidth = () =>
-        fitTocPanelWidth(getTocLayoutContainerWidth(), getTocPreferredWidth(), getPanelBodyMinWidth());
+        fitTocPanelWidth(getTocLayoutContainerWidth(), getTocPreferredWidth(), panelLayout.bodyMinWidth);
 
     // Applies a width chosen by dragging or with the keyboard, which also
     // opens a collapsed panel. When that leaves the body narrower than
@@ -1649,7 +1643,6 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             document.body.classList.remove('toc-fitting');
         }, 200);
         releaseTocBodyMinWidthIfWide();
-        if (panelLayout === transcriptLayout) applyTocPanelWidth();
     });
 
     // Double-clicking the panel edge collapses the panel or brings it back
@@ -1659,8 +1652,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         const previousWidth = panelLayout.preferredWidth;
         const next = toggleTocPanelCollapsed({
             ...panelLayout,
-            containerWidth: getTocLayoutContainerWidth(),
-            effectiveBodyMinWidth: getPanelBodyMinWidth()
+            containerWidth: getTocLayoutContainerWidth()
         }, panelLayout === transcriptLayout ? TRANSCRIPT_PANEL_DEFAULT_WIDTH : TOC_PANEL_DEFAULT_WIDTH);
         Object.assign(panelLayout, next);
 
@@ -1754,11 +1746,20 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         }
     }, revealTranscription);
     function revealTranscription({ load = true, focus = true } = {}) {
-        const reopen = transcriptLayout.collapsed || transcriptLayout.preferredWidth === 0;
+        const { collapsed, preferredWidth, bodyMinWidth } = transcriptLayout;
         transcriptLayout.collapsed = false;
-        if (transcriptLayout.preferredWidth === 0) transcriptLayout.preferredWidth = TRANSCRIPT_PANEL_DEFAULT_WIDTH;
+        transcriptLayout.preferredWidth = preferredWidth || TRANSCRIPT_PANEL_DEFAULT_WIDTH;
+        // An explicit open gives the transcript controls room even in a narrow group.
+        const containerWidth = getTocLayoutContainerWidth();
+        const openWidth = Math.min(transcriptLayout.preferredWidth, TRANSCRIPT_PANEL_MIN_OPEN_WIDTH,
+            Math.round(containerWidth * 0.6));
+        if (fitTocPanelWidth(containerWidth, transcriptLayout.preferredWidth, bodyMinWidth) < openWidth) {
+            transcriptLayout.bodyMinWidth = fitTocBodyMinWidth(containerWidth, openWidth);
+        }
         transcriptPanel.show(true, load);
-        if (reopen) savePanelLayout();
+        if (collapsed || preferredWidth !== transcriptLayout.preferredWidth || bodyMinWidth !== transcriptLayout.bodyMinWidth) {
+            savePanelLayout();
+        }
         if (focus) document.getElementById('transcript-title').focus({ preventScroll: true });
     }
     const inlineTocManager = new InlineTocManager(editor, {
