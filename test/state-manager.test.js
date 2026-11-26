@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const domino = require('@mixmark-io/domino');
 
 const stateManagerSource = fs.readFileSync(
     path.join(__dirname, '..', 'media', 'modules', 'StateManager.js'),
@@ -1112,4 +1113,69 @@ test('StateManager records committed text when an IME composition starts', async
     assert.equal(manager.performUndo(), true);
     assert.equal(editor.innerHTML, '');
     manager.clearHistory();
+});
+
+test('StateManager.resolveImageSrc updates seeded undo and redo snapshots so Undo keeps resolved images', async () => {
+    const domWindow = domino.createWindow('<div id="editor"></div>');
+    const previousDocument = global.document;
+    global.document = domWindow.document;
+    try {
+        const editor = domWindow.document.getElementById('editor');
+        const { StateManager } = await stateManagerModulePromise;
+        const normalizeForComparison = () => {
+            const clone = editor.cloneNode(true);
+            for (const image of Array.from(clone.querySelectorAll('img'))) {
+                const path = image.getAttribute('data-md-path');
+                if (path) image.setAttribute('src', path);
+                image.removeAttribute('data-image-resolve-id');
+            }
+            return clone.innerHTML;
+        };
+        const manager = new StateManager(editor, { postMessage: () => {} }, {
+            getComparableHtml: normalizeForComparison
+        });
+        manager.saveSelection = () => null;
+        manager.restoreSelection = () => true;
+        manager.focusEditorWithoutScrolling = () => {};
+
+        // Seed state immediately after load, while the local image is still unresolved.
+        editor.innerHTML = '<p>before</p><p><img data-md-path="images/image.png" alt="img" data-image-resolve-id="img-resolve-1"></p>';
+        manager.seedState();
+
+        // Asynchronous image resolution arrives before the user edits.
+        const resolvedDataUrl = 'data:image/png;base64,iVBORw0KGgo=';
+        manager.resolveImageSrc('img-resolve-1', resolvedDataUrl);
+        const liveImg = editor.querySelector('img');
+        liveImg.removeAttribute('data-image-resolve-id');
+        liveImg.setAttribute('src', resolvedDataUrl);
+
+        // First edit triggers saveState() (deduplicated against the seeded comparable HTML).
+        manager.saveState();
+        editor.querySelector('p').textContent = 'after';
+        manager.commitStateAfterChange();
+
+        assert.equal(manager.performUndo(), true);
+        const restoredImg = editor.querySelector('img');
+        assert.equal(restoredImg.getAttribute('src'), resolvedDataUrl);
+        assert.equal(restoredImg.getAttribute('data-image-resolve-id'), null);
+        assert.equal(restoredImg.getAttribute('data-md-path'), 'images/image.png');
+        manager.clearHistory();
+    } finally {
+        if (previousDocument === undefined) delete global.document;
+        else global.document = previousDocument;
+    }
+});
+
+test('history restore re-resolves any local images still lacking a resolved src', () => {
+    const syncStart = editorSource.indexOf('function syncUiAfterHistoryRestore()');
+    const syncEnd = editorSource.indexOf('function performEditorHistoryCommand(', syncStart);
+    assert.ok(syncStart >= 0 && syncEnd > syncStart);
+    const syncSource = editorSource.slice(syncStart, syncEnd);
+    assert.match(syncSource, /restoreUnresolvedImagesAfterHistoryRestore\(\);/);
+
+    const resolvedStart = editorSource.indexOf("case 'resolvedImageSrc':");
+    const resolvedEnd = editorSource.indexOf("case 'insertImage':", resolvedStart);
+    assert.ok(resolvedStart >= 0 && resolvedEnd > resolvedStart);
+    const resolvedSource = editorSource.slice(resolvedStart, resolvedEnd);
+    assert.match(resolvedSource, /stateManager\.resolveImageSrc\?\.\(requestId,\s*resolvedSrc\);/);
 });

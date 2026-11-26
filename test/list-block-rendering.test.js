@@ -142,7 +142,7 @@ test('triple-backtick inline code with backticks does not become a block fence',
 });
 
 test('a fence-looking indented code line does not protect later ordinary blocks', () => {
-    const source = '-     ```js\n      echo hello\n      ```\n\n> quote\n>\n> next\n';
+    const source = '-     ```js\n      echo hello\n      ```\n\n> quote\n>\n>\n> next\n';
     const root = render(source);
     assert.equal(root.querySelector('li pre code').textContent, '```js\necho hello\n```\n');
     assert.equal(root.querySelectorAll('blockquote p').length, 3);

@@ -9207,6 +9207,24 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         );
     }
 
+    function restoreUnresolvedImagesAfterHistoryRestore(root = editor) {
+        if (!root || !root.querySelectorAll) return;
+        root.querySelectorAll('img').forEach((image) => {
+            if (image.closest('[data-mdw-opaque-source]')) return;
+            const markdownPath = (image.getAttribute('data-md-path') || '').trim();
+            if (!markdownPath) return;
+            const currentSrc = (image.getAttribute('src') || '').trim();
+            const hasPendingResolveId = image.hasAttribute('data-image-resolve-id');
+            if (
+                !currentSrc ||
+                hasPendingResolveId ||
+                classifyImageSourceForEditor(currentSrc).kind === 'resolve-local'
+            ) {
+                applyImageSourcePolicy(image, markdownPath, { markdownPath });
+            }
+        });
+    }
+
     function syncUiAfterHistoryRestore() {
         footnoteManager.cancelPendingDelete();
         footnoteManager.refresh();
@@ -9223,6 +9241,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         domUtils.cleanupGhostStyles();
         tableManager.ensureInsertLines();
         tableManager.wrapTables();
+        restoreUnresolvedImagesAfterHistoryRestore();
         applyImageRenderSizes();
         updateListItemClasses();
         tocManager.update();
@@ -25484,6 +25503,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                     const resolvedSrc = message && typeof message.resolvedSrc === 'string'
                         ? message.resolvedSrc
                         : '';
+                    stateManager.resolveImageSrc?.(requestId, resolvedSrc);
                     const targetImage = Array.from(editor.querySelectorAll('img[data-image-resolve-id]')).find((img) =>
                         img.getAttribute('data-image-resolve-id') === requestId
                     );

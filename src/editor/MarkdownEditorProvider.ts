@@ -4090,18 +4090,80 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             // 0. Replace the conversion-specific empty-line marker with an empty line.
             // NOTE:
             // Turndown emits paragraph separators around block placeholders:
-            //   A\n\n<marker>\n\nB
-            // Replacing <marker> with "" keeps the line slot and becomes:
-            //   A\n\n\n\nB
-            // which adds one extra blank line on every round-trip.
-            //
-            // For non-blockquote placeholders, remove the marker line itself.
-            // For blockquote placeholders, keep a bare ">"
-            // to preserve an empty quoted line.
+            //   A\n\n<marker>\n\nB   and   > A\n> \n> <marker>\n> \n> B
+            // Removing the marker line itself keeps exactly one extra separator
+            // per empty paragraph (two blank lines / two ">" lines between A and B),
+            // matching preserveExtraBlankLines / preserveEmptyBlockquoteLines
+            // without depending on trailing-space alternation.
+            // For a blockquote that contains only empty paragraphs (no non-empty
+            // quoted lines), keep the first marker as a bare ">" so k empty
+            // paragraphs serialize to k ">" lines instead of k - 1.
             const linesWithEmptyLineMarkers = markdown.split('\n');
             const emptyLinePattern = new RegExp(
                 `^(\\s*(?:>\\s*)*)${this.escapeRegExp(emptyLineMarker)}\\s*$`
             );
+            const isMatchingQuotedLine = (line: string, normalizedPrefix: string): boolean => {
+                if (line.startsWith(normalizedPrefix)) {
+                    const rest = line.slice(normalizedPrefix.length);
+                    return rest === '' || /^[ \t]/.test(rest);
+                }
+                return false;
+            };
+            const isListLeadingQuotedContentLine = (line: string, normalizedPrefix: string): boolean => {
+                const quotePart = normalizedPrefix.trimStart();
+                const expectedIndent = normalizedPrefix.length - quotePart.length;
+                const listMatch = line.match(
+                    /^([ \t]*(?:[*+-]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)((?:>[ \t]?)+)(.*)$/
+                );
+                if (!listMatch) {
+                    return false;
+                }
+                let listWidth = 0;
+                for (const ch of listMatch[1]) {
+                    listWidth += ch === '\t' ? 4 - (listWidth % 4) : 1;
+                }
+                return listWidth === expectedIndent &&
+                    listMatch[2].replace(/[ \t]+$/, '') === quotePart &&
+                    listMatch[3].trim() !== '' &&
+                    listMatch[3].trim() !== emptyLineMarker;
+            };
+            const isEmptyQuotedLine = (line: string, normalizedPrefix: string): boolean =>
+                line.replace(/[ \t]+$/, '') === normalizedPrefix;
+            const quoteBlockHasNonEmptyContent = (markerIndex: number, normalizedPrefix: string): boolean => {
+                let start = markerIndex;
+                while (start > 0 && isMatchingQuotedLine(linesWithEmptyLineMarkers[start - 1], normalizedPrefix)) {
+                    start--;
+                }
+                let end = markerIndex;
+                while (end + 1 < linesWithEmptyLineMarkers.length &&
+                    isMatchingQuotedLine(linesWithEmptyLineMarkers[end + 1], normalizedPrefix)) {
+                    end++;
+                }
+                if (start > 0 && isListLeadingQuotedContentLine(linesWithEmptyLineMarkers[start - 1], normalizedPrefix)) {
+                    return true;
+                }
+                for (let idx = start; idx <= end; idx++) {
+                    const candidate = linesWithEmptyLineMarkers[idx];
+                    if (!isEmptyQuotedLine(candidate, normalizedPrefix) && !emptyLinePattern.test(candidate)) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            const hasPrecedingRetainedEmptyQuoteLine = (markerIndex: number, normalizedPrefix: string): boolean => {
+                for (let idx = markerIndex - 1; idx >= 0; idx--) {
+                    const candidate = linesWithEmptyLineMarkers[idx];
+                    if (!isMatchingQuotedLine(candidate, normalizedPrefix)) {
+                        break;
+                    }
+                    // The first marker of an empty-only quote block is converted to
+                    // a bare prefix without trailing space before later ones are visited.
+                    if (candidate === normalizedPrefix) {
+                        return true;
+                    }
+                }
+                return false;
+            };
             for (let i = 0; i < linesWithEmptyLineMarkers.length; i++) {
                 const emptyLineMatch = linesWithEmptyLineMarkers[i].match(emptyLinePattern);
                 if (!emptyLineMatch) {
@@ -4110,7 +4172,14 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 const blockquotePrefix = emptyLineMatch[1];
                 const hasBlockquotePrefix = blockquotePrefix.replace(/\s/g, '') !== '';
                 if (hasBlockquotePrefix) {
-                    linesWithEmptyLineMarkers[i] = blockquotePrefix.replace(/\s+$/, '');
+                    const normalizedPrefix = blockquotePrefix.replace(/[ \t]+$/, '');
+                    if (!quoteBlockHasNonEmptyContent(i, normalizedPrefix) &&
+                        !hasPrecedingRetainedEmptyQuoteLine(i, normalizedPrefix)) {
+                        linesWithEmptyLineMarkers[i] = normalizedPrefix;
+                    } else {
+                        linesWithEmptyLineMarkers.splice(i, 1);
+                        i--;
+                    }
                 } else {
                     linesWithEmptyLineMarkers.splice(i, 1);
                     i--;

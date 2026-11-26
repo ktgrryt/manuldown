@@ -631,6 +631,7 @@ export class ToolbarManager {
 
         // コマンド実行前に状態を保存
         this.stateManager.saveState();
+        this._clearTransientInlineCodeAnchorsBeforeExecCommand();
 
         switch (command) {
             case 'bold':
@@ -651,28 +652,247 @@ export class ToolbarManager {
                 this.formatBlock(this.getActiveHeadingCommand() === command ? 'p' : command);
                 break;
             case 'ul':
-                if (this.isSelectionInHeadingContext()) {
-                    this.formatBlock('p');
-                }
-                if (!this.convertCheckboxListItemToListType('ul')) {
-                    const marker = this._placeCollapsedCaretMarker();
-                    document.execCommand('insertUnorderedList', false, null);
-                    this._restoreCollapsedCaretMarker(marker);
-                }
+                this._executeListCommand('ul');
                 break;
             case 'ol':
-                if (this.isSelectionInHeadingContext()) {
-                    this.formatBlock('p');
-                }
-                if (!this.convertCheckboxListItemToListType('ol')) {
-                    const marker = this._placeCollapsedCaretMarker();
-                    document.execCommand('insertOrderedList', false, null);
-                    this._restoreCollapsedCaretMarker(marker);
-                }
+                this._executeListCommand('ol');
                 break;
         }
 
         this.updateToolbarState();
+    }
+
+    _executeListCommand(command) {
+        if (this.isSelectionInHeadingContext()) {
+            this.formatBlock('p');
+        }
+        if (!this.convertCheckboxListItemToListType(command)) {
+            const marker = this._placeCollapsedCaretMarker();
+            document.execCommand(command === 'ol' ? 'insertOrderedList' : 'insertUnorderedList', false, null);
+            this._restoreCollapsedCaretMarker(marker);
+            if (this._unwrapListsFromParagraphs()) {
+                this._dispatchEditorInputEvent();
+            }
+        }
+    }
+
+    /**
+     * Remove non-editable inline-code caret anchors and temporary caret-anchor
+     * text controls before native execCommand runs. Chromium breaks list and
+     * block conversions when a leading inline code starts with an atomic
+     * contenteditable="false" span, and cloning text nodes drops mdwCaretAnchor
+     * provenance so temporary FEFF/ZWSP anchors leak into Markdown.
+     */
+    _clearTransientInlineCodeAnchorsBeforeExecCommand() {
+        if (!this.editor || typeof this.editor.querySelectorAll !== 'function') return;
+
+        const doc = this.editor.ownerDocument || document;
+        const win = doc?.defaultView || window;
+        const selection = typeof win?.getSelection === 'function' ? win.getSelection() : null;
+        const range = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+        const hasEditorRange = !!(
+            range &&
+            range.startContainer &&
+            range.endContainer &&
+            typeof this.editor.contains === 'function' &&
+            this.editor.contains(range.startContainer) &&
+            this.editor.contains(range.endContainer)
+        );
+        const start = hasEditorRange ? { container: range.startContainer, offset: range.startOffset } : null;
+        const end = hasEditorRange ? { container: range.endContainer, offset: range.endOffset } : null;
+        const isBackward = !!(
+            hasEditorRange &&
+            !range.collapsed &&
+            selection.anchorNode === range.endContainer &&
+            selection.anchorOffset === range.endOffset &&
+            selection.focusNode === range.startContainer &&
+            selection.focusOffset === range.startOffset
+        );
+        const endpoints = [start, end].filter(Boolean);
+
+        const childIndex = (node) => {
+            const parent = node?.parentNode;
+            if (!parent?.childNodes) return -1;
+            return Array.prototype.indexOf.call(parent.childNodes, node);
+        };
+        const adjustForNodeRemoval = (node) => {
+            const parent = node?.parentNode;
+            const index = childIndex(node);
+            if (!parent || index < 0) return;
+            for (const endpoint of endpoints) {
+                if (endpoint.container === node || (typeof node.contains === 'function' && node.contains(endpoint.container))) {
+                    endpoint.container = parent;
+                    endpoint.offset = index;
+                } else if (endpoint.container === parent && endpoint.offset > index) {
+                    endpoint.offset -= 1;
+                }
+            }
+        };
+
+        let changed = false;
+
+        const leftMarkers = Array.from(this.editor.querySelectorAll('code [data-inline-code-left-caret-anchor="true"]'));
+        for (const marker of leftMarkers) {
+            if (marker.closest?.('pre')) continue;
+            adjustForNodeRemoval(marker);
+            marker.remove();
+            changed = true;
+        }
+
+        if (typeof doc?.createTreeWalker === 'function' && typeof NodeFilter !== 'undefined') {
+            const walker = doc.createTreeWalker(this.editor, NodeFilter.SHOW_TEXT);
+            const textNodes = [];
+            let current;
+            while ((current = walker.nextNode())) {
+                if (current.mdwCaretAnchor) {
+                    textNodes.push(current);
+                }
+            }
+            for (const textNode of textNodes) {
+                const raw = textNode.textContent || '';
+                const anchor = textNode.mdwCaretAnchor;
+                const character = typeof anchor === 'string' ? anchor : anchor?.character;
+                const anchorOffset = typeof anchor === 'string'
+                    ? raw.indexOf(character)
+                    : (typeof anchor?.offset === 'number' && raw[anchor.offset] === character ? anchor.offset : -1);
+                if (anchorOffset < 0) {
+                    delete textNode.mdwCaretAnchor;
+                    continue;
+                }
+                const newInlineCode = textNode.parentElement?.closest?.('code[data-is-new="true"]');
+                if (newInlineCode && !newInlineCode.closest?.('pre') && raw.length === 1) {
+                    continue;
+                }
+                for (const endpoint of endpoints) {
+                    if (endpoint.container === textNode && endpoint.offset > anchorOffset) {
+                        endpoint.offset -= 1;
+                    }
+                }
+                const nextText = raw.slice(0, anchorOffset) + raw.slice(anchorOffset + 1);
+                delete textNode.mdwCaretAnchor;
+                if (nextText === '') {
+                    adjustForNodeRemoval(textNode);
+                    textNode.remove();
+                } else {
+                    textNode.textContent = nextText;
+                }
+                changed = true;
+            }
+        }
+
+        if (changed && hasEditorRange && selection && start.container?.isConnected && end.container?.isConnected) {
+            const clamp = (endpoint) => {
+                const max = endpoint.container.nodeType === Node.TEXT_NODE
+                    ? (endpoint.container.textContent || '').length
+                    : (endpoint.container.childNodes ? endpoint.container.childNodes.length : 0);
+                return Math.max(0, Math.min(endpoint.offset, max));
+            };
+            const startOffset = clamp(start);
+            const endOffset = clamp(end);
+            try {
+                if (isBackward && typeof selection.setBaseAndExtent === 'function') {
+                    selection.setBaseAndExtent(end.container, endOffset, start.container, startOffset);
+                } else if (typeof doc?.createRange === 'function') {
+                    const restored = doc.createRange();
+                    restored.setStart(start.container, startOffset);
+                    restored.setEnd(end.container, endOffset);
+                    selection.removeAllRanges();
+                    selection.addRange(restored);
+                }
+            } catch (_error) {
+                // Keep browser selection if boundary normalization rejected the range.
+            }
+        }
+    }
+
+    /**
+     * Unwrap lists nested directly inside <p> elements (e.g. <p><ol>...</ol></p>),
+     * which Chromium produces when execCommand('insertOrderedList'/'insertUnorderedList')
+     * converts paragraphs and which serialize with spurious blank lines.
+     */
+    _unwrapListsFromParagraphs() {
+        if (!this.editor || typeof this.editor.querySelectorAll !== 'function') return false;
+        const nestedLists = Array.from(this.editor.querySelectorAll('p > ul, p > ol')).filter(
+            (list) => !list.closest?.('pre')
+        );
+        if (nestedLists.length === 0) return false;
+
+        const doc = this.editor.ownerDocument || document;
+        const win = doc?.defaultView || window;
+        const selection = typeof win?.getSelection === 'function' ? win.getSelection() : null;
+        const range = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+        const saved = range && this.editor.contains(range.startContainer) && this.editor.contains(range.endContainer)
+            ? {
+                startContainer: range.startContainer,
+                startOffset: range.startOffset,
+                endContainer: range.endContainer,
+                endOffset: range.endOffset,
+                isBackward: !range.collapsed &&
+                    selection.anchorNode === range.endContainer &&
+                    selection.anchorOffset === range.endOffset &&
+                    selection.focusNode === range.startContainer &&
+                    selection.focusOffset === range.startOffset
+            }
+            : null;
+
+        const isMeaningfulSegment = (nodes) => nodes.some((node) => {
+            if (node.nodeType === Node.TEXT_NODE) {
+                return (node.textContent || '').replace(/[\u200B\u2060\uFEFF]/g, '').trim() !== '';
+            }
+            return node.nodeType === Node.ELEMENT_NODE && node.tagName !== 'BR';
+        });
+
+        const paragraphs = new Set(nestedLists.map((list) => list.parentElement).filter(Boolean));
+        let unwrapped = false;
+        for (const paragraph of paragraphs) {
+            const parent = paragraph.parentNode;
+            if (!parent || paragraph.tagName !== 'P') continue;
+            const children = Array.from(paragraph.childNodes);
+            let segment = [];
+            const flushSegment = () => {
+                if (segment.length === 0) return;
+                if (isMeaningfulSegment(segment)) {
+                    const replacementP = doc.createElement('p');
+                    segment.forEach((node) => replacementP.appendChild(node));
+                    parent.insertBefore(replacementP, paragraph);
+                }
+                segment = [];
+            };
+            for (const child of children) {
+                if (child.nodeType === Node.ELEMENT_NODE && (child.tagName === 'UL' || child.tagName === 'OL')) {
+                    flushSegment();
+                    parent.insertBefore(child, paragraph);
+                } else {
+                    segment.push(child);
+                }
+            }
+            flushSegment();
+            paragraph.remove();
+            unwrapped = true;
+        }
+
+        if (unwrapped && saved && selection &&
+            saved.startContainer?.isConnected && saved.endContainer?.isConnected &&
+            this.editor.contains(saved.startContainer) && this.editor.contains(saved.endContainer)) {
+            try {
+                if (saved.isBackward && typeof selection.setBaseAndExtent === 'function') {
+                    selection.setBaseAndExtent(
+                        saved.endContainer, saved.endOffset,
+                        saved.startContainer, saved.startOffset
+                    );
+                } else if (typeof doc?.createRange === 'function') {
+                    const restored = doc.createRange();
+                    restored.setStart(saved.startContainer, saved.startOffset);
+                    restored.setEnd(saved.endContainer, saved.endOffset);
+                    selection.removeAllRanges();
+                    selection.addRange(restored);
+                }
+            } catch (_error) {
+                // Keep native selection if range boundaries shifted.
+            }
+        }
+
+        return unwrapped;
     }
 
     updateToolbarState() {

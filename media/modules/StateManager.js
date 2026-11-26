@@ -171,6 +171,47 @@ export class StateManager {
         this.trimHistory();
     }
 
+    resolveImageSrc(requestId, resolvedSrc) {
+        if (!requestId) return;
+        const rewrite = (html) => {
+            if (!html || !html.includes(requestId)) return html;
+            const template = document.createElement('template');
+            template.innerHTML = html;
+            let changed = false;
+            Array.from(template.content.querySelectorAll('img[data-image-resolve-id]')).forEach(image => {
+                if (image.getAttribute('data-image-resolve-id') !== requestId) return;
+                image.removeAttribute('data-image-resolve-id');
+                if (resolvedSrc) {
+                    image.setAttribute('src', resolvedSrc);
+                }
+                changed = true;
+            });
+            return changed ? template.innerHTML : html;
+        };
+        // Asynchronous local-image resolution is view reconstruction, not a new
+        // edit. Update saved snapshots so Undo/Redo never restores an unresolved
+        // placeholder without a src attribute.
+        for (const [stack, byteCounter] of [[this.undoStack, 'undoHistoryBytes'], [this.redoStack, 'redoHistoryBytes']]) {
+            for (const state of stack) {
+                const rewrittenHtml = rewrite(state.html);
+                if (rewrittenHtml === state.html) continue;
+                const previousBytes = this.getStateByteSize(state);
+                const previousComparable = this.getComparableHtml
+                    ? (state.comparableHtml ?? state.html)
+                    : null;
+                state.html = rewrittenHtml;
+                if (this.getComparableHtml) {
+                    state.comparableHtml = previousComparable === state.html ? null : previousComparable;
+                }
+                state.byteSize = state.html.length * 2 +
+                    (typeof state.comparableHtml === 'string' ? state.comparableHtml.length * 2 : 0) +
+                    this.estimateSelectionBytes(state.selection) + this.estimateSelectionBytes(state.caretAnchors);
+                this[byteCounter] += state.byteSize - previousBytes;
+            }
+        }
+        this.trimHistory();
+    }
+
     clearRedoHistory() {
         this.redoStack = [];
         this.redoHistoryBytes = 0;

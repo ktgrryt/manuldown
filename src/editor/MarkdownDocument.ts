@@ -1662,60 +1662,46 @@ export class MarkdownDocument {
                 j++;
             }
 
+            const prevLine = i > 0 ? getSegmentLineInfo(segments[i - 1]).line : '';
+            const nextLine = j < segments.length ? getSegmentLineInfo(segments[j]).line : '';
             const prevParsedLine = i > 0
-                ? this.parseBlockquoteLine(getSegmentLineInfo(segments[i - 1]).line)
+                ? this.parseBlockquoteLine(prevLine, { allowListPrefix: true })
                 : null;
             const nextParsedLine = j < segments.length
-                ? this.parseBlockquoteLine(getSegmentLineInfo(segments[j]).line)
+                ? this.parseBlockquoteLine(nextLine)
                 : null;
             const hasPrevContent = !!(
                 prevParsedLine &&
-                prevParsedLine.prefixTrimmed === parsedQuoteLine.prefixTrimmed &&
+                prevParsedLine.quoteDepth === parsedQuoteLine.quoteDepth &&
+                prevParsedLine.indentWidth === parsedQuoteLine.indentWidth &&
                 prevParsedLine.content.trim() !== ''
             );
             const hasNextContent = !!(
                 nextParsedLine &&
-                nextParsedLine.prefixTrimmed === parsedQuoteLine.prefixTrimmed &&
+                nextParsedLine.quoteDepth === parsedQuoteLine.quoteDepth &&
+                nextParsedLine.indentWidth === parsedQuoteLine.indentWidth &&
                 nextParsedLine.content.trim() !== ''
             );
 
-            let emptyLineCount = run.length;
-            if (run.length > 1) {
-                const forms = run.map((entry) => entry.hasTrailingSpace ? 1 : 0);
-                const isAlternating = forms.every((form, index) => index === 0 || form !== forms[index - 1]);
-                let isCanonicalSerializedRun = false;
-                if (isAlternating) {
-                    if (hasPrevContent && hasNextContent) {
-                        // Between two content paragraphs, one visual empty line is serialized as:
-                        // "> ", ">", "> ".
-                        isCanonicalSerializedRun =
-                            forms[0] === 1 &&
-                            forms[forms.length - 1] === 1 &&
-                            run.length >= 3;
-                    } else if (!hasPrevContent && hasNextContent) {
-                        // Leading empty quote lines are serialized as:
-                        // ">", "> ", ">", "> ", ...
-                        isCanonicalSerializedRun =
-                            forms[0] === 0 &&
-                            run.length % 2 === 0;
-                    } else if (hasPrevContent && !hasNextContent) {
-                        // Trailing empty quote lines are serialized as:
-                        // "> ", ">", "> ", ">", ...
-                        isCanonicalSerializedRun =
-                            forms[0] === 1 &&
-                            run.length % 2 === 0;
-                    }
-                }
-                if (isCanonicalSerializedRun) {
-                    emptyLineCount = Math.floor(run.length / 2);
-                }
-            }
+            // Mirror preserveExtraBlankLines: between two blocks inside the same
+            // quote, the first blank quote line is normal block separation and
+            // only additional lines represent explicit empty paragraphs.
+            // Leading, trailing, or empty-only quote lines are all explicit.
+            const emptyLineCount = hasPrevContent && hasNextContent
+                ? Math.max(0, run.length - 1)
+                : run.length;
 
-            const markerLineEnding = run.length > 0
-                ? (run[run.length - 1].lineEnding || '\n')
-                : '\n';
-            for (let k = 0; k < emptyLineCount; k++) {
-                emitEmptyBlockquoteMarker(parsedQuoteLine.prefixTrimmed, markerLineEnding);
+            if (emptyLineCount === 0) {
+                for (let k = i; k < j; k++) {
+                    output.push(segments[k]);
+                }
+            } else {
+                const markerLineEnding = run.length > 0
+                    ? (run[run.length - 1].lineEnding || '\n')
+                    : '\n';
+                for (let k = 0; k < emptyLineCount; k++) {
+                    emitEmptyBlockquoteMarker(parsedQuoteLine.prefixTrimmed, markerLineEnding);
+                }
             }
 
             i = j - 1;
@@ -1724,17 +1710,51 @@ export class MarkdownDocument {
         return output.join('');
     }
 
-    private parseBlockquoteLine(line: string): { prefixRaw: string; prefixTrimmed: string; content: string } | null {
-        const match = line.match(/^( {0,3}(?:>[ \t]?)+)(.*)$/);
-        if (!match) {
-            return null;
+    private parseBlockquoteLine(
+        line: string,
+        options: { allowListPrefix?: boolean } = {}
+    ): {
+        prefixRaw: string;
+        prefixTrimmed: string;
+        content: string;
+        indentWidth: number;
+        quoteDepth: number;
+    } | null {
+        const directMatch = line.match(/^(( {0,3})(?:>[ \t]?)+)(.*)$/);
+        if (directMatch) {
+            const prefixRaw = directMatch[1];
+            const leadingSpaces = directMatch[2] ?? '';
+            const prefixTrimmed = prefixRaw.replace(/[ \t]+$/, '');
+            return {
+                prefixRaw,
+                prefixTrimmed,
+                content: directMatch[3] ?? '',
+                indentWidth: leadingSpaces.length,
+                quoteDepth: (prefixTrimmed.match(/>/g) || []).length,
+            };
         }
-        const prefixRaw = match[1];
-        return {
-            prefixRaw,
-            prefixTrimmed: prefixRaw.replace(/[ \t]+$/, ''),
-            content: match[2] ?? '',
-        };
+        if (options.allowListPrefix) {
+            const listMatch = line.match(
+                /^([ \t]*(?:[*+-]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)((?:>[ \t]?)+)(.*)$/
+            );
+            if (listMatch) {
+                const listPrefix = listMatch[1];
+                const quotePrefix = listMatch[2];
+                const trimmedQuote = quotePrefix.replace(/[ \t]+$/, '');
+                let indentWidth = 0;
+                for (const ch of listPrefix) {
+                    indentWidth += ch === '\t' ? 4 - (indentWidth % 4) : 1;
+                }
+                return {
+                    prefixRaw: `${listPrefix}${quotePrefix}`,
+                    prefixTrimmed: `${' '.repeat(indentWidth)}${trimmedQuote}`,
+                    content: listMatch[3] ?? '',
+                    indentWidth,
+                    quoteDepth: (trimmedQuote.match(/>/g) || []).length,
+                };
+            }
+        }
+        return null;
     }
 
     private escapePlaceholderAngleBrackets(markdown: string): string {

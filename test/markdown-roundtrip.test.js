@@ -1752,3 +1752,52 @@ test('the placeholder check ignores MDW inside other long tokens', () => {
 
     assert.doesNotThrow(() => provider.htmlToMarkdown(html, createTextDocument('')));
 });
+
+test('blockquote blank lines do not multiply across repeated edits, reloads, or trailing-whitespace trimming', () => {
+    const provider = new MarkdownEditorProvider({});
+    const cases = [
+        { name: 'paragraph separator', source: '> A\n>\n> B\n', expectedEmptyP: 0, expectedBlankQuoteLines: 1 },
+        { name: 'one explicit blank line', source: '> A\n>\n>\n> B\n', expectedEmptyP: 1, expectedBlankQuoteLines: 2 },
+        { name: 'two explicit blank lines', source: '> A\n>\n>\n>\n> B\n', expectedEmptyP: 2, expectedBlankQuoteLines: 3 },
+        { name: 'leading blank line', source: '>\n> A\n', expectedEmptyP: 1, expectedBlankQuoteLines: 1 },
+        { name: 'trailing blank line', source: '> A\n>\n', expectedEmptyP: 1, expectedBlankQuoteLines: 1 },
+        { name: 'list-item quote separator', source: '- > A\n  >\n  > B\n', expectedEmptyP: 0, expectedBlankQuoteLines: 1 },
+        { name: 'list-item quote explicit blank line', source: '- > A\n  >\n  >\n  > B\n', expectedEmptyP: 1, expectedBlankQuoteLines: 2 },
+        { name: 'list-item quote trailing blank line', source: '- > A\n  >\n', expectedEmptyP: 1, expectedBlankQuoteLines: 1 },
+        { name: 'ordered-list quote separator', source: '1. > A\n   >\n   > B\n', expectedEmptyP: 0, expectedBlankQuoteLines: 1 },
+    ];
+
+    for (const trimTrailing of [false, true]) {
+        for (const entry of cases) {
+            let current = entry.source;
+            for (let round = 1; round <= 4; round++) {
+                const document = createTextDocument(current);
+                let html = new MarkdownDocument(document).toHtml();
+                const emptyPCount = (html.match(/<p><br><\/p>/g) || []).length;
+                assert.equal(emptyPCount, entry.expectedEmptyP, `${entry.name} (trim=${trimTrailing}, round=${round})`);
+                html = html.replace(/<p>A\d*<\/p>/, `<p>A${round}</p>`);
+                current = provider.htmlToMarkdown(html, document);
+                if (trimTrailing) {
+                    current = current.replace(/[ \t]+$/gm, '');
+                }
+                const blankQuoteLines = current.split('\n').filter(line => /^\s*>[ \t]*$/.test(line)).length;
+                assert.equal(blankQuoteLines, entry.expectedBlankQuoteLines, `${entry.name} (trim=${trimTrailing}, round=${round}): ${JSON.stringify(current)}`);
+            }
+        }
+    }
+});
+
+test('empty-only blockquotes keep their exact line count across repeated conversions', () => {
+    const provider = new MarkdownEditorProvider({});
+    for (const count of [1, 2, 3]) {
+        let current = `${'>\n'.repeat(count)}`;
+        for (let round = 1; round <= 4; round++) {
+            const document = createTextDocument(current);
+            const html = new MarkdownDocument(document).toHtml();
+            assert.equal((html.match(/<p><br><\/p>/g) || []).length, count, `count=${count}, round=${round}`);
+            current = provider.htmlToMarkdown(html, document, { depth: 0, preserveSource: false });
+            const blankQuoteLines = current.split('\n').filter(line => /^>[ \t]*$/.test(line)).length;
+            assert.equal(blankQuoteLines, count, `count=${count}, round=${round}: ${JSON.stringify(current)}`);
+        }
+    }
+});

@@ -499,3 +499,65 @@ test('the image button is unavailable inside inline code and fenced code', async
     assert.equal(requests, 0);
     assert.equal(f.savedStates.length, 0);
 });
+
+test('ordered and unordered list commands strip transient inline-code caret anchors and unwrap paragraph-nested lists', async (t) => {
+    for (const [command, nativeCommand, tagName] of [
+        ['ol', 'insertOrderedList', 'ol'],
+        ['ul', 'insertUnorderedList', 'ul'],
+    ]) {
+        const f = await formattingSelectionFixture(
+            t,
+            '<p>\uFEFF<code><span data-inline-code-left-caret-anchor="true" ' +
+            'data-exclude-from-markdown="true" contenteditable="false" ' +
+            'class="md-inline-code-left-caret-anchor"></span>code1</code> text1</p>' +
+            '<p><code>code2</code> text2</p>'
+        );
+        const firstParagraph = f.editor.querySelectorAll('p')[0];
+        const secondParagraph = f.editor.querySelectorAll('p')[1];
+        firstParagraph.firstChild.mdwCaretAnchor = {
+            character: '\uFEFF',
+            text: '\uFEFF',
+            offset: 0
+        };
+        f.select(firstParagraph, 0, secondParagraph, secondParagraph.childNodes.length);
+
+        let seenAnchorBeforeExec = null;
+        let seenFeffBeforeExec = null;
+        let inputEvents = 0;
+        f.manager._dispatchEditorInputEvent = () => { inputEvents++; };
+        f.editor.ownerDocument.execCommand = (execName) => {
+            assert.equal(execName, nativeCommand);
+            seenAnchorBeforeExec = !!f.editor.querySelector('[data-inline-code-left-caret-anchor="true"]');
+            seenFeffBeforeExec = f.editor.textContent.includes('\uFEFF');
+            // Simulate Chromium's live DOM nesting <ol>/<ul> directly inside <p>.
+            const doc = f.editor.ownerDocument;
+            f.editor.innerHTML = '';
+            const wrapperP = doc.createElement('p');
+            const list = doc.createElement(tagName);
+            list.innerHTML = '<li><code>code1</code> text1</li><li><code>code2</code> text2</li>';
+            wrapperP.appendChild(list);
+            f.editor.appendChild(wrapperP);
+        };
+
+        f.manager.executeCommand(command);
+
+        assert.equal(seenAnchorBeforeExec, false, `${command} must strip atomic left-caret anchors before execCommand`);
+        assert.equal(seenFeffBeforeExec, false, `${command} must strip transient FEFF caret anchors before execCommand`);
+        assert.equal(f.editor.innerHTML, `<${tagName}><li><code>code1</code> text1</li><li><code>code2</code> text2</li></${tagName}>`);
+        assert.equal(inputEvents, 1, `${command} must notify after unwrapping paragraph-nested lists`);
+    }
+});
+
+test('list commands preserve literal FEFF characters that are not transient caret anchors', async (t) => {
+    const f = await formattingSelectionFixture(t, '<p>\uFEFF<code>code1</code></p><p>text2</p>');
+    const paragraphs = f.editor.querySelectorAll('p');
+    f.select(paragraphs[0], 0, paragraphs[1], 1);
+    let textBeforeExec = '';
+    f.editor.ownerDocument.execCommand = () => {
+        textBeforeExec = f.editor.textContent;
+    };
+
+    f.manager.executeCommand('ol');
+
+    assert.equal(textBeforeExec, '\uFEFFcode1text2');
+});
