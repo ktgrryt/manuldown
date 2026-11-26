@@ -475,6 +475,35 @@ test('transcription controls use the chosen input, document history and model se
         await controller.handle(doc, 'discard', shown.id, undefined, 5);
         assert.equal(states.filter(m => m.type === 'transcriptionState').at(-1).session, undefined);
         assert.deepEqual(states.find(m => m.requestId === 5).items.map(s => s.id), [keep.id]);
+
+        // Panel-header discard (without requestId) does not emit a redundant transcriptionHistory payload.
+        const historyCountBefore = states.filter(m => m.type === 'transcriptionHistory').length;
+        await controller.handle(doc, 'open', keep.id);
+        await controller.handle(doc, 'discard', keep.id);
+        assert.equal(states.filter(m => m.type === 'transcriptionHistory').length, historyCountBefore);
+        assert.equal(states.filter(m => m.type === 'transcriptionState').at(-1).session, undefined);
+    });
+
+    await t.test('disconnecting while recording notice is open cancels start and blocks concurrent model ops', async t => {
+        const { controller } = await fixture(t);
+        const doc = 'file:///closing-tab.md';
+        const originalWarn = vscode.window.showWarningMessage;
+        let resolvePrompt;
+        vscode.window.showWarningMessage = () => new Promise(resolve => { resolvePrompt = resolve; });
+        t.after(() => { vscode.window.showWarningMessage = originalWarn; showRecordingNotice = true; });
+        showRecordingNotice = true;
+        captures.length = errors.length = 0;
+
+        const starting = controller.handle(doc, 'start', undefined, 'mic');
+        await new Promise(resolve => setImmediate(resolve));
+        // Concurrent model management must be rejected while confirmation is pending.
+        await controller.manageConfiguredModel('download');
+        assert.match(errors.at(-1), /Finish the current recording or download first/);
+        // Closing the tab before confirming must prevent capture from starting.
+        controller.disconnect(doc);
+        resolvePrompt('Start Recording');
+        await starting;
+        assert.deepEqual(captures, []);
     });
 
     await t.test('auto-saves completed recordings to transcripts/<doc>/YYYYMMDD-HHmmss.md as the workspace source of truth', async t => {
@@ -679,4 +708,31 @@ test('workspace transcript files round-trip metadata, handle filename collisions
     assert.ok(await fs.stat(unrelated));
     assert.equal(await discardWorkspaceTranscript(firstFile, wsRoot), true);
     await assert.rejects(fs.stat(firstFile), { code: 'ENOENT' });
+
+    // Dot-prefixed configured directory (.transcripts/${documentName}) is still discovered while .git/ stays skipped.
+    const dotSession = { ...session, id: randomUUID() };
+    dotSession.entries = session.entries.map(entry => ({ ...entry, sessionId: dotSession.id }));
+    await saveWorkspaceTranscript(dotSession, docFs, {
+        documentLabel: 'meeting.md',
+        directorySetting: '.transcripts/${documentName}',
+        workspaceFsPath: wsRoot,
+    });
+    const gitTranscript = path.join(wsRoot, '.git', '.transcripts', 'x');
+    await fs.mkdir(gitTranscript, { recursive: true });
+    await fs.writeFile(path.join(gitTranscript, `${stamp}.md`), formatTranscriptRecord({ ...session, id: randomUUID() }, 'x.md'));
+    const dotScanned = await scanWorkspaceTranscripts(wsRoot, {
+        directorySetting: '.transcripts/${documentName}',
+        workspaceFsPath: wsRoot,
+    });
+    assert.ok(dotScanned.some(s => s.id === dotSession.id));
+    assert.equal(dotScanned.some(s => s.documentPath === 'x.md'), false);
+
+    // Corrupt JSON draft in SessionStore is skipped instead of breaking history().
+    const storeRoot = await temp(t);
+    const store = new SessionStore(storeRoot);
+    const valid = draft('file:///ok.md');
+    await store.write(valid);
+    await fs.writeFile(path.join(store.directory('file:///ok.md'), `${randomUUID()}.json`), '{corrupt');
+    const loaded = await store.history('file:///ok.md');
+    assert.deepEqual(loaded.map(s => s.id), [valid.id]);
 });

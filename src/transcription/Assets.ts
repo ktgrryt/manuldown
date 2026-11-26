@@ -96,8 +96,8 @@ export class Assets {
         const key = platform + '-' + process.arch;
         const asset = binaries.get(key);
         if (!asset) { throw new Error('Unsupported recording platform: ' + key); }
-        // Native helpers built before stereo output cannot be used for dual-input recording.
-        const captureVersion = platform === 'linux' ? 1 : 2;
+        // Native helpers built before stereo output / expanded macOS buffer cannot be reused.
+        const captureVersion = platform === 'darwin' ? 3 : platform === 'win32' ? 2 : 1;
         const dir = path.join(this.root, 'runtime', `${release}-${captureVersion}-${key}`);
         const info = (root: string) => ({
             executable: path.join(root, platform === 'darwin' ? 'recognize' : platform === 'win32' ? 'Release/whisper-cli.exe' : `whisper-bin-ubuntu-${process.arch}/whisper-cli`),

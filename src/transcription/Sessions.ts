@@ -409,13 +409,13 @@ export async function scanWorkspaceTranscripts(
             }
             for (const entry of entries) {
                 if (!entry.isDirectory() || entry.isSymbolicLink()) { continue; }
-                if (entry.name.startsWith('.') || SKIP_SCAN_DIRECTORIES.has(entry.name)) { continue; }
                 const child = path.join(current, entry.name);
                 if (targetNames.has(entry.name)) {
                     await collectTranscriptFilesInDir(child, rootDir, candidateFiles, counters);
-                } else {
-                    queue.push(child);
+                    continue;
                 }
+                if (entry.name.startsWith('.') || SKIP_SCAN_DIRECTORIES.has(entry.name)) { continue; }
+                queue.push(child);
             }
         }
     }
@@ -544,10 +544,11 @@ export class SessionStore {
             try {
                 item = JSON.parse(await fs.readFile(path.join(directory, file), 'utf8'));
             } catch (error) {
-                // A different window can discard a session while this list is open.
-                if ((error as NodeJS.ErrnoException).code === 'ENOENT') { continue; }
+                // A different window can discard a session while this list is open, and a crash can leave corrupt JSON.
+                if ((error as NodeJS.ErrnoException).code === 'ENOENT' || error instanceof SyntaxError) { continue; }
                 throw error;
             }
+            if (!item || typeof item !== 'object') { continue; }
             if (item.ownerPid && item.ownerPid !== process.pid) {
                 try { process.kill(item.ownerPid, 0); continue; } catch (error) {
                     if ((error as NodeJS.ErrnoException).code !== 'ESRCH') { continue; }

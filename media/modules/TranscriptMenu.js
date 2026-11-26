@@ -1,10 +1,39 @@
 // Panel-anchored popup for selecting a recording input or browsing recording history.
 const FILTER_THRESHOLD = 6;
+const CTRL_NAV_SUPPRESS_WINDOW_MS = 200;
+
+function getVerticalDirection(event) {
+    if (!event || event.metaKey || event.altKey || event.shiftKey) return null;
+    if (!event.ctrlKey) {
+        if (event.key === 'ArrowDown') return 'down';
+        if (event.key === 'ArrowUp') return 'up';
+        return null;
+    }
+    const key = String(event.key || '').toLowerCase();
+    if (key === 'n') return 'down';
+    if (key === 'p') return 'up';
+    return null;
+}
+
+function getHorizontalDirection(event) {
+    if (!event || event.metaKey || event.altKey || event.shiftKey) return null;
+    if (!event.ctrlKey) {
+        if (event.key === 'ArrowRight') return 'right';
+        if (event.key === 'ArrowLeft') return 'left';
+        return null;
+    }
+    const key = String(event.key || '').toLowerCase();
+    if (key === 'f' || key === 'e') return 'right';
+    if (key === 'b' || key === 'a') return 'left';
+    return null;
+}
 
 export class TranscriptMenu {
-    constructor({ request, reveal }) {
+    constructor({ request, reveal, focusEditor, focusPanel }) {
         this.request = request;
         this.reveal = reveal;
+        this.focusEditor = focusEditor || (() => document.getElementById('editor')?.focus({ preventScroll: true }));
+        this.focusPanel = focusPanel || (() => document.getElementById('transcript-panel')?.focus({ preventScroll: true }));
         this.popup = document.getElementById('transcript-popup');
         this.sources = document.getElementById('transcript-sources');
         this.discard = document.getElementById('transcript-discard');
@@ -19,6 +48,8 @@ export class TranscriptMenu {
         this.items = [];
         this.query = '';
         this.composing = false;
+        this.lastKeydownCtrlNav = null;
+        this.lastCommandCtrlNav = null;
 
         const preventFocusSteal = event => {
             if (event.target.closest('button')) event.preventDefault();
@@ -178,7 +209,13 @@ export class TranscriptMenu {
         this.historyLoaded = false;
         this.historyError = false;
         this.list.replaceChildren();
-        if (restoreFocus) (anchor || document.getElementById('editor')).focus({ preventScroll: true });
+        if (restoreFocus) {
+            if (anchor && !anchor.hidden && anchor.getClientRects().length) {
+                anchor.focus({ preventScroll: true });
+            } else {
+                this.focusEditor();
+            }
+        }
     }
 
     positionPopup() {
@@ -186,7 +223,15 @@ export class TranscriptMenu {
         const margin = 8, gap = 4;
         const historyMaxHeight = 360;
         this.popup.style.maxHeight = '';
-        const rect = this.anchor?.getBoundingClientRect();
+        let rect = this.anchor?.getBoundingClientRect();
+        if (!rect || (rect.width === 0 && rect.height === 0)) {
+            const fallback = document.querySelector(
+                this.view === 'history'
+                    ? '#transcript-panel [data-transcript-action="history"]:not([hidden]), #transcript-panel .transcript-overflow-toggle:not([hidden])'
+                    : '#transcript-panel [data-transcript-action="record"]:not([hidden]), #transcript-panel [data-transcript-action="start"]:not([hidden]), #transcript-panel .transcript-overflow-toggle:not([hidden])'
+            );
+            rect = fallback?.getBoundingClientRect();
+        }
         const width = this.popup.offsetWidth;
         const height = this.popup.offsetHeight;
         const belowSpace = rect ? window.innerHeight - margin - rect.bottom - gap : window.innerHeight - margin * 2;
@@ -207,15 +252,144 @@ export class TranscriptMenu {
         this.popup.style.top = Math.max(margin, Math.min(top, window.innerHeight - effectiveHeight - margin)) + 'px';
     }
 
+    shouldSuppressCtrlNav(direction, fromCommand) {
+        if (!direction) return false;
+        const opposite = fromCommand ? this.lastKeydownCtrlNav : this.lastCommandCtrlNav;
+        if (opposite && opposite.direction === direction && Date.now() - opposite.ts < CTRL_NAV_SUPPRESS_WINDOW_MS) {
+            if (fromCommand) this.lastKeydownCtrlNav = null;
+            else this.lastCommandCtrlNav = null;
+            return true;
+        }
+        return false;
+    }
+
+    recordCtrlNav(direction, fromCommand) {
+        if (!direction) return;
+        const entry = { direction, ts: Date.now() };
+        if (fromCommand) this.lastCommandCtrlNav = entry;
+        else this.lastKeydownCtrlNav = entry;
+    }
+
+    navigateVertical(direction) {
+        if (this.popup.hidden) return false;
+        const active = document.activeElement;
+        if (this.filterInput && active === this.filterInput) {
+            if (direction === 'down') this.focusFirstInPopup();
+            return true;
+        }
+        if (this.view === 'history') {
+            const primary = this.primaryPopupButtons();
+            const activeRow = active?.closest?.('.transcript-history-row');
+            const keepDiscardColumn = active?.dataset?.historyAction === 'discard';
+            const rowButton = activeRow?.querySelector('[data-history-action="open"], [data-history-action="cancel"]') || active;
+            const index = primary.indexOf(rowButton);
+            if (direction === 'up' && index === 0 && this.filterWrap && !this.filterWrap.hidden) {
+                this.filterInput?.focus({ preventScroll: true });
+                return true;
+            }
+            if (!primary.length) return true;
+            const next = index === -1
+                ? (direction === 'down' ? 0 : primary.length - 1)
+                : (index + (direction === 'down' ? 1 : -1) + primary.length) % primary.length;
+            const nextButton = primary[next];
+            const target = keepDiscardColumn
+                ? (nextButton.closest('.transcript-history-row')?.querySelector('[data-history-action="discard"]') || nextButton)
+                : nextButton;
+            target.focus({ preventScroll: true });
+            target.scrollIntoView({ block: 'nearest' });
+            return true;
+        }
+        const buttons = [...this.popup.querySelectorAll('button')].filter(b => !b.disabled && b.getClientRects().length);
+        if (!buttons.length) return true;
+        const index = buttons.indexOf(active);
+        const next = index === -1
+            ? (direction === 'down' ? 0 : buttons.length - 1)
+            : (index + (direction === 'down' ? 1 : -1) + buttons.length) % buttons.length;
+        buttons[next].focus({ preventScroll: true });
+        buttons[next].scrollIntoView({ block: 'nearest' });
+        return true;
+    }
+
+    navigateHorizontal(direction) {
+        if (this.popup.hidden) return false;
+        const active = document.activeElement;
+        if (this.filterInput && active === this.filterInput) return false;
+        const activeRow = active?.closest?.('.transcript-history-row');
+        if (this.view === 'history' && activeRow) {
+            const action = active.dataset.historyAction;
+            const target = direction === 'right'
+                ? (action === 'open'
+                    ? activeRow.querySelector('[data-history-action="discard"]')
+                    : action === 'cancel'
+                        ? activeRow.querySelector('[data-history-action="confirm"]')
+                        : null)
+                : (action === 'discard'
+                    ? activeRow.querySelector('[data-history-action="open"]')
+                    : action === 'confirm'
+                        ? activeRow.querySelector('[data-history-action="cancel"]')
+                        : null);
+            if (target) {
+                target.focus({ preventScroll: true });
+                return true;
+            }
+            return false;
+        }
+        if (this.view === 'discard') {
+            const buttons = [...this.popup.querySelectorAll('button')].filter(b => !b.disabled && b.getClientRects().length);
+            if (!buttons.length) return false;
+            const index = buttons.indexOf(active);
+            const next = index === -1
+                ? (direction === 'right' ? 0 : buttons.length - 1)
+                : (index + (direction === 'right' ? 1 : -1) + buttons.length) % buttons.length;
+            buttons[next].focus({ preventScroll: true });
+            return true;
+        }
+        return false;
+    }
+
+    handleCursorMove(direction) {
+        if (this.popup.hidden) return false;
+        if (direction === 'right' && this.filterInput && document.activeElement === this.filterInput) {
+            const offset = Math.min(this.filterInput.value.length, (this.filterInput.selectionEnd ?? 0) + 1);
+            this.filterInput.setSelectionRange(offset, offset);
+            return true;
+        }
+        if (direction === 'up' || direction === 'down') {
+            if (this.shouldSuppressCtrlNav(direction, true)) return true;
+            this.recordCtrlNav(direction, true);
+            this.navigateVertical(direction);
+        } else if (direction === 'left' || direction === 'right') {
+            if (this.shouldSuppressCtrlNav(direction, true)) return true;
+            this.recordCtrlNav(direction, true);
+            this.navigateHorizontal(direction);
+        }
+        return true;
+    }
+
     keydownPopup(event) {
         if (event.isComposing || this.composing) return;
         const active = document.activeElement;
+        const vertical = getVerticalDirection(event);
+        if (vertical) {
+            const isCtrlNav = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+            event.preventDefault();
+            event.stopPropagation();
+            if (isCtrlNav && this.shouldSuppressCtrlNav(vertical, false)) return;
+            this.navigateVertical(vertical);
+            if (isCtrlNav) this.recordCtrlNav(vertical, false);
+            return;
+        }
 
         if (this.filterInput && active === this.filterInput) {
-            if (event.key === 'ArrowDown') {
+            const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || '');
+            if (isMac && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
+                String(event.key || '').toLowerCase() === 'f') {
+                // VS Code contributes manulDown.cursorRight on Ctrl+F (macOS); suppress native
+                // caret movement so the single host cursorMove advances by one character.
                 event.preventDefault();
-                this.focusFirstInPopup();
-            } else if (event.key === 'Enter') {
+                return;
+            }
+            if (event.key === 'Enter') {
                 const first = this.list.querySelector('[data-history-action="open"]');
                 if (first) {
                     event.preventDefault();
@@ -236,34 +410,31 @@ export class TranscriptMenu {
             return;
         }
 
+        const horizontal = getHorizontalDirection(event);
+        if (horizontal) {
+            const isCtrlNav = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+            if (isCtrlNav && this.shouldSuppressCtrlNav(horizontal, false)) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+            }
+            if (this.navigateHorizontal(horizontal)) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (isCtrlNav) this.recordCtrlNav(horizontal, false);
+                return;
+            }
+            if (isCtrlNav) {
+                event.preventDefault();
+                event.stopPropagation();
+                this.recordCtrlNav(horizontal, false);
+                return;
+            }
+        }
+
         const activeRow = active?.closest?.('.transcript-history-row');
         if (this.view === 'history' && activeRow) {
             const action = active.dataset.historyAction;
-            if (event.key === 'ArrowRight') {
-                const rightTarget = action === 'open'
-                    ? activeRow.querySelector('[data-history-action="discard"]')
-                    : action === 'cancel'
-                        ? activeRow.querySelector('[data-history-action="confirm"]')
-                        : null;
-                if (rightTarget) {
-                    event.preventDefault();
-                    rightTarget.focus({ preventScroll: true });
-                    return;
-                }
-            }
-            if (event.key === 'ArrowLeft') {
-                const leftTarget = action === 'discard'
-                    ? activeRow.querySelector('[data-history-action="open"]')
-                    : action === 'confirm'
-                        ? activeRow.querySelector('[data-history-action="cancel"]')
-                        : null;
-                if (leftTarget) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    leftTarget.focus({ preventScroll: true });
-                    return;
-                }
-            }
             if ((event.key === 'Delete' || event.key === 'Backspace') && action === 'open') {
                 const discard = activeRow.querySelector('[data-history-action="discard"]');
                 if (discard) {
@@ -284,11 +455,6 @@ export class TranscriptMenu {
             const primary = this.primaryPopupButtons();
             const rowButton = activeRow?.querySelector('[data-history-action="open"], [data-history-action="cancel"]') || active;
             const index = primary.indexOf(rowButton);
-            if (event.key === 'ArrowUp' && index === 0 && this.filterWrap && !this.filterWrap.hidden) {
-                event.preventDefault();
-                this.filterInput?.focus({ preventScroll: true });
-                return;
-            }
             if (event.key === 'Tab') {
                 const allButtons = [...this.popup.querySelectorAll('button')].filter(b => !b.disabled && b.getClientRects().length);
                 const allIndex = allButtons.indexOf(active);
@@ -303,12 +469,6 @@ export class TranscriptMenu {
 
         const buttons = [...this.popup.querySelectorAll('button')].filter(b => !b.disabled && b.getClientRects().length);
         const index = buttons.indexOf(active);
-        if (this.view === 'discard' && (event.key === 'ArrowLeft' || event.key === 'ArrowRight') && buttons.length) {
-            event.preventDefault();
-            const next = (index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length;
-            buttons[next].focus({ preventScroll: true });
-            return;
-        }
         if (event.key === 'Tab') {
             if (!buttons.length || (event.shiftKey ? index === 0 : index === buttons.length - 1)) {
                 this.close(true);
@@ -338,13 +498,15 @@ export class TranscriptMenu {
         }
         if (button.dataset.discardAction === 'confirm') {
             this.close();
+            this.focusPanel();
             this.request('discard');
             return;
         }
         if (button.dataset.recordSource) {
             this.close();
-            this.reveal();
+            this.reveal({ load: false, focus: false });
             this.request('start', { source: button.dataset.recordSource });
+            this.focusEditor();
         } else {
             const id = button.closest('[data-session-id]')?.dataset.sessionId;
             switch (button.dataset.historyAction) {

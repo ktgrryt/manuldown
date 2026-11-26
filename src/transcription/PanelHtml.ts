@@ -9,9 +9,9 @@ export function transcriptionHtml() {
         button: `<button type="button" class="toolbar-btn" data-command="transcribe" aria-controls="transcript-panel" aria-expanded="false" title="${title}" aria-label="${title}">
             ${icon('microphone')}
         </button>`,
-        panel: `<section id="transcript-panel" aria-labelledby="transcript-title" hidden>
+        panel: `<section id="transcript-panel" tabindex="-1" aria-labelledby="transcript-title" hidden>
             <div class="transcript-header">
-                <h2 id="transcript-title" tabindex="-1">
+                <h2 id="transcript-title">
                     <span id="transcript-status" role="status">${title}</span>
                     <span id="transcript-clock" role="timer" hidden></span>
                 </h2>

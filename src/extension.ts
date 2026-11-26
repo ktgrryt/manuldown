@@ -42,9 +42,24 @@ export function activate(context: vscode.ExtensionContext) {
         }
     );
 
-    context.subscriptions.push(registration, vscode.commands.registerCommand('manulDown.openTranscription', () => {
-        provider.postMessageToActiveEditor({ type: 'openTranscription' }, { reveal: true });
-    }));
+    context.subscriptions.push(
+        registration,
+        vscode.commands.registerCommand('manulDown.openTranscription', () => {
+            provider.postMessageToActiveEditor({ type: 'openTranscription' }, { reveal: true });
+        }),
+        vscode.commands.registerCommand('manulDown.startRecording', () => {
+            provider.postMessageToActiveEditor({ type: 'transcriptionCommand', command: 'start' }, { reveal: true });
+        }),
+        vscode.commands.registerCommand('manulDown.togglePauseRecording', () => {
+            provider.postMessageToActiveEditor({ type: 'transcriptionCommand', command: 'togglePause' }, { reveal: true });
+        }),
+        vscode.commands.registerCommand('manulDown.stopRecording', () => {
+            provider.postMessageToActiveEditor({ type: 'transcriptionCommand', command: 'stop' }, { reveal: true });
+        }),
+        vscode.commands.registerCommand('manulDown.openRecordingHistory', () => {
+            provider.postMessageToActiveEditor({ type: 'transcriptionCommand', command: 'history' }, { reveal: true });
+        })
+    );
     context.subscriptions.push(
         vscode.commands.registerCommand('manulDown.downloadTranscriptionModel', () => provider.getTranscriptionController().manageConfiguredModel('download')),
         vscode.commands.registerCommand('manulDown.deleteTranscriptionModel', () => provider.getTranscriptionController().manageConfiguredModel('delete'))
@@ -248,7 +263,8 @@ export function activate(context: vscode.ExtensionContext) {
             provider.notifyRemoteImageSettingChanged();
         }
         if (event.affectsConfiguration(`${MANULDOWN_CONFIGURATION_SECTION}.transcription.autoSave`) ||
-            event.affectsConfiguration(`${MANULDOWN_CONFIGURATION_SECTION}.transcription.directory`)) {
+            event.affectsConfiguration(`${MANULDOWN_CONFIGURATION_SECTION}.transcription.directory`) ||
+            event.affectsConfiguration(`${MANULDOWN_CONFIGURATION_SECTION}.transcription.model`)) {
             provider.notifyTranscriptionSettingChanged();
         }
     });

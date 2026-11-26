@@ -61,7 +61,31 @@
     "commands": [
       {
         "command": "manulDown.openTranscription",
-        "title": "Local Transcription",
+        "title": "Focus Recording Panel",
+        "category": "ManulDown",
+        "enablement": "activeCustomEditorId == 'manulDown.editor'"
+      },
+      {
+        "command": "manulDown.startRecording",
+        "title": "Start Recording",
+        "category": "ManulDown",
+        "enablement": "activeCustomEditorId == 'manulDown.editor'"
+      },
+      {
+        "command": "manulDown.togglePauseRecording",
+        "title": "Pause or Resume Recording",
+        "category": "ManulDown",
+        "enablement": "activeCustomEditorId == 'manulDown.editor'"
+      },
+      {
+        "command": "manulDown.stopRecording",
+        "title": "Stop Recording",
+        "category": "ManulDown",
+        "enablement": "activeCustomEditorId == 'manulDown.editor'"
+      },
+      {
+        "command": "manulDown.openRecordingHistory",
+        "title": "Recording History",
         "category": "ManulDown",
         "enablement": "activeCustomEditorId == 'manulDown.editor'"
       },
@@ -202,6 +226,12 @@
         "key": "ctrl+alt+m",
         "mac": "cmd+alt+m",
         "when": "resourceLangId == markdown || activeCustomEditorId == 'manulDown.editor'"
+      },
+      {
+        "command": "manulDown.openTranscription",
+        "key": "ctrl+alt+r",
+        "mac": "cmd+alt+r",
+        "when": "activeCustomEditorId == 'manulDown.editor'"
       },
       {
         "command": "manulDown.cursorUp",

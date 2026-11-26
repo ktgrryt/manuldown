@@ -1,6 +1,33 @@
 import { TranscriptMenu } from './TranscriptMenu.js';
 
 const sourceLabels = { mic: 'Mic', system: 'System', both: 'Mixed audio', unknown: 'Unknown input' };
+const CTRL_NAV_SUPPRESS_WINDOW_MS = 200;
+
+function getVerticalDirection(event) {
+    if (!event || event.metaKey || event.altKey || event.shiftKey) return null;
+    if (!event.ctrlKey) {
+        if (event.key === 'ArrowDown') return 'down';
+        if (event.key === 'ArrowUp') return 'up';
+        return null;
+    }
+    const key = String(event.key || '').toLowerCase();
+    if (key === 'n') return 'down';
+    if (key === 'p') return 'up';
+    return null;
+}
+
+function getHorizontalDirection(event) {
+    if (!event || event.metaKey || event.altKey || event.shiftKey) return null;
+    if (!event.ctrlKey) {
+        if (event.key === 'ArrowRight') return 'right';
+        if (event.key === 'ArrowLeft') return 'left';
+        return null;
+    }
+    const key = String(event.key || '').toLowerCase();
+    if (key === 'f') return 'right';
+    if (key === 'b') return 'left';
+    return null;
+}
 
 function timeLabel(ms = 0) {
     const seconds = Math.floor(ms / 1000);
@@ -8,10 +35,11 @@ function timeLabel(ms = 0) {
 }
 
 export class TranscriptPanel {
-    constructor(vscode, setTranscriptVisible, reveal) {
+    constructor(vscode, setTranscriptVisible, reveal, focusEditor) {
         this.vscode = vscode;
         this.setTranscriptVisible = setTranscriptVisible;
         this.reveal = reveal;
+        this.focusEditor = focusEditor || (() => document.getElementById('editor')?.focus({ preventScroll: true }));
         this.panel = document.getElementById('transcript-panel');
         this.header = this.panel.querySelector('.transcript-header');
         this.actions = this.panel.querySelector('.transcript-actions');
@@ -31,7 +59,9 @@ export class TranscriptPanel {
         this.setupHeaderOverflow();
         this.menu = new TranscriptMenu({
             request: (action, args) => this.request(action, args),
-            reveal: () => reveal({ load: false }),
+            reveal: opts => reveal({ load: false, ...opts }),
+            focusEditor: () => this.focusEditor(),
+            focusPanel: () => this.focusPanel(),
         });
         this.follow = true;
         this.rows = new Map();
@@ -43,6 +73,8 @@ export class TranscriptPanel {
         this.selectionAnchor = null;
         this.pointerSelecting = false;
         this.autoSave = false;
+        this.lastKeydownCtrlNav = null;
+        this.lastCommandCtrlNav = null;
         const container = this.panel.parentElement;
         const resizeObserver = new ResizeObserver(() => {
             container.inert = document.body.dataset.tocVisible !== 'true' || container.clientWidth === 0;
@@ -67,7 +99,9 @@ export class TranscriptPanel {
         const finishPointerSelect = () => {
             if (!this.pointerSelecting) return;
             this.pointerSelecting = false;
-            if (this.list.contains(document.activeElement)) document.activeElement.blur();
+            if (this.list.contains(document.activeElement)) {
+                this.panel.focus({ preventScroll: true });
+            }
         };
         window.addEventListener('mouseup', finishPointerSelect);
         window.addEventListener('dragend', finishPointerSelect);
@@ -79,19 +113,303 @@ export class TranscriptPanel {
             this.buttons.latest.hidden = this.follow;
         });
         this.panel.addEventListener('mousedown', event => {
-            if (event.target.closest('.transcript-button')) event.preventDefault();
+            if (event.target.closest('.transcript-button, #transcript-title')) event.preventDefault();
         });
         this.panel.addEventListener('click', event => {
             const button = event.target.closest('[data-transcript-action]');
             if (button) this.action(button.dataset.transcriptAction, event);
         });
-        this.panel.addEventListener('keydown', event => {
-            if (event.key !== 'Escape' || event.isComposing) return;
+        this.panel.addEventListener('keydown', event => this.keydownPanel(event));
+        this.render({ phase: 'idle' });
+    }
+
+    shouldSuppressCtrlNav(direction, fromCommand) {
+        if (!direction) return false;
+        const opposite = fromCommand ? this.lastKeydownCtrlNav : this.lastCommandCtrlNav;
+        if (opposite && opposite.direction === direction && Date.now() - opposite.ts < CTRL_NAV_SUPPRESS_WINDOW_MS) {
+            if (fromCommand) this.lastKeydownCtrlNav = null;
+            else this.lastCommandCtrlNav = null;
+            return true;
+        }
+        return false;
+    }
+
+    recordCtrlNav(direction, fromCommand) {
+        if (!direction) return;
+        const entry = { direction, ts: Date.now() };
+        if (fromCommand) this.lastCommandCtrlNav = entry;
+        else this.lastKeydownCtrlNav = entry;
+    }
+
+    moveOverflowFocus(direction) {
+        const items = this.getEnabledOverflowItems();
+        if (!items.length) return false;
+        const current = items.indexOf(document.activeElement);
+        const index = current === -1
+            ? (direction === 'up' ? items.length - 1 : 0)
+            : (current + (direction === 'down' ? 1 : -1) + items.length) % items.length;
+        this.focusOverflowItem(index, items);
+        return true;
+    }
+
+    visibleHeaderButtons() {
+        return [...this.actions.querySelectorAll('button')].filter(button =>
+            !button.hidden && !button.disabled && button.getClientRects().length
+        );
+    }
+
+    canDiscard() {
+        const active = this.phase !== 'idle';
+        const hasSpeech = this.phase !== 'preparing' && (this.session?.entries?.length || 0) > 0;
+        return Boolean(this.session?.id) && (this.phase === 'paused' || (!active && (hasSpeech || Boolean(this.session?.error))));
+    }
+
+    moveHeaderFocus(direction) {
+        const buttons = this.visibleHeaderButtons();
+        if (!buttons.length) return false;
+        const current = buttons.indexOf(document.activeElement);
+        let target;
+        if (direction === 'first') target = 0;
+        else if (direction === 'last') target = buttons.length - 1;
+        else if (current === -1) target = direction === 'left' ? buttons.length - 1 : 0;
+        else target = (current + (direction === 'right' ? 1 : -1) + buttons.length) % buttons.length;
+        buttons[target].focus({ preventScroll: true });
+        return true;
+    }
+
+    moveEntryFocus(direction) {
+        if (this.list.hidden) return false;
+        const checks = [...this.rows.values()].map(row => row.check).filter(check => !check.disabled);
+        if (!checks.length) return false;
+        const current = checks.indexOf(document.activeElement);
+        if (direction === 'up' && current === 0) {
+            return this.moveHeaderFocus('first');
+        }
+        let target;
+        if (direction === 'first') target = 0;
+        else if (direction === 'last') target = checks.length - 1;
+        else if (direction === 'down') target = current === -1 ? 0 : Math.min(checks.length - 1, current + 1);
+        else target = current === -1 ? checks.length - 1 : Math.max(0, current - 1);
+        checks[target].focus({ preventScroll: true });
+        checks[target].closest('.transcript-entry')?.scrollIntoView({ block: 'nearest' });
+        return true;
+    }
+
+    visibleFooterButtons() {
+        if (this.footer.hidden) return [];
+        return [...this.footer.querySelectorAll('button')].filter(button =>
+            !button.hidden && !button.disabled && button.getClientRects().length
+        );
+    }
+
+    moveFooterFocus(direction) {
+        const buttons = this.visibleFooterButtons();
+        if (!buttons.length) return false;
+        const current = buttons.indexOf(document.activeElement);
+        const target = current === -1
+            ? (direction === 'left' ? buttons.length - 1 : 0)
+            : (current + (direction === 'right' ? 1 : -1) + buttons.length) % buttons.length;
+        buttons[target].focus({ preventScroll: true });
+        return true;
+    }
+
+    moveVerticalInPanel(direction, target) {
+        if (target === this.overflowToggle) {
+            this.openOverflowMenu(false);
+            this.focusOverflowItem(direction === 'up' ? -1 : 0);
+            return true;
+        }
+        if (this.list.contains(target)) {
+            return this.moveEntryFocus(direction);
+        }
+        if (this.footer.contains(target)) {
+            if (direction === 'up' && !this.list.hidden && this.rows.size > 0) {
+                return this.moveEntryFocus('last');
+            }
+            return false;
+        }
+        if (target === this.buttons.start) {
+            if (direction === 'up') {
+                return this.moveHeaderFocus('first');
+            }
+            return false;
+        }
+        if (direction === 'down') {
+            if (!this.list.hidden && this.rows.size > 0) {
+                return this.moveEntryFocus('first');
+            }
+            if (!this.buttons.start.hidden && !this.buttons.start.disabled) {
+                this.buttons.start.focus({ preventScroll: true });
+                return true;
+            }
+        }
+        return false;
+    }
+
+    handleCursorMove(direction) {
+        if (this.menu.handleCursorMove(direction)) return true;
+        if (!this.overflowMenu.hidden) {
+            if (direction === 'up' || direction === 'down') {
+                if (!this.shouldSuppressCtrlNav(direction, true)) {
+                    this.recordCtrlNav(direction, true);
+                    this.moveOverflowFocus(direction);
+                }
+            }
+            return true;
+        }
+        if (this.isPanelOpen() && this.panel.contains(document.activeElement)) {
+            if (direction === 'up' || direction === 'down') {
+                if (!this.shouldSuppressCtrlNav(direction, true)) {
+                    this.recordCtrlNav(direction, true);
+                    this.moveVerticalInPanel(direction, document.activeElement);
+                }
+            } else if (direction === 'left' || direction === 'right') {
+                if (!this.shouldSuppressCtrlNav(direction, true)) {
+                    this.recordCtrlNav(direction, true);
+                    if (this.actions.contains(document.activeElement) || document.activeElement === this.panel) {
+                        this.moveHeaderFocus(direction);
+                    } else if (this.footer.contains(document.activeElement)) {
+                        this.moveFooterFocus(direction);
+                    }
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    keydownPanel(event) {
+        if (event.isComposing) return;
+        if (event.key === 'Escape') {
             event.preventDefault();
             event.stopPropagation();
+            if (!this.menu.popup.hidden) {
+                this.menu.close(true);
+                return;
+            }
+            if (!this.overflowMenu.hidden) {
+                this.closeOverflowMenu({ focusToggle: true });
+                return;
+            }
             this.action('close');
-        });
-        this.render({ phase: 'idle' });
+            return;
+        }
+        if (!this.menu.popup.hidden || !this.overflowMenu.hidden) return;
+
+        const vertical = getVerticalDirection(event);
+        if (vertical && event.target !== this.overflowToggle) {
+            const isCtrlNav = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+            if (isCtrlNav && this.shouldSuppressCtrlNav(vertical, false)) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+            }
+            if (this.moveVerticalInPanel(vertical, event.target)) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (isCtrlNav) this.recordCtrlNav(vertical, false);
+                return;
+            }
+            if (isCtrlNav) {
+                event.preventDefault();
+                event.stopPropagation();
+                this.recordCtrlNav(vertical, false);
+                return;
+            }
+        }
+
+        const horizontal = getHorizontalDirection(event);
+        if (horizontal) {
+            const isCtrlNav = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+            if (isCtrlNav && this.shouldSuppressCtrlNav(horizontal, false)) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+            }
+            if (this.actions.contains(event.target) || event.target === this.panel) {
+                event.preventDefault();
+                event.stopPropagation();
+                this.moveHeaderFocus(horizontal);
+                if (isCtrlNav) this.recordCtrlNav(horizontal, false);
+                return;
+            }
+            if (this.footer.contains(event.target)) {
+                event.preventDefault();
+                event.stopPropagation();
+                this.moveFooterFocus(horizontal);
+                if (isCtrlNav) this.recordCtrlNav(horizontal, false);
+                return;
+            }
+            if (isCtrlNav) {
+                event.preventDefault();
+                event.stopPropagation();
+                this.recordCtrlNav(horizontal, false);
+                return;
+            }
+        }
+
+        if ((event.key === 'Home' || event.key === 'End') && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
+            this.list.contains(event.target)) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.moveEntryFocus(event.key === 'Home' ? 'first' : 'last');
+            return;
+        }
+
+        const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || '');
+        const primaryMod = (isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) &&
+            !event.altKey && !event.shiftKey;
+        const key = String(event.key || '').toLowerCase();
+        if (primaryMod && key === 'c') {
+            const selection = window.getSelection();
+            const hasPanelTextSelection = Boolean(
+                selection && !selection.isCollapsed &&
+                selection.toString() &&
+                this.panel.contains(selection.anchorNode)
+            );
+            if (!hasPanelTextSelection && [...this.rows.values()].some(row => row.check.checked)) {
+                event.preventDefault();
+                event.stopPropagation();
+                this.action('copy');
+            }
+            return;
+        }
+        if (primaryMod && key === 'a' && !this.list.hidden && this.rows.size > 0) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.action('selectAll');
+            return;
+        }
+
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        if (event.target.closest('input:not([type="checkbox"]), textarea, select')) return;
+
+        if (key === 'r' && this.phase === 'idle') {
+            event.preventDefault();
+            event.stopPropagation();
+            this.startRecording();
+        } else if (key === 'p' && (this.phase === 'recording' || this.phase === 'paused')) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.action('pause');
+        } else if (event.key === ' ' && !event.target.closest('button, input, a, [role="button"]') &&
+            (this.phase === 'recording' || this.phase === 'paused')) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.action('pause');
+        } else if (key === 's' && this.phase !== 'idle' && this.phase !== 'stopping') {
+            event.preventDefault();
+            event.stopPropagation();
+            this.action('stop');
+        } else if (key === 'd' && this.canDiscard()) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.action('discard');
+        } else if (key === 'h' && this.phase === 'idle') {
+            event.preventDefault();
+            event.stopPropagation();
+            this.openHistory();
+        }
     }
 
     request(action, args) { this.vscode.postMessage({ type: 'transcription', action, id: this.session?.id, ...args }); }
@@ -108,8 +426,81 @@ export class TranscriptPanel {
         }
     }
 
+    isPanelFocused() {
+        const active = document.activeElement;
+        if (!active) return false;
+        return this.panel.contains(active) ||
+            (!this.menu.popup.hidden && this.menu.popup.contains(active)) ||
+            (!this.overflowMenu.hidden && this.overflowMenu.contains(active));
+    }
+
+    focusPanel() {
+        if (!this.list.hidden && this.rows.size > 0) {
+            const checks = [...this.rows.values()].map(row => row.check).filter(check => !check.disabled);
+            const target = checks.find(check => check.checked) || checks[0];
+            if (target) {
+                target.focus({ preventScroll: true });
+                target.closest('.transcript-entry')?.scrollIntoView({ block: 'nearest' });
+                return;
+            }
+        }
+        this.panel.focus({ preventScroll: true });
+    }
+
+    togglePanel() {
+        if (!this.isPanelOpen()) {
+            this.reveal({ load: this.phase === 'idle', focus: true });
+            return;
+        }
+        const editor = document.getElementById('editor');
+        const isEditorFocused = Boolean(editor && document.activeElement && editor.contains(document.activeElement));
+        if (isEditorFocused) {
+            this.focusPanel();
+        } else {
+            this.closeOverflowMenu();
+            this.menu.close();
+            this.focusEditor();
+        }
+    }
+
     openRecorder() {
-        this.reveal({ load: this.phase === 'idle', focus: true });
+        this.togglePanel();
+    }
+
+    startRecording() {
+        if (this.phase !== 'idle') {
+            this.reveal({ load: false, focus: true });
+            return;
+        }
+        this.reveal({ load: false, focus: false });
+        const anchor = !this.buttons.record.hidden
+            ? this.buttons.record
+            : !this.buttons.start.hidden
+                ? this.buttons.start
+                : this.overflowToggle;
+        this.menu.open('sources', anchor, { focus: true });
+    }
+
+    openHistory() {
+        if (this.phase !== 'idle') {
+            this.reveal({ load: false, focus: true });
+            return;
+        }
+        this.reveal({ load: false, focus: false });
+        const anchor = !this.buttons.history.hidden ? this.buttons.history : this.overflowToggle;
+        this.menu.open('history', anchor, { focus: true });
+    }
+
+    runCommand(command) {
+        if (command === 'start') {
+            this.startRecording();
+        } else if (command === 'togglePause') {
+            if (this.phase === 'recording' || this.phase === 'paused') this.action('pause');
+        } else if (command === 'stop') {
+            if (this.phase !== 'idle' && this.phase !== 'stopping') this.action('stop');
+        } else if (command === 'history') {
+            this.openHistory();
+        }
     }
 
     setupHeaderOverflow() {
@@ -139,26 +530,38 @@ export class TranscriptPanel {
             else this.closeOverflowMenu();
         });
         this.overflowToggle.addEventListener('keydown', event => {
-            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+            const vertical = getVerticalDirection(event);
+            if (!vertical) return;
+            const isCtrlNav = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
             event.preventDefault();
+            event.stopPropagation();
+            if (isCtrlNav && this.shouldSuppressCtrlNav(vertical, false)) return;
             this.openOverflowMenu(false);
-            this.focusOverflowItem(event.key === 'ArrowUp' ? -1 : 0);
+            this.focusOverflowItem(vertical === 'up' ? -1 : 0);
+            if (isCtrlNav) this.recordCtrlNav(vertical, false);
         });
         this.overflowMenu.addEventListener('keydown', event => {
+            const vertical = getVerticalDirection(event);
+            if (vertical) {
+                const isCtrlNav = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+                event.preventDefault();
+                event.stopPropagation();
+                if (isCtrlNav && this.shouldSuppressCtrlNav(vertical, false)) return;
+                this.moveOverflowFocus(vertical);
+                if (isCtrlNav) this.recordCtrlNav(vertical, false);
+                return;
+            }
             if (event.key === 'Escape') {
                 event.preventDefault();
                 event.stopPropagation();
                 this.closeOverflowMenu({ focusToggle: true });
             } else if (event.key === 'Tab') {
                 this.closeOverflowMenu({ focusToggle: true });
-            } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+            } else if (event.key === 'Home' || event.key === 'End') {
                 event.preventDefault();
                 const items = this.getEnabledOverflowItems();
                 if (!items.length) return;
-                const current = items.indexOf(document.activeElement);
-                const index = event.key === 'Home' ? 0 : event.key === 'End' ? -1 :
-                    (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-                this.focusOverflowItem(index, items);
+                this.focusOverflowItem(event.key === 'Home' ? 0 : -1, items);
             }
         });
         const dismissOutside = event => {
@@ -325,7 +728,7 @@ export class TranscriptPanel {
         }
         if (action === 'close') {
             this.show(false);
-            document.getElementById('editor').focus({ preventScroll: true });
+            this.focusEditor();
             return;
         }
         if (action === 'latest') {
@@ -431,7 +834,7 @@ export class TranscriptPanel {
             for (const row of rows) row.check.checked = !soleSelected && row === clicked;
             this.selectionAnchor = soleSelected ? null : clicked;
         }
-        if (this.list.contains(document.activeElement)) document.activeElement.blur();
+        this.panel.focus({ preventScroll: true });
         this.selectionControls();
     }
 
@@ -504,10 +907,12 @@ export class TranscriptPanel {
     }
 
     render({ phase, busy, session, model, autoSave }) {
+        const hadPanelFocus = this.isPanelOpen() && this.panel.contains(document.activeElement);
+        const sessionChanged = this.session?.id !== session?.id;
         this.phase = phase;
         this.busy = Boolean(busy);
         if (typeof autoSave === 'boolean') this.autoSave = autoSave;
-        if (this.session?.id !== session?.id) {
+        if (sessionChanged) {
             this.rows.clear();
             this.list.replaceChildren();
             this.follow = true;
@@ -584,6 +989,13 @@ export class TranscriptPanel {
         this.selectionControls();
         this.buttons.latest.hidden = !hasSpeech || this.follow;
         if (this.follow && !this.panel.hidden && this.list.clientHeight) this.list.scrollTop = this.list.scrollHeight;
+        if (hadPanelFocus) {
+            const activeEl = document.activeElement;
+            if (sessionChanged || !activeEl || !this.panel.contains(activeEl) || activeEl.hidden || !activeEl.getClientRects().length) {
+                this.focusPanel();
+            }
+        }
+        if (!this.menu.popup.hidden) this.menu.positionPopup();
         return wasActive !== active;
     }
 

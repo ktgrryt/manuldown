@@ -83,7 +83,7 @@ export class TranscriptionController {
     private store: SessionStore;
     private selected = new Map<string, Session>();
     private active?: Recording;
-    private confirming = false;
+    private confirmingDoc?: string;
     private setup?: AbortController;
     private setupDoc?: string;
     private pending = new Map<string, { tail: Promise<void> }>();
@@ -351,7 +351,7 @@ export class TranscriptionController {
             if (action === 'open' && !item) {
                 void vscode.window.showWarningMessage('This recording is no longer in the history.');
             }
-            if (action === 'discard') { await this.history(doc, requestId); }
+            if (action === 'discard' && requestId !== undefined) { await this.history(doc, requestId); }
         }
         this.snapshot(doc);
     }
@@ -397,7 +397,7 @@ export class TranscriptionController {
             try { await work; }
             finally { if (this.pending.get(doc) === queue && queue.tail === work) { this.pending.delete(doc); } }
         } catch (error) {
-            if (action === 'history' || action === 'discard') {
+            if (action === 'history' || (action === 'discard' && requestId !== undefined)) {
                 this.send(doc, { type: 'transcriptionHistory', requestId, error: true });
             } else if ((error as Error)?.name !== 'AbortError') {
                 void vscode.window.showErrorMessage('ManulDown · ' + (error instanceof Error ? error.message : String(error)));
@@ -440,16 +440,18 @@ export class TranscriptionController {
     }
     private async start(doc: string, source: Source) {
         this.checkLocal();
-        if (this.active || this.setup || this.confirming) { throw new Error('Another recording or download is in progress.'); }
-        this.confirming = true;
+        if (this.active || this.setup || this.confirmingDoc) { throw new Error('Another recording or download is in progress.'); }
+        this.confirmingDoc = doc;
         let confirmed = false;
+        let stillOpen = false;
         try {
             confirmed = await this.confirmRecordingNotice();
+            stillOpen = this.confirmingDoc === doc;
         } finally {
-            this.confirming = false;
+            if (this.confirmingDoc === doc) { this.confirmingDoc = undefined; }
         }
-        if (!confirmed || this.disposed || this.finishing) {
-            this.snapshot(doc);
+        if (!confirmed || !stillOpen || this.disposed || this.finishing) {
+            if (stillOpen) { this.snapshot(doc); }
             return;
         }
         if (this.active || this.setup) { throw new Error('Another recording or download is in progress.'); }
@@ -527,7 +529,7 @@ export class TranscriptionController {
     async manageConfiguredModel(action: 'download' | 'delete') {
         try {
             this.checkLocal();
-            if (this.active || this.setup) { throw new Error('Finish the current recording or download first.'); }
+            if (this.active || this.setup || this.confirmingDoc) { throw new Error('Finish the current recording or download first.'); }
             const model = this.model;
             const controller = this.setup = new AbortController();
             try {
@@ -575,6 +577,7 @@ export class TranscriptionController {
     }
     disconnect(doc: string) {
         this.pending.delete(doc);
+        if (this.confirmingDoc === doc) { this.confirmingDoc = undefined; }
         if (this.setupDoc === doc) { this.setup?.abort(); }
         if (this.active?.session.document !== doc) { this.selected.delete(doc); }
     }

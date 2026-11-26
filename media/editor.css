@@ -1882,7 +1882,8 @@ body.toc-resizing #toc-resizer::before {
     gap: 6px;
     flex: 0 1 auto;
     min-width: 0;
-    padding-inline-start: 5px;
+    padding: 1px 6px;
+    border-radius: var(--md-ui-radius);
     overflow: hidden;
     white-space: nowrap;
     font: 600 12px/1.4 var(--md-ui-font-family);
@@ -1911,6 +1912,7 @@ body.toc-resizing #toc-resizer::before {
 }
 
 .transcript-actions > [data-transcript-action="discard"]:hover,
+.transcript-actions > [data-transcript-action="discard"]:focus,
 .transcript-actions > [data-transcript-action="discard"]:focus-visible,
 .transcript-actions > [data-transcript-action="discard"][aria-expanded="true"] {
     background: var(--vscode-inputValidation-errorBackground, var(--md-ui-hover));
@@ -1918,25 +1920,27 @@ body.toc-resizing #toc-resizer::before {
 }
 
 #transcript-popup[data-view="discard"]:not([hidden]) {
-    width: min(232px, calc(100vw - 16px));
-    padding: 8px 10px;
+    width: max-content;
+    max-width: calc(100vw - 16px);
+    padding: 6px 4px 4px;
 }
 
 #transcript-discard {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 4px;
 }
 
 .transcript-discard-message {
+    padding: 2px 8px 0;
     color: var(--md-ui-foreground);
-    font: 12px/1.45 var(--md-ui-font-family);
+    font: 12px/1.4 var(--md-ui-font-family);
 }
 
 .transcript-discard-actions {
     display: flex;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: flex-start;
     gap: 4px;
 }
 
@@ -2039,16 +2043,23 @@ body.toc-resizing #toc-resizer::before {
     color: var(--md-ui-foreground);
 }
 
-:is(#transcript-title, .transcript-button, #transcript-entries):focus-visible {
+#transcript-panel:focus {
+    outline: none;
+}
+
+.transcript-button:focus,
+#transcript-entries:focus-visible {
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: -1px;
 }
 
-.transcript-entry:has(:focus-visible) {
+.transcript-entry:has(:focus-visible),
+.transcript-entry:has(input:focus) {
     outline: none;
 }
 
-.transcript-entry:has(:focus-visible)::after {
+.transcript-entry:has(:focus-visible)::after,
+.transcript-entry:has(input:focus)::after {
     content: '';
     position: absolute;
     inset: 2px 4px;
@@ -2468,12 +2479,14 @@ body.toc-resizing #toc-resizer::before {
 }
 
 .transcript-history-row [data-history-action="discard"]:hover,
+.transcript-history-row [data-history-action="discard"]:focus,
 .transcript-history-row [data-history-action="discard"]:focus-visible {
     opacity: 1;
     background: var(--vscode-inputValidation-errorBackground, var(--md-ui-hover));
     color: var(--vscode-errorForeground);
 }
 
+.transcript-history-row [data-history-action="discard"]:focus,
 .transcript-history-row [data-history-action="discard"]:focus-visible {
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: -1px;
@@ -2515,11 +2528,13 @@ body.toc-resizing #toc-resizer::before {
 }
 
 .transcript-history-confirm-btn.danger:hover,
+.transcript-history-confirm-btn.danger:focus,
 .transcript-history-confirm-btn.danger:focus-visible {
     background: var(--vscode-inputValidation-errorBackground, var(--md-ui-hover));
     color: var(--vscode-errorForeground);
 }
 
+.transcript-history-confirm-btn:focus,
 .transcript-history-confirm-btn:focus-visible {
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: -1px;

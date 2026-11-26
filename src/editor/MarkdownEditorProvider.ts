@@ -2456,7 +2456,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         if (!panel) {
             return false;
         }
-        if (options?.reveal) {
+        if (options?.reveal && !panel.active) {
             panel.reveal(panel.viewColumn, false);
             this.lastActivePanel = panel;
         }

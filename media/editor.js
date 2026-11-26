@@ -1718,13 +1718,61 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         enabled: settingsState.tocEnabled,
         scrollDuration: TOC_SCROLL_DURATION_MS
     });
+    function placeCaretAtEditorStart(selection) {
+        if (!selection) return;
+        const firstBlock = Array.from(editor.children).find(child =>
+            !child.classList?.contains('md-table-insert-line') &&
+            child.getAttribute?.('data-exclude-from-markdown') !== 'true' &&
+            child.getAttribute?.('contenteditable') !== 'false'
+        );
+        const target = firstBlock
+            ? (getPreferredFirstTextNodeForElement(firstBlock) || firstBlock)
+            : editor;
+        placeCollapsedCaret(selection, target, 0);
+    }
+
+    function restoreFocusToEditor() {
+        const selection = window.getSelection();
+        const savedSelection = lastEditorSelection;
+        const hadSelectionInEditor = Boolean(
+            selection && selection.rangeCount > 0 &&
+            selection.anchorNode && selection.focusNode &&
+            editor.contains(selection.anchorNode) && editor.contains(selection.focusNode)
+        );
+        const existingRange = hadSelectionInEditor ? selection.getRangeAt(0).cloneRange() : null;
+        focusEditorWithoutScroll();
+        if (selection) {
+            if (existingRange && editor.contains(existingRange.startContainer) && editor.contains(existingRange.endContainer)) {
+                selection.removeAllRanges();
+                selection.addRange(existingRange);
+            } else if (savedSelection &&
+                editor.contains(savedSelection.anchorNode) &&
+                editor.contains(savedSelection.focusNode)) {
+                try {
+                    selection.setBaseAndExtent(
+                        savedSelection.anchorNode,
+                        savedSelection.anchorOffset,
+                        savedSelection.focusNode,
+                        savedSelection.focusOffset
+                    );
+                } catch {
+                    placeCaretAtEditorStart(selection);
+                }
+            } else {
+                placeCaretAtEditorStart(selection);
+            }
+        }
+        syncCheckboxCaretIndicatorNow();
+        syncMarkdownCopyFocus();
+    }
+
     const transcriptPanel = new TranscriptPanel(vscode, visible => {
         panelLayout = visible ? transcriptLayout : outlineLayout;
         applyTocPanelWidth();
         releaseTocBodyMinWidthIfWide();
         tocManager.setTranscriptVisible(visible);
         scheduleEditorOverflowStateUpdate();
-    }, revealTranscription);
+    }, revealTranscription, restoreFocusToEditor);
     function revealTranscription({ load = true, focus = true } = {}) {
         const { collapsed, preferredWidth, bodyMinWidth } = transcriptLayout;
         transcriptLayout.collapsed = false;
@@ -1740,7 +1788,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         if (collapsed || preferredWidth !== transcriptLayout.preferredWidth || bodyMinWidth !== transcriptLayout.bodyMinWidth) {
             savePanelLayout();
         }
-        if (focus) document.getElementById('transcript-title').focus({ preventScroll: true });
+        if (focus) transcriptPanel.focusPanel();
     }
     const inlineTocManager = new InlineTocManager(editor, {
         isMac,
@@ -6120,6 +6168,13 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             id, source: 'builtin', description, syncAfterRemoval: true,
             action: () => toolbarManager.executeCommand(command)
         })),
+        {
+            id: 'record',
+            source: 'builtin',
+            description: 'Start a local recording',
+            syncAfterRemoval: true,
+            action: () => transcriptPanel.startRecording()
+        },
         {
             id: 'settings',
             source: 'builtin',
@@ -25152,7 +25207,10 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
 
         switch (message.type) {
             case 'openTranscription':
-                transcriptPanel.openRecorder();
+                transcriptPanel.togglePanel();
+                break;
+            case 'transcriptionCommand':
+                transcriptPanel.runCommand(message.command);
                 break;
             case 'showRecording':
                 revealTranscription();
@@ -25690,6 +25748,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 break;
             case 'cursorMove':
                 if (insertCommandMenu.handleCursorMove(message.direction)) break;
+                if (transcriptPanel.handleCursorMove(message.direction)) break;
                 lastCaretIntentSource = 'keyboard';
                 if (message.direction === 'up') {
                     if (shouldSuppressCommandNav('up')) {

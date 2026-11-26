@@ -80,7 +80,7 @@ final class Recorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, SC
         let available = max(micPCM.count, systemPCM.count) / 2
         let count = finishing ? available : max(0, target - framesWritten)
         guard count > 0 else { return }
-        if count > 32000 { die("Audio capture fell behind. Restart the recording.") }
+        if count > 80000 { die("Audio capture fell behind. Restart the recording.") }
         // Mono for one input, interleaved microphone then system audio for both.
         let tracks = source == "both" ? [micPCM, systemPCM] : [source == "mic" ? micPCM : systemPCM]
         var pcm = [Int16](repeating: 0, count: count * tracks.count)
@@ -122,7 +122,7 @@ final class Recorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, SC
             let bytes = Data(bytes: ptr, count: Int(out.frameLength) * 2)
             if system { systemPCM.append(bytes) } else { micPCM.append(bytes) }
         }
-        if max(micPCM.count, systemPCM.count) > 64000 { die("Audio buffer overflow.") }
+        if max(micPCM.count, systemPCM.count) > 160000 { die("Audio buffer overflow.") }
     }
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         lastMicSample = .now()

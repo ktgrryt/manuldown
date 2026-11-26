@@ -99,8 +99,10 @@ export class Recognizer {
             const receive = (chunk: Buffer) => {
                 output = Buffer.concat([output, chunk]);
                 if (output.length > 65536) { fail(new Error('Unexpected whisper.cpp output.')); return; }
-                if (mac && output.length >= 4 && output.length === 4 + output.readUInt32LE(0)) {
-                    finish(output.subarray(4).toString('utf8'));
+                if (mac && output.length >= 4) {
+                    const expected = 4 + output.readUInt32LE(0);
+                    if (output.length > expected) { fail(new Error('Unexpected whisper.cpp output.')); return; }
+                    if (output.length === expected) { finish(output.subarray(4).toString('utf8')); }
                 }
             };
             const closed = (code: number | null) => { if (!mac && code === 0) { finish(output.toString('utf8')); } };

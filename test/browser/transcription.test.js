@@ -862,3 +862,278 @@ test('history menu groups current-document and project recordings with document 
     assert.equal(await evaluate("hostMessages.at(-1).action"), 'open');
     assert.deepEqual(await evaluate('editorErrors'), []);
 });
+
+test('keyboard workflows support /record, panel toggle shortcut, recording commands, and editor focus return', { timeout: 30000 }, async t => {
+    const { evaluate, waitFor, select, key, connection, sessionId } = await openEditor(t, 'Meeting notes');
+    const popup = "document.querySelector('#transcript-popup')";
+    const pressEnter = async () => {
+        await connection.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' }, sessionId);
+        await connection.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }, sessionId);
+    };
+
+    // Focus command (Cmd+Alt+R / Ctrl+Alt+R) opens the panel when closed (without focusing the title heading),
+    // toggles focus between the panel and editor while keeping the panel open (restoring the editor caret),
+    // and Escape closes the panel.
+    await select("[document.querySelector('#editor p').firstChild, 7]");
+    await evaluate("window.postMessage({ type: 'openTranscription' }, '*')");
+    await waitFor("document.body.dataset.transcriptVisible === 'true'");
+    assert.equal(await evaluate('document.activeElement.id'), 'transcript-panel');
+    // Even if DOM selection is cleared while interacting with the side panel (or focus blurred to body),
+    // returning to the editor restores the original caret position.
+    await evaluate("document.activeElement.blur(); window.getSelection().removeAllRanges()");
+    await evaluate("window.postMessage({ type: 'openTranscription' }, '*')");
+    await waitFor("document.activeElement.id === 'editor'");
+    assert.equal(await evaluate("document.body.dataset.transcriptVisible"), 'true', 'Panel stays open when returning focus to the editor');
+    assert.equal(await evaluate("window.getSelection().rangeCount"), 1, 'Editor caret is restored when returning from the side panel');
+    assert.equal(await evaluate("document.getElementById('editor').contains(window.getSelection().anchorNode)"), true);
+    assert.equal(await evaluate("window.getSelection().anchorOffset"), 7);
+    await evaluate("window.postMessage({ type: 'openTranscription' }, '*')");
+    await waitFor("document.activeElement.id === 'transcript-panel'");
+    assert.equal(await evaluate("document.body.dataset.transcriptVisible"), 'true');
+    await key('Escape', 'Escape', 27);
+    await waitFor("document.body.dataset.transcriptVisible === 'false'");
+    assert.equal(await evaluate('document.activeElement.id'), 'editor');
+    assert.equal(await evaluate("window.getSelection().rangeCount"), 1);
+
+    // Insert Command Menu (Ctrl+/ or Alt+/) finds /record, preserves body text, opens panel + source picker,
+    // and returns focus to the editor as soon as recording starts.
+    await evaluate("window.postMessage({ type: 'openInsertMenu' }, '*')");
+    await waitFor("document.querySelector('.insert-command-search')?.checkVisibility()");
+    await evaluate(`(() => {
+        const search = document.querySelector('.insert-command-search');
+        search.value = 'rec';
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await waitFor("document.querySelector('.insert-command-list .slash-command-name')?.textContent === '/record'");
+    await key('Enter', 'Enter', 13);
+    await waitFor("document.body.dataset.transcriptVisible === 'true' && !" + popup + ".hidden");
+    assert.equal(await evaluate(popup + '.dataset.view'), 'sources');
+    assert.equal(await evaluate('document.activeElement.dataset.recordSource'), 'mic');
+    await key('ArrowDown', 'ArrowDown', 40);
+    assert.equal(await evaluate('document.activeElement.dataset.recordSource'), 'system');
+    await pressEnter();
+    await waitFor(popup + '.hidden');
+    assert.equal(await evaluate("hostMessages.filter(m => m.type === 'transcription').at(-1).action"), 'start');
+    assert.equal(await evaluate("hostMessages.filter(m => m.type === 'transcription').at(-1).source"), 'system');
+    assert.equal(await evaluate('document.activeElement.id'), 'editor', 'Starting a recording returns focus to the editor');
+    assert.equal(await evaluate("document.querySelector('#editor p').textContent"), 'Meeting notes');
+
+    // Typing /record directly in the editor removes the slash text and opens the recording source picker.
+    await evaluate("document.querySelector('[data-transcript-action=close]').click()");
+    await waitFor("document.body.dataset.transcriptVisible === 'false'");
+    await select("[document.querySelector('#editor p').firstChild, 13]");
+    await connection.send('Input.insertText', { text: ' /record' }, sessionId);
+    await waitFor("document.querySelector('.slash-command-menu .slash-command-name')?.textContent === '/record'");
+    await key('Enter', 'Enter', 13);
+    await waitFor("document.body.dataset.transcriptVisible === 'true' && !" + popup + ".hidden");
+    assert.equal(await evaluate(popup + '.dataset.view'), 'sources');
+    assert.equal(await evaluate("document.querySelector('#editor p').textContent.trim()"), 'Meeting notes');
+    await key('Escape', 'Escape', 27);
+    await waitFor(popup + '.hidden');
+
+    // Recording commands control pause/resume and stop without leaving the editor.
+    const lastTranscription = "hostMessages.filter(m => m.type === 'transcription').at(-1)";
+    const live = { id: 'kb-live', source: 'system', model: 'base', elapsedMs: 3000, completed: false, entries: [] };
+    await evaluate(`window.postMessage(${JSON.stringify({ type: 'transcriptionState', phase: 'recording', session: live })}, '*')`);
+    await waitFor("document.querySelector('#transcript-panel').dataset.phase === 'recording'");
+    await evaluate("window.postMessage({ type: 'transcriptionCommand', command: 'togglePause' }, '*')");
+    assert.equal(await evaluate(`${lastTranscription}.action`), 'pause');
+    await evaluate(`window.postMessage(${JSON.stringify({ type: 'transcriptionState', phase: 'paused', session: live })}, '*')`);
+    await waitFor("document.querySelector('#transcript-panel').dataset.phase === 'paused'");
+    await evaluate("window.postMessage({ type: 'transcriptionCommand', command: 'togglePause' }, '*')");
+    assert.equal(await evaluate(`${lastTranscription}.action`), 'resume');
+    await evaluate("window.postMessage({ type: 'transcriptionCommand', command: 'stop' }, '*')");
+    assert.equal(await evaluate(`${lastTranscription}.action`), 'stop');
+
+    // History command opens the panel and focuses the history popup directly.
+    await evaluate(`window.postMessage(${JSON.stringify({ type: 'transcriptionState', phase: 'idle' })}, '*')`);
+    await evaluate("window.postMessage({ type: 'transcriptionCommand', command: 'history' }, '*')");
+    await waitFor('!' + popup + '.hidden && ' + popup + ".dataset.view === 'history'");
+    assert.equal(await evaluate(`${lastTranscription}.action`), 'history');
+    assert.deepEqual(await evaluate('editorErrors'), []);
+});
+
+test('panel shortcuts, Ctrl+N/P navigation, and transcript list keyboard copy work without leaving the keyboard', { timeout: 30000 }, async t => {
+    const { evaluate, waitFor, key, connection, sessionId } = await openEditor(t, 'Keyboard notes', { platform: 'MacIntel' });
+    const popup = "document.querySelector('#transcript-popup')";
+    const lastTranscription = "hostMessages.filter(m => m.type === 'transcription').at(-1)";
+    const ctrl = (char, code, vk) => key(char, code, vk, 2); // CDP Ctrl modifier = 2
+    const cmd = (char, code, vk) => key(char, code, vk, 4); // CDP Meta modifier = 4
+    const replyHistory = async items => {
+        const id = await evaluate("hostMessages.filter(m => m.requestId).at(-1).requestId");
+        await evaluate(`window.postMessage(${JSON.stringify({ type: 'transcriptionHistory', requestId: id, items })}, '*')`);
+    };
+
+    // Open panel via toggle command; on an empty panel Ctrl+N/P move between header actions and Start recording.
+    await evaluate("window.postMessage({ type: 'openTranscription' }, '*')");
+    await waitFor("document.body.dataset.transcriptVisible === 'true'");
+    assert.equal(await evaluate('document.activeElement.id'), 'transcript-panel');
+    await ctrl('n', 'KeyN', 78);
+    assert.equal(await evaluate("document.activeElement.dataset.transcriptAction"), 'start');
+    await evaluate("window.postMessage({ type: 'cursorMove', direction: 'up' }, '*')");
+    await waitFor("document.activeElement.dataset.transcriptAction === 'history'");
+    await ctrl('n', 'KeyN', 78);
+    assert.equal(await evaluate("document.activeElement.dataset.transcriptAction"), 'start');
+    await evaluate("document.getElementById('transcript-panel').focus()");
+
+    await key('r', 'KeyR', 82);
+    await waitFor('!' + popup + '.hidden && ' + popup + ".dataset.view === 'sources'");
+    assert.equal(await evaluate('document.activeElement.dataset.recordSource'), 'mic');
+    await ctrl('n', 'KeyN', 78);
+    assert.equal(await evaluate('document.activeElement.dataset.recordSource'), 'system');
+    await ctrl('n', 'KeyN', 78);
+    assert.equal(await evaluate('document.activeElement.dataset.recordSource'), 'both');
+    // Simulate VS Code delivering host cursorMove 'up' alongside Ctrl+P keydown; must move only once.
+    await evaluate("window.postMessage({ type: 'cursorMove', direction: 'up' }, '*')");
+    await ctrl('p', 'KeyP', 80);
+    assert.equal(await evaluate('document.activeElement.dataset.recordSource'), 'system');
+    await key('Escape', 'Escape', 27);
+    await waitFor(popup + '.hidden');
+
+    // Single-key 'h' opens history; Ctrl+N/P navigate between search filter and history rows.
+    await evaluate("document.getElementById('transcript-panel').focus()");
+    await key('h', 'KeyH', 72);
+    await waitFor('!' + popup + '.hidden && ' + popup + ".dataset.view === 'history'");
+    const now = Date.now();
+    await replyHistory(Array.from({ length: 7 }, (_, i) => ({
+        id: `h-${i}`,
+        scope: 'document',
+        documentLabel: 'notes.md',
+        preview: `Line ${i}`,
+        duration: '0:10',
+        source: 'Mic',
+        model: 'base',
+        created: now - i * 1000,
+    })));
+    await waitFor("document.querySelectorAll('.transcript-history-row').length === 7");
+    assert.equal(await evaluate("document.activeElement.closest('[data-session-id]')?.dataset.sessionId"), 'h-0');
+    await ctrl('n', 'KeyN', 78);
+    assert.equal(await evaluate("document.activeElement.closest('[data-session-id]')?.dataset.sessionId"), 'h-1');
+    await evaluate("window.postMessage({ type: 'cursorMove', direction: 'up' }, '*')");
+    await waitFor("document.activeElement.closest('[data-session-id]')?.dataset.sessionId === 'h-0'");
+    await evaluate("window.postMessage({ type: 'cursorMove', direction: 'up' }, '*')");
+    await waitFor("document.activeElement.id === 'transcript-history-search'");
+    await ctrl('n', 'KeyN', 78);
+    assert.equal(await evaluate("document.activeElement.closest('[data-session-id]')?.dataset.sessionId"), 'h-0');
+    // Ctrl+F (including VS Code host cursorMove 'right') moves to the row's trash icon,
+    // and ArrowDown/Up or Ctrl+N/P stay in the trash column across adjacent history rows.
+    await evaluate("window.postMessage({ type: 'cursorMove', direction: 'right' }, '*')");
+    await waitFor("document.activeElement.dataset.historyAction === 'discard'");
+    assert.equal(await evaluate("document.activeElement.closest('[data-session-id]')?.dataset.sessionId"), 'h-0');
+    await ctrl('n', 'KeyN', 78);
+    assert.equal(await evaluate("document.activeElement.dataset.historyAction"), 'discard');
+    assert.equal(await evaluate("document.activeElement.closest('[data-session-id]')?.dataset.sessionId"), 'h-1');
+    await evaluate("window.postMessage({ type: 'cursorMove', direction: 'up' }, '*')");
+    await waitFor("document.activeElement.closest('[data-session-id]')?.dataset.sessionId === 'h-0'");
+    assert.equal(await evaluate("document.activeElement.dataset.historyAction"), 'discard');
+    await ctrl('b', 'KeyB', 66);
+    assert.equal(await evaluate("document.activeElement.dataset.historyAction"), 'open');
+    await ctrl('e', 'KeyE', 69);
+    assert.equal(await evaluate("document.activeElement.dataset.historyAction"), 'discard');
+    await ctrl('a', 'KeyA', 65);
+    assert.equal(await evaluate("document.activeElement.dataset.historyAction"), 'open');
+    await key('Escape', 'Escape', 27);
+    await waitFor(popup + '.hidden');
+
+    // During recording, 'p' and Space (on title) pause/resume, 's' stops, and entries support Ctrl+N/P, Space selection, Cmd+C and Cmd+A.
+    const entries = [
+        { source: 'mic', startMs: 0, endMs: 4000, final: true, text: 'First point' },
+        { source: 'mic', startMs: 4000, endMs: 8000, final: true, text: 'Second point' },
+        { source: 'mic', startMs: 8000, endMs: 12000, final: true, text: 'Third point' },
+    ];
+    const live = { id: 'panel-kb', source: 'mic', model: 'base', elapsedMs: 12000, completed: false, entries };
+    await evaluate(`window.postMessage(${JSON.stringify({ type: 'transcriptionState', phase: 'recording', session: live })}, '*')`);
+    await waitFor("document.querySelectorAll('.transcript-entry').length === 3");
+    // Moving focus from the editor to a populated panel lands directly on the first entry (never on the title heading),
+    // and moving back restores the editor caret.
+    await evaluate("(() => { const p = document.querySelector('#editor p'); const r = document.createRange(); r.setStart(p.firstChild, 4); r.collapse(true); document.getElementById('editor').focus(); getSelection().removeAllRanges(); getSelection().addRange(r); })()");
+    await evaluate("window.postMessage({ type: 'openTranscription' }, '*')");
+    await waitFor("document.activeElement === document.querySelectorAll('.transcript-entry input')[0]");
+    await evaluate("window.postMessage({ type: 'openTranscription' }, '*')");
+    await waitFor("document.activeElement.id === 'editor'");
+    assert.equal(await evaluate("window.getSelection().anchorOffset"), 4);
+
+    // Space on the panel container (not on a checkbox) pauses/resumes; 'p' also pauses/resumes.
+    await evaluate("document.getElementById('transcript-panel').focus()");
+
+    await key(' ', 'Space', 32);
+    assert.equal(await evaluate(`${lastTranscription}.action`), 'pause');
+    await evaluate(`window.postMessage(${JSON.stringify({ type: 'transcriptionState', phase: 'paused', session: live })}, '*')`);
+    await waitFor("document.querySelector('#transcript-panel').dataset.phase === 'paused'");
+    await key('p', 'KeyP', 80);
+    assert.equal(await evaluate(`${lastTranscription}.action`), 'resume');
+    await evaluate(`window.postMessage(${JSON.stringify({ type: 'transcriptionState', phase: 'recording', session: live })}, '*')`);
+    await waitFor("document.querySelector('#transcript-panel').dataset.phase === 'recording'");
+
+    // ArrowDown / Ctrl+N enters the transcript list; Space checks an entry without pausing; Cmd+C copies selected speech.
+    await ctrl('n', 'KeyN', 78);
+    assert.equal(await evaluate("document.activeElement === document.querySelectorAll('.transcript-entry input')[0]"), true);
+    await ctrl('n', 'KeyN', 78);
+    assert.equal(await evaluate("document.activeElement === document.querySelectorAll('.transcript-entry input')[1]"), true);
+    const pauseCountBeforeSpace = await evaluate("hostMessages.filter(m => m.type === 'transcription' && m.action === 'pause').length");
+    await connection.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' ' }, sessionId);
+    await connection.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 }, sessionId);
+    assert.equal(await evaluate("document.querySelectorAll('.transcript-entry input')[1].checked"), true);
+    assert.equal(await evaluate("hostMessages.filter(m => m.type === 'transcription' && m.action === 'pause').length"), pauseCountBeforeSpace);
+    await cmd('c', 'KeyC', 67);
+    assert.equal(await evaluate("hostMessages.at(-1).type"), 'writeClipboard');
+    assert.equal(await evaluate("hostMessages.at(-1).text"), '[0:04] Mic: Second point');
+
+    // Ctrl+P moves back up in the list; Cmd+A selects all entries; 's' stops recording.
+    await evaluate("window.postMessage({ type: 'cursorMove', direction: 'up' }, '*')");
+    await waitFor("document.activeElement === document.querySelectorAll('.transcript-entry input')[0]");
+    await cmd('a', 'KeyA', 65);
+    assert.equal(await evaluate("document.querySelectorAll('.transcript-entry input:checked').length"), 3);
+    await cmd('c', 'KeyC', 67);
+    assert.equal(await evaluate("hostMessages.at(-1).type"), 'writeClipboard');
+    assert.equal(await evaluate("hostMessages.at(-1).text"), '[0:00] Mic: First point\n\n[0:04] Mic: Second point\n\n[0:08] Mic: Third point');
+    await key('s', 'KeyS', 83);
+    assert.equal(await evaluate(`${lastTranscription}.action`), 'stop');
+
+    // In idle state with speech, Ctrl+P from row 0 enters the header action bar where Ctrl+F/B reach the trash icon,
+    // and 'd' opens the discard confirmation popup where Ctrl+F/B move between Cancel and Discard recording.
+    await evaluate(`window.postMessage(${JSON.stringify({ type: 'transcriptionState', phase: 'idle', session: { ...live, completed: true }, autoSave: true })}, '*')`);
+    await waitFor("document.querySelector('[data-transcript-action=discard]').checkVisibility()");
+    await evaluate("document.querySelectorAll('.transcript-entry input')[0].focus()");
+    await evaluate("window.postMessage({ type: 'cursorMove', direction: 'up' }, '*')");
+    await waitFor("document.activeElement.dataset.transcriptAction === 'record'");
+    await evaluate("window.postMessage({ type: 'cursorMove', direction: 'right' }, '*')");
+    await waitFor("document.activeElement.dataset.transcriptAction === 'discard'");
+    await ctrl('b', 'KeyB', 66);
+    assert.equal(await evaluate("document.activeElement.dataset.transcriptAction"), 'record');
+    await ctrl('n', 'KeyN', 78);
+    assert.equal(await evaluate("document.activeElement === document.querySelectorAll('.transcript-entry input')[0]"), true);
+    await key('d', 'KeyD', 68);
+    await waitFor('!' + popup + '.hidden && ' + popup + ".dataset.view === 'discard'");
+    assert.equal(await evaluate("document.activeElement.dataset.discardAction"), 'cancel');
+    assert.ok(await evaluate(`(() => {
+        const msg = document.querySelector('.transcript-discard-message').getBoundingClientRect();
+        const cancel = document.querySelector('[data-discard-action=cancel]').getBoundingClientRect();
+        return Math.abs(cancel.left - msg.left) < 1;
+    })()`), 'Discard popup buttons align to the left with the prompt');
+    await evaluate("window.postMessage({ type: 'cursorMove', direction: 'right' }, '*')");
+    await waitFor("document.activeElement.dataset.discardAction === 'confirm'");
+    await ctrl('b', 'KeyB', 66);
+    assert.equal(await evaluate("document.activeElement.dataset.discardAction"), 'cancel');
+    // Confirming discard keeps focus in the panel (even after the session clears) rather than dropping to body.
+    await evaluate("document.querySelector('[data-discard-action=confirm]').click()");
+    await waitFor(popup + '.hidden');
+    assert.equal(await evaluate("document.getElementById('transcript-panel').contains(document.activeElement)"), true);
+    await evaluate(`window.postMessage(${JSON.stringify({ type: 'transcriptionState', phase: 'idle' })}, '*')`);
+    await waitFor("document.querySelector('[data-transcript-action=start]').checkVisibility()");
+    assert.equal(await evaluate('document.activeElement.id'), 'transcript-panel');
+
+    // Footer buttons (Clear / Copy) support horizontal navigation and Ctrl+P back to the last entry,
+    // and switching sessions while focused in the panel lands cleanly on the new session's first entry.
+    await evaluate(`window.postMessage(${JSON.stringify({ type: 'transcriptionState', phase: 'idle', session: { ...live, id: 'next-session', completed: true }, autoSave: true })}, '*')`);
+    await waitFor("document.activeElement === document.querySelectorAll('.transcript-entry input')[0]");
+    await cmd('a', 'KeyA', 65);
+    await evaluate("document.querySelector('[data-transcript-action=clear]').focus()");
+    await evaluate("window.postMessage({ type: 'cursorMove', direction: 'right' }, '*')");
+    await waitFor("document.activeElement.dataset.transcriptAction === 'copy'");
+    await ctrl('b', 'KeyB', 66);
+    assert.equal(await evaluate("document.activeElement.dataset.transcriptAction"), 'clear');
+    await evaluate("window.postMessage({ type: 'cursorMove', direction: 'up' }, '*')");
+    await waitFor("document.activeElement === document.querySelectorAll('.transcript-entry input')[2]");
+    assert.deepEqual(await evaluate('editorErrors'), []);
+});
