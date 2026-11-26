@@ -19,6 +19,7 @@ import {
     normalizeExternalLinkHref,
 } from '../utils/workspaceLinks';
 import { DEFAULT_IMAGES_DIRECTORY, resolveAssetDirectoryUri } from '../utils/assetDirectory';
+import { DateFormat, resolveDateFormat } from '../utils/dateFormat';
 import { MAX_EDITABLE_FOOTNOTE_DEPTH, decodeFootnoteLabel, deduplicateFootnotes, parseFootnoteDefinition, serializeFootnoteDefinition } from './Footnotes';
 import { MarkdownSourceBlock, markdownContentMatches, preserveMarkdownSource } from './MarkdownSource';
 import { EmphasisBoundarySerializer } from './Emphasis';
@@ -5201,6 +5202,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         allowRemoteImages: boolean;
         allowRemoteImageImport: boolean;
         allowFileLinks: boolean;
+        dateFormat: DateFormat;
     } {
         return {
             toolbarVisible: this.getBooleanSetting('toolbar.visible', true),
@@ -5214,6 +5216,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             allowRemoteImages: this.getBooleanSetting('security.allowRemoteImages', false),
             allowRemoteImageImport: this.getBooleanSetting('security.allowRemoteImageImport', false),
             allowFileLinks: this.getBooleanSetting('security.allowFileLinks', false),
+            dateFormat: resolveDateFormat(vscode.workspace.getConfiguration('manulDown').get<unknown>('dateFormat')),
         };
     }
 

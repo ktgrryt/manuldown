@@ -1,4 +1,6 @@
 // Panel-anchored popup for selecting a recording input or browsing recording history.
+import { formatDateTimeForDisplay, resolveDateFormat } from './DateFormat.js';
+
 const FILTER_THRESHOLD = 6;
 const CTRL_NAV_SUPPRESS_WINDOW_MS = 200;
 
@@ -29,11 +31,12 @@ function getHorizontalDirection(event) {
 }
 
 export class TranscriptMenu {
-    constructor({ request, reveal, focusEditor, focusPanel }) {
+    constructor({ request, reveal, focusEditor, focusPanel, dateFormat }) {
         this.request = request;
         this.reveal = reveal;
         this.focusEditor = focusEditor || (() => document.getElementById('editor')?.focus({ preventScroll: true }));
         this.focusPanel = focusPanel || (() => document.getElementById('transcript-panel')?.focus({ preventScroll: true }));
+        this.dateFormat = resolveDateFormat(dateFormat);
         this.popup = document.getElementById('transcript-popup');
         this.sources = document.getElementById('transcript-sources');
         this.discard = document.getElementById('transcript-discard');
@@ -620,11 +623,18 @@ export class TranscriptMenu {
         return heading;
     }
 
+    setDateFormat(dateFormat) {
+        const next = resolveDateFormat(dateFormat);
+        if (next === this.dateFormat) return;
+        this.dateFormat = next;
+        if (this.view === 'history' && !this.popup.hidden && this.historyLoaded && !this.historyError && this.items?.length) {
+            this.renderRows();
+            this.positionPopup();
+        }
+    }
+
     formatDate(timestamp) {
-        const date = new Date(timestamp);
-        if (!Number.isFinite(date.getTime())) return '';
-        const pad = value => String(value).padStart(2, '0');
-        return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+        return formatDateTimeForDisplay(timestamp, this.dateFormat);
     }
 
     splitDocumentLabel(label) {

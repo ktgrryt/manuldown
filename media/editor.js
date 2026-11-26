@@ -5,6 +5,7 @@ import { ListManager } from './modules/ListManager.js';
 import { MarkdownConverter } from './modules/MarkdownConverter.js';
 import { MermaidViewer } from './modules/MermaidViewer.js';
 import { TranscriptPanel } from './modules/TranscriptPanel.js';
+import { resolveDateFormat } from './modules/DateFormat.js';
 import { ToolbarManager } from './modules/ToolbarManager.js';
 import { SearchManager } from './modules/SearchManager.js';
 import { createMarkdownClipboardHtml } from './modules/MarkdownClipboard.js';
@@ -157,7 +158,8 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         calloutDefaultService: resolveCalloutService(initialSettings.calloutDefaultService),
         allowRemoteImages: initialSettings.allowRemoteImages === true,
         allowRemoteImageImport: initialSettings.allowRemoteImageImport === true,
-        allowFileLinks: initialSettings.allowFileLinks === true
+        allowFileLinks: initialSettings.allowFileLinks === true,
+        dateFormat: resolveDateFormat(initialSettings.dateFormat)
     };
     // The host adds https: to the page CSP only when remote images were allowed
     // at load time. Enabling the setting later takes effect after reopening;
@@ -1772,7 +1774,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         releaseTocBodyMinWidthIfWide();
         tocManager.setTranscriptVisible(visible);
         scheduleEditorOverflowStateUpdate();
-    }, revealTranscription, restoreFocusToEditor);
+    }, revealTranscription, restoreFocusToEditor, { dateFormat: settingsState.dateFormat });
     function revealTranscription({ load = true, focus = true } = {}) {
         const { collapsed, preferredWidth, bodyMinWidth } = transcriptLayout;
         transcriptLayout.collapsed = false;
@@ -2099,11 +2101,15 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         if (typeof nextSettings.allowFileLinks === 'boolean') {
             settingsState.allowFileLinks = nextSettings.allowFileLinks;
         }
+        if (Object.prototype.hasOwnProperty.call(nextSettings, 'dateFormat')) {
+            settingsState.dateFormat = resolveDateFormat(nextSettings.dateFormat);
+        }
         syncBodySettings();
         applyTocPanelWidth();
         syncToolbarBulletLabel();
         toolbarManager.setToolbarItems(settingsState.toolbarItems);
         tocManager.setEnabled(settingsState.tocEnabled);
+        transcriptPanel.setDateFormat(settingsState.dateFormat);
         if (shouldRefreshImagePolicy) {
             reapplyImageSecurityPolicy();
             applyImageRenderSizes();

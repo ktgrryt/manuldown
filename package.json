@@ -358,7 +358,7 @@
         "manulDown.transcription.autoSave": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Automatically save completed recordings with speech to the folder configured in `#manulDown.transcription.directory#` (default: `transcripts/${documentName}/YYYYMMDD-HHmmss.md`) and use them as the recording history source. When enabled, the manual download button in the transcription panel is hidden. Turn this off to keep recording history only in extension storage."
+          "markdownDescription": "Automatically save completed recordings with speech to the folder configured in `#manulDown.transcription.directory#` (default: `transcripts/${documentName}/YYYYMMDD-HHmmss.md`; date order follows `#manulDown.dateFormat#`) and use them as the recording history source. When enabled, the manual download button in the transcription panel is hidden. Turn this off to keep recording history only in extension storage."
         },
         "manulDown.transcription.directory": {
           "type": "string",
@@ -543,6 +543,21 @@
           "type": "boolean",
           "default": true,
           "description": "Open Markdown files with ManulDown by default."
+        },
+        "manulDown.dateFormat": {
+          "type": "string",
+          "default": "YYYYMMDD",
+          "enum": [
+            "YYYYMMDD",
+            "DDMMYYYY",
+            "MMDDYYYY"
+          ],
+          "enumDescriptions": [
+            "Year-Month-Day (e.g., 2026/11/26 14:30, filename 20261126-143000.md).",
+            "Day-Month-Year (e.g., 26/11/2026 14:30, filename 26112026-143000.md).",
+            "Month-Day-Year (e.g., 11/26/2026 14:30, filename 11262026-143000.md)."
+          ],
+          "description": "Date order used for date displays (such as recording history) and date-based filenames (such as saved transcripts)."
         },
         "manulDown.list.dashStyle": {
           "type": "boolean",

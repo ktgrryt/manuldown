@@ -252,6 +252,7 @@ test('transcription controls use the chosen input, document history and model se
             if (key === 'autoSave') return autoSave;
             if (key === 'directory') return configuredDir;
             if (key === 'showRecordingNotice') return showRecordingNotice;
+            if (key === 'dateFormat') return configuredDateFormat;
             return configured || fallback || 'base';
         },
         inspect: () => ({ globalValue: configured }),
@@ -260,7 +261,10 @@ test('transcription controls use the chosen input, document history and model se
     let autoSave = true;
     let configuredDir = 'transcripts/${documentName}';
     let showRecordingNotice = true;
+    let configuredDateFormat = 'YYYYMMDD';
     let confirmChoice = 'Start Recording';
+    const saveDialogs = [];
+    let saveDialogResult = undefined;
     const warnings = [];
     let workspaceFolders = [];
     const fileUri = fsPath => {
@@ -306,6 +310,10 @@ test('transcription controls use the chosen input, document history and model se
                 return confirmChoice;
             },
             showInformationMessage() {},
+            showSaveDialog: async options => {
+                saveDialogs.push(options);
+                return saveDialogResult;
+            },
             registerFileDecorationProvider(provider) {
                 fileDecorations.add(provider);
                 return { dispose: () => fileDecorations.delete(provider) };
@@ -647,6 +655,48 @@ test('transcription controls use the chosen input, document history and model se
         await assert.rejects(fs.stat(path.join(wsRoot, 'audio-logs', 'notes')), { code: 'ENOENT' });
         assert.equal((await store.history(notesDoc, fileUri(wsRoot).toString())).some(s => s.id === pausedSession.id), false);
     });
+
+    await t.test('respects manulDown.dateFormat for auto-saved and manually exported transcript filenames', async t => {
+        const wsRoot = await temp(t);
+        const notesFs = path.join(wsRoot, 'notes.md');
+        await fs.writeFile(notesFs, '# Notes\n');
+        const prevFolders = workspaceFolders;
+        workspaceFolders = [{ uri: fileUri(wsRoot) }];
+        t.after(() => {
+            workspaceFolders = prevFolders;
+            autoSave = true;
+            configuredDir = 'transcripts/${documentName}';
+            configuredDateFormat = 'YYYYMMDD';
+            saveDialogResult = undefined;
+            saveDialogs.length = 0;
+        });
+
+        const { controller, states } = await fixture(t);
+        const notesDoc = fileUri(notesFs).toString();
+        const sampleTime = new Date(2026, 0, 5, 9, 8, 7).getTime(); // 2026-01-05 09:08:07 local
+
+        configuredDateFormat = 'DDMMYYYY';
+        await controller.handle(notesDoc, 'start', undefined, 'mic');
+        const ddSession = states.filter(m => m.type === 'transcriptionState').at(-1).session;
+        ddSession.created = sampleTime;
+        applyResult(ddSession, { sessionId: ddSession.id, source: 'mic', startMs: 0, endMs: 2000, final: true, text: 'DDMMYYYY entry' });
+        ddSession.elapsedMs = 2000;
+        await controller.handle(notesDoc, 'stop');
+
+        const savedNames = await fs.readdir(path.join(wsRoot, 'transcripts', 'notes'));
+        assert.deepEqual(savedNames, ['05012026-090807.md']);
+
+        // Manual export suggests a filename matching the configured dateFormat.
+        configuredDateFormat = 'MMDDYYYY';
+        saveDialogs.length = 0;
+        saveDialogResult = undefined;
+        await controller.handle(notesDoc, 'save', ddSession.id);
+        assert.equal(saveDialogs.length, 1);
+        assert.equal(
+            path.basename(saveDialogs[0].defaultUri.fsPath),
+            `notes-01052026-090807-${ddSession.id.slice(0, 8)}.md`
+        );
+    });
 });
 
 test('workspace transcript files round-trip metadata, handle filename collisions and ignore unrelated or symlinked files', async t => {
@@ -677,6 +727,18 @@ test('workspace transcript files round-trip metadata, handle filename collisions
     assert.equal(firstFile, path.join(wsRoot, 'transcripts', 'meeting', `${stamp}.md`));
     assert.equal(secondFile, path.join(wsRoot, 'transcripts', 'meeting', `${stamp}-2.md`));
 
+    // Transcripts saved under different dateFormat settings coexist and scan in chronological order.
+    const ddmmyyyySession = { ...session, id: randomUUID(), created: created + 1000 };
+    ddmmyyyySession.entries = session.entries.map(entry => ({ ...entry, sessionId: ddmmyyyySession.id }));
+    const ddmmyyyyFile = await saveWorkspaceTranscript(ddmmyyyySession, docFs, {
+        documentLabel: 'meeting.md',
+        dateFormat: 'DDMMYYYY',
+    });
+    assert.equal(
+        path.basename(ddmmyyyyFile),
+        `${formatTranscriptTimestamp(ddmmyyyySession.created, 'DDMMYYYY')}.md`
+    );
+
     // Unrelated markdown in transcripts/ and inside node_modules/ must be ignored.
     const unrelated = path.join(wsRoot, 'transcripts', 'meeting', 'notes.md');
     await fs.writeFile(unrelated, '# Ordinary notes\n');
@@ -691,7 +753,8 @@ test('workspace transcript files round-trip metadata, handle filename collisions
     await fs.symlink(outsideFile, path.join(wsRoot, 'transcripts', 'meeting', 'symlink.md'));
 
     const scanned = await scanWorkspaceTranscripts(wsRoot);
-    assert.deepEqual(new Set(scanned.map(s => s.id)), new Set([session.id, secondSession.id]));
+    assert.deepEqual(new Set(scanned.map(s => s.id)), new Set([session.id, secondSession.id, ddmmyyyySession.id]));
+    assert.equal(scanned[0].id, ddmmyyyySession.id);
     const restored = parseTranscriptRecord(await fs.readFile(firstFile, 'utf8'), firstFile);
     assert.equal(restored.id, session.id);
     assert.equal(restored.documentPath, 'meeting.md');

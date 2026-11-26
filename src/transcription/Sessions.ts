@@ -10,6 +10,7 @@ import {
     resolveAssetDirectoryNative,
     sanitizeDocumentFolderName,
 } from '../utils/assetDirectory';
+import { DateFormat, DEFAULT_DATE_FORMAT, formatTimestampForFilename } from '../utils/dateFormat';
 
 export const TRANSCRIPTS_DIR_NAME = 'transcripts';
 const TRANSCRIPT_FORMAT_VERSION = 1;
@@ -59,10 +60,8 @@ export function transcriptDocumentFolderName(documentFsPath: string): string {
     return sanitizeDocumentFolderName(documentFsPath);
 }
 
-export function formatTranscriptTimestamp(createdMs: number): string {
-    const date = new Date(createdMs);
-    const pad = (value: number) => String(value).padStart(2, '0');
-    return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+export function formatTranscriptTimestamp(createdMs: number, dateFormat: DateFormat = DEFAULT_DATE_FORMAT): string {
+    return formatTimestampForFilename(createdMs, dateFormat);
 }
 
 export function formatTranscriptRecord(session: Session, documentLabel?: string): string {
@@ -261,6 +260,7 @@ export interface SaveWorkspaceTranscriptOptions {
     documentLabel?: string;
     directorySetting?: string;
     workspaceFsPath?: string;
+    dateFormat?: DateFormat;
 }
 
 export async function saveWorkspaceTranscript(
@@ -280,7 +280,7 @@ export async function saveWorkspaceTranscript(
 
     await ensureSafeSubdirectoryPath(resolved.directory, resolved.boundary);
 
-    const baseName = formatTranscriptTimestamp(session.created);
+    const baseName = formatTranscriptTimestamp(session.created, resolvedOptions.dateFormat);
     const content = formatTranscriptRecord(session, resolvedOptions.documentLabel);
     let sequence = 1;
     while (true) {

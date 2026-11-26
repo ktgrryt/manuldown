@@ -7,6 +7,7 @@ import { Capture, captureCommand, Recognizer, Source } from './Processes';
 import { Phase, Recording } from './Recording';
 import {
     discardWorkspaceTranscript,
+    formatTranscriptTimestamp,
     saveMarkdown,
     saveWorkspaceTranscript,
     scanWorkspaceTranscripts,
@@ -18,6 +19,7 @@ import {
 } from './Sessions';
 import { isNativePathWithinDirectory } from '../utils/workspaceLinks';
 import { DEFAULT_TRANSCRIPTS_DIRECTORY, resolveAssetDirectoryNative } from '../utils/assetDirectory';
+import { DateFormat, resolveDateFormat } from '../utils/dateFormat';
 
 const modelKey = 'manulDown.transcription.model';
 const recordingLabels = {
@@ -130,6 +132,9 @@ export class TranscriptionController {
     }
     private get directorySetting(): string {
         return vscode.workspace.getConfiguration('manulDown.transcription').get<string>('directory', DEFAULT_TRANSCRIPTS_DIRECTORY);
+    }
+    private get dateFormat(): DateFormat {
+        return resolveDateFormat(vscode.workspace.getConfiguration('manulDown').get<unknown>('dateFormat'));
     }
     private get showRecordingNotice(): boolean {
         return vscode.workspace.getConfiguration('manulDown.security').get<boolean>('showRecordingNotice', true) !== false;
@@ -286,6 +291,7 @@ export class TranscriptionController {
                     documentLabel: ctx.documentPath,
                     directorySetting: this.directorySetting,
                     workspaceFsPath: ctx.workspaceFsPath,
+                    dateFormat: this.dateFormat,
                 });
                 session.transcriptFile = filePath;
                 session.savedFile = vscode.Uri.file ? vscode.Uri.file(filePath).toString() : filePath;
@@ -558,7 +564,7 @@ export class TranscriptionController {
         const baseName = session.document
             ? path.basename(vscode.Uri.parse(session.document).path, path.extname(vscode.Uri.parse(session.document).path))
             : 'transcript';
-        const suggested = baseName + '-' + new Date(session.created).toISOString().replace(/[:.]/g, '-') + '-' + session.id.slice(0, 8) + '.md';
+        const suggested = `${baseName}-${formatTranscriptTimestamp(session.created, this.dateFormat)}-${session.id.slice(0, 8)}.md`;
         const file = await vscode.window.showSaveDialog({ defaultUri: vscode.Uri.file(path.join(baseDir, suggested)), filters: { markdown: ['md'] } });
         if (!file) { return; }
         if (file.scheme !== 'file') { throw new Error('Choose a local file.'); }

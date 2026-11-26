@@ -850,6 +850,21 @@ test('history menu groups current-document and project recordings with document 
     await waitFor("document.querySelectorAll('.transcript-history-row').length === 12");
     await key('Escape', 'Escape', 27);
 
+    // Switching manulDown.dateFormat updates history date display, tooltips, and filter matching live.
+    const fixedTime = new Date(2026, 0, 5, 9, 8, 7).getTime();
+    await click(historyBtn);
+    await reply([
+        { id: 'fmt-1', scope: 'document', documentLabel: 'notes.md', preview: 'Format test', duration: '0:15', source: 'Mic', model: 'base', created: fixedTime },
+    ]);
+    await waitFor("document.querySelector('[data-session-id=fmt-1] .transcript-history-date')?.textContent === '2026/01/05 09:08'");
+    await evaluate("window.postMessage({ type: 'settings', settings: { dateFormat: 'DDMMYYYY' } }, '*')");
+    await waitFor("document.querySelector('[data-session-id=fmt-1] .transcript-history-date')?.textContent === '05/01/2026 09:08'");
+    assert.match(await evaluate("document.querySelector('[data-session-id=fmt-1] [data-history-action=open]').title"), /05\/01\/2026 09:08/);
+    await evaluate("window.postMessage({ type: 'settings', settings: { dateFormat: 'MMDDYYYY' } }, '*')");
+    await waitFor("document.querySelector('[data-session-id=fmt-1] .transcript-history-date')?.textContent === '01/05/2026 09:08'");
+    await key('Escape', 'Escape', 27);
+    await evaluate("window.postMessage({ type: 'settings', settings: { dateFormat: 'YYYYMMDD' } }, '*')");
+
     // Project recordings remain accessible even when the current document has no recordings of its own.
     await click(historyBtn);
     await reply([

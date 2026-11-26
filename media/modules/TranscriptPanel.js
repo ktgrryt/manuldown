@@ -35,7 +35,7 @@ function timeLabel(ms = 0) {
 }
 
 export class TranscriptPanel {
-    constructor(vscode, setTranscriptVisible, reveal, focusEditor) {
+    constructor(vscode, setTranscriptVisible, reveal, focusEditor, { dateFormat } = {}) {
         this.vscode = vscode;
         this.setTranscriptVisible = setTranscriptVisible;
         this.reveal = reveal;
@@ -62,6 +62,7 @@ export class TranscriptPanel {
             reveal: opts => reveal({ load: false, ...opts }),
             focusEditor: () => this.focusEditor(),
             focusPanel: () => this.focusPanel(),
+            dateFormat,
         });
         this.follow = true;
         this.rows = new Map();
@@ -121,6 +122,10 @@ export class TranscriptPanel {
         });
         this.panel.addEventListener('keydown', event => this.keydownPanel(event));
         this.render({ phase: 'idle' });
+    }
+
+    setDateFormat(dateFormat) {
+        this.menu.setDateFormat(dateFormat);
     }
 
     shouldSuppressCtrlNav(direction, fromCommand) {
