@@ -3,6 +3,7 @@ import { promises as fs } from 'fs';
 import * as path from 'path';
 import { collectMarkdownFilePaths, collectMarkdownImagePaths } from '../utils/markdownImagePaths';
 import { encodeMarkdownRelativePath, isUriLexicallyWithinDirectory } from '../utils/workspaceLinks';
+import { DEFAULT_IMAGES_DIRECTORY, ResolvedAssetUri, resolveAssetDirectoryUri } from '../utils/assetDirectory';
 
 type FileMove = { readonly oldUri: vscode.Uri; readonly newUri: vscode.Uri };
 type DocumentMove = {
@@ -36,9 +37,14 @@ function reservationKey(uri: vscode.Uri): string {
         ? value.toLowerCase() : value;
 }
 
-function imageDirectory(documentUri: vscode.Uri): vscode.Uri {
-    return vscode.Uri.joinPath(documentUri.with({ path: path.posix.dirname(documentUri.path) }),
-        'images', path.posix.parse(documentUri.path).name);
+function resolveImageDirectory(documentUri: vscode.Uri, workspaceRoot?: vscode.Uri): ResolvedAssetUri | undefined {
+    const setting = vscode.workspace.getConfiguration('manulDown', documentUri)
+        .get<string>('images.directory', DEFAULT_IMAGES_DIRECTORY);
+    try {
+        return resolveAssetDirectoryUri(documentUri, setting, DEFAULT_IMAGES_DIRECTORY, workspaceRoot);
+    } catch {
+        return undefined;
+    }
 }
 
 function resolvePath(documentUri: vscode.Uri, href: string): { uri: vscode.Uri; suffix: string } | undefined {
@@ -166,7 +172,12 @@ export class MarkdownImageMover {
                 await vscode.workspace.openTextDocument(move.oldUri);
             const version = document.version;
             const images: DocumentMove['images'] = new Map();
-            const directory = imageDirectory(move.oldUri);
+            const resolvedDir = resolveImageDirectory(move.oldUri, root);
+            // Skip auto-moving when the configured directory is invalid or points directly to the document/workspace folder itself.
+            if (!resolvedDir || !resolvedDir.cleanupBoundary) {
+                continue;
+            }
+            const directory = resolvedDir.directory;
             if (!await this.safePath(directory, root, false, true)) {
                 continue;
             }
@@ -241,7 +252,13 @@ export class MarkdownImageMover {
                     replacements.set(sourceKey, alreadyMoved);
                     continue;
                 }
-                const desired = vscode.Uri.joinPath(imageDirectory(move.newUri),
+                const destinationRoot = vscode.workspace.getWorkspaceFolder(move.newUri)?.uri;
+                const destinationDir = resolveImageDirectory(move.newUri, destinationRoot);
+                if (!destinationDir || !destinationDir.cleanupBoundary) {
+                    replacements.set(sourceKey, source);
+                    continue;
+                }
+                const desired = vscode.Uri.joinPath(destinationDir.directory,
                     image.relativePath);
                 if (key(desired) === key(source)) {
                     replacements.set(sourceKey, source);
@@ -331,7 +348,12 @@ export class MarkdownImageMover {
 
     private collectImageDirectories(image: vscode.Uri, document: vscode.Uri,
         directories: Map<string, ImageDirectory>): void {
-        const boundary = vscode.Uri.joinPath(document.with({ path: path.posix.dirname(document.path) }), 'images');
+        const root = vscode.workspace.getWorkspaceFolder(document)?.uri;
+        const resolved = resolveImageDirectory(document, root);
+        const boundary = resolved?.cleanupBoundary;
+        if (!boundary) {
+            return;
+        }
         let directory = image.with({ path: path.posix.dirname(image.path) });
         while (isUriLexicallyWithinDirectory(directory, boundary)) {
             directories.set(key(directory), { uri: directory, boundary });

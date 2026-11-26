@@ -247,6 +247,10 @@ export function activate(context: vscode.ExtensionContext) {
         if (event.affectsConfiguration(`${MANULDOWN_CONFIGURATION_SECTION}.security.allowRemoteImages`)) {
             provider.notifyRemoteImageSettingChanged();
         }
+        if (event.affectsConfiguration(`${MANULDOWN_CONFIGURATION_SECTION}.transcription.autoSave`) ||
+            event.affectsConfiguration(`${MANULDOWN_CONFIGURATION_SECTION}.transcription.directory`)) {
+            provider.notifyTranscriptionSettingChanged();
+        }
     });
     context.subscriptions.push(configurationListener);
     return migrateTranscriptionModel(context).catch(error => console.warn('ManulDown: could not migrate transcription model', error));

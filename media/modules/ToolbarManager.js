@@ -10,6 +10,7 @@ const exportFormats = new Map([
     ['exportWord', 'DOCX'],
 ]);
 const documentCommands = new Set(['settings', 'transcribe', 'export', ...exportFormats.keys()]);
+const alwaysVisibleCommands = new Set(['settings', 'export', ...exportFormats.keys()]);
 
 function shouldRefocusEditor(command) {
     return command !== 'table' && command !== 'link' && command !== 'image' && command !== 'footnote' &&
@@ -283,7 +284,11 @@ export class ToolbarManager {
     }
 
     isToolbarCommandEnabled(command) {
-        return documentCommands.has(command) || this.toolbarItemVisibility?.[command] !== false;
+        if (alwaysVisibleCommands.has(command)) return true;
+        if (command === 'transcribe' && this.commandButtons.get('transcribe')?.hasAttribute('data-recording-phase')) {
+            return true;
+        }
+        return this.toolbarItemVisibility?.[command] !== false;
     }
 
     setToolbarItems(visibility) {

@@ -5,7 +5,18 @@ const path = require('node:path');
 const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 const { AudioWindows, wave } = require('../out/transcription/Audio');
-const { applyResult, saveMarkdown, SessionStore, transcriptText } = require('../out/transcription/Sessions');
+const {
+    applyResult,
+    discardWorkspaceTranscript,
+    formatTranscriptRecord,
+    formatTranscriptTimestamp,
+    parseTranscriptRecord,
+    saveMarkdown,
+    saveWorkspaceTranscript,
+    scanWorkspaceTranscripts,
+    SessionStore,
+    transcriptText,
+} = require('../out/transcription/Sessions');
 const { Recording } = require('../out/transcription/Recording');
 const { Assets, trustedDownload } = require('../out/transcription/Assets');
 
@@ -237,13 +248,37 @@ test('transcription controls use the chosen input, document history and model se
     const statusItems = [];
     let configured = 'tiny';
     const config = {
-        get: () => configured || 'base', inspect: () => ({ globalValue: configured }),
+        get: (key, fallback) => {
+            if (key === 'autoSave') return autoSave;
+            if (key === 'directory') return configuredDir;
+            if (key === 'showRecordingNotice') return showRecordingNotice;
+            return configured || fallback || 'base';
+        },
+        inspect: () => ({ globalValue: configured }),
         async update(_key, value) { configured = value; },
+    };
+    let autoSave = true;
+    let configuredDir = 'transcripts/${documentName}';
+    let showRecordingNotice = true;
+    let confirmChoice = 'Start Recording';
+    const warnings = [];
+    let workspaceFolders = [];
+    const fileUri = fsPath => {
+        const normalized = fsPath.replace(/\\/g, '/');
+        const url = normalized.startsWith('/') ? `file://${normalized}` : `file:///${normalized}`;
+        return { scheme: 'file', fsPath, path: new URL(url).pathname, toString: () => url };
     };
     const vscode = {
         UIKind: { Desktop: 1 }, ExtensionKind: { UI: 1 }, ConfigurationTarget: { Global: 1 },
         ProgressLocation: { Notification: 15 }, StatusBarAlignment: { Left: 1 },
-        Uri: { parse: str => ({ fsPath: str, path: new URL(str).pathname, toString: () => str }) },
+        Uri: {
+            parse: str => {
+                const parsed = new URL(str);
+                const scheme = parsed.protocol.slice(0, -1);
+                return { scheme, fsPath: scheme === 'file' ? decodeURIComponent(parsed.pathname) : str, path: parsed.pathname, toString: () => str };
+            },
+            file: fileUri,
+        },
         env: { language: 'ja', uiKind: 1 },
         EventEmitter: class {
             listeners = [];
@@ -254,11 +289,22 @@ test('transcription controls use the chosen input, document history and model se
         FileDecoration: class {
             constructor(badge, tooltip) { Object.assign(this, { badge, tooltip }); }
         },
-        workspace: { getConfiguration: () => config },
+        workspace: {
+            isTrusted: true,
+            getConfiguration: () => config,
+            getWorkspaceFolder: uri => workspaceFolders.find(folder => {
+                const rel = path.relative(folder.uri.fsPath, uri.fsPath);
+                return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+            }),
+        },
         commands: { registerCommand: () => ({ dispose() {} }) },
         window: {
             withProgress: (_options, work) => work({ report() {} }, { onCancellationRequested: () => ({ dispose() {} }) }),
             showErrorMessage: msg => errors.push(msg),
+            showWarningMessage: async (msg, options, ...items) => {
+                warnings.push({ msg, options, items });
+                return confirmChoice;
+            },
             showInformationMessage() {},
             registerFileDecorationProvider(provider) {
                 fileDecorations.add(provider);
@@ -336,12 +382,44 @@ test('transcription controls use the chosen input, document history and model se
             assert.deepEqual(models, ['tiny']);
             await controller.handle(doc, 'stop');
             assert.equal(states.at(-1).phase, 'idle');
-            configured = 'small';
+            configured = 'medium';
             await controller.manageConfiguredModel('download');
-            assert.equal(models.at(-1), 'small');
+            assert.equal(models.at(-1), 'medium');
             configured = 'tiny';
         });
     }
+
+    await t.test('shows the recording confirmation notice by default and respects security.showRecordingNotice', async t => {
+        const { controller, states } = await fixture(t);
+        t.after(() => { showRecordingNotice = true; confirmChoice = 'Start Recording'; });
+        const doc = 'file:///notice-check.md';
+
+        // Default (showRecordingNotice = true): cancelling the notice aborts before starting capture.
+        warnings.length = captures.length = 0;
+        showRecordingNotice = true;
+        confirmChoice = undefined;
+        await controller.handle(doc, 'start', undefined, 'mic');
+        assert.equal(warnings.length, 1);
+        assert.equal(warnings[0].options?.modal, true);
+        assert.match(warnings[0].msg, /Notify participants/i);
+        assert.deepEqual(captures, []);
+        assert.equal(states.at(-1).phase, 'idle');
+
+        // Confirming starts recording as expected.
+        confirmChoice = 'Start Recording';
+        await controller.handle(doc, 'start', undefined, 'mic');
+        assert.equal(warnings.length, 2);
+        assert.deepEqual(captures, ['mic']);
+        await controller.handle(doc, 'stop');
+
+        // Disabling security.showRecordingNotice skips the prompt.
+        warnings.length = captures.length = 0;
+        showRecordingNotice = false;
+        await controller.handle(doc, 'start', undefined, 'system');
+        assert.equal(warnings.length, 0);
+        assert.deepEqual(captures, ['system']);
+        await controller.handle(doc, 'stop');
+    });
 
     await t.test('the recording document keeps its tab decoration while other editors are open', async t => {
         const { controller, decorations } = await fixture(t);
@@ -371,7 +449,7 @@ test('transcription controls use the chosen input, document history and model se
     });
 
     await t.test('history discards only the identified document record and keeps the current selection when possible', async t => {
-        const { controller, states, root } = await fixture(t);
+        const { controller, states, root, decorations } = await fixture(t);
         const doc = 'file:///notes.md';
         const store = new SessionStore(path.join(root, 'transcription'));
         const a = draft(doc), b = draft(doc), other = draft('file:///other.md');
@@ -387,5 +465,218 @@ test('transcription controls use the chosen input, document history and model se
         await controller.handle(doc, 'discard', a.id, undefined, 3);
         assert.equal(states.at(-1).session, undefined);
         assert.deepEqual(states.find(m => m.requestId === 3).items, []);
+
+        // Discarding the currently shown recording returns to the empty state instead of auto-opening another recording.
+        const keep = draft(doc), shown = draft(doc);
+        shown.created += 1;
+        await Promise.all([keep, shown].map(s => store.write(s)));
+        await controller.handle(doc, 'open', shown.id);
+        assert.equal(states.filter(m => m.type === 'transcriptionState').at(-1).session?.id, shown.id);
+        await controller.handle(doc, 'discard', shown.id, undefined, 5);
+        assert.equal(states.filter(m => m.type === 'transcriptionState').at(-1).session, undefined);
+        assert.deepEqual(states.find(m => m.requestId === 5).items.map(s => s.id), [keep.id]);
     });
+
+    await t.test('auto-saves completed recordings to transcripts/<doc>/YYYYMMDD-HHmmss.md as the workspace source of truth', async t => {
+        const wsRoot = await temp(t);
+        const otherWsRoot = await temp(t);
+        const docsDir = path.join(wsRoot, 'docs');
+        await fs.mkdir(docsDir, { recursive: true });
+        const notesFs = path.join(wsRoot, 'notes.md');
+        const otherFs = path.join(docsDir, 'other.md');
+        const outsideFs = path.join(otherWsRoot, 'secret.md');
+        await Promise.all([
+            fs.writeFile(notesFs, '# Notes\n'),
+            fs.writeFile(otherFs, '# Other\n'),
+            fs.writeFile(outsideFs, '# Secret\n'),
+        ]);
+
+        const prevFolders = workspaceFolders;
+        workspaceFolders = [{ uri: fileUri(wsRoot) }, { uri: fileUri(otherWsRoot) }];
+        t.after(() => { workspaceFolders = prevFolders; autoSave = true; configuredDir = 'transcripts/${documentName}'; });
+
+        const { controller, states, root, decorations } = await fixture(t);
+        const store = new SessionStore(path.join(root, 'transcription'));
+        const notesDoc = fileUri(notesFs).toString();
+        const otherDoc = fileUri(otherFs).toString();
+        const outsideDoc = fileUri(outsideFs).toString();
+
+        // Recording with no speech creates no transcripts folder and leaves no stale draft.
+        await controller.handle(notesDoc, 'start', undefined, 'mic');
+        await controller.handle(notesDoc, 'stop');
+        await assert.rejects(fs.stat(path.join(wsRoot, 'transcripts')), { code: 'ENOENT' });
+        assert.deepEqual(await store.history(notesDoc, fileUri(wsRoot).toString()), []);
+
+        // Recording with speech auto-saves to transcripts/<doc>/YYYYMMDD-HHmmss.md and removes the temporary draft.
+        await controller.handle(notesDoc, 'start', undefined, 'both');
+        const liveSession = states.filter(m => m.type === 'transcriptionState').at(-1).session;
+        applyResult(liveSession, { sessionId: liveSession.id, source: 'mic', startMs: 0, endMs: 4000, final: true, text: 'Hello notes' });
+        applyResult(liveSession, { sessionId: liveSession.id, source: 'system', startMs: 4000, endMs: 8000, final: true, text: 'Reply line' });
+        liveSession.elapsedMs = 8000;
+        await controller.handle(notesDoc, 'stop');
+
+        const notesTranscriptDir = path.join(wsRoot, 'transcripts', 'notes');
+        const savedNames = await fs.readdir(notesTranscriptDir);
+        assert.equal(savedNames.length, 1);
+        assert.match(savedNames[0], /^\d{8}-\d{6}\.md$/);
+        assert.deepEqual(await store.history(notesDoc, fileUri(wsRoot).toString()), [], 'Temporary draft is removed after workspace save');
+
+        // Another document in the same project and a document in a separate workspace.
+        const otherSession = {
+            ...draft(otherDoc),
+            created: liveSession.created - 5000,
+            elapsedMs: 3000,
+            completed: true,
+            documentPath: 'docs/other.md',
+            entries: [{ sessionId: '', startMs: 0, endMs: 3000, final: true, text: 'Other project speech' }],
+        };
+        otherSession.entries[0].sessionId = otherSession.id;
+        const otherSaved = await saveWorkspaceTranscript(otherSession, otherFs, 'docs/other.md');
+        assert.equal(path.dirname(otherSaved), path.join(docsDir, 'transcripts', 'other'));
+
+        const outsideSession = {
+            ...draft(outsideDoc),
+            created: liveSession.created - 10000,
+            elapsedMs: 2000,
+            completed: true,
+            entries: [{ sessionId: '', startMs: 0, endMs: 2000, final: true, text: 'Outside workspace' }],
+        };
+        outsideSession.entries[0].sessionId = outsideSession.id;
+        await saveWorkspaceTranscript(outsideSession, outsideFs, 'secret.md');
+
+        // Hybrid history returns this document first, then other project documents, excluding other workspaces.
+        await controller.handle(notesDoc, 'history', undefined, undefined, 10);
+        const historyReply = states.find(m => m.requestId === 10);
+        assert.deepEqual(historyReply.items.map(item => [item.id, item.scope, item.documentLabel]), [
+            [liveSession.id, 'document', 'notes.md'],
+            [otherSession.id, 'project', 'docs/other.md'],
+        ]);
+
+        // Opening another document in the project loads nothing by default if it has no own recordings,
+        // but can still open project recordings from history (e.g. after renaming a file).
+        const renamedFs = path.join(wsRoot, 'renamed.md');
+        await fs.writeFile(renamedFs, '# Renamed\n');
+        const renamedDoc = fileUri(renamedFs).toString();
+        await controller.handle(renamedDoc, 'load');
+        assert.equal(states.filter(m => m.type === 'transcriptionState').at(-1).session, undefined);
+        await controller.handle(renamedDoc, 'open', liveSession.id);
+        const opened = states.filter(m => m.type === 'transcriptionState').at(-1).session;
+        assert.equal(opened.id, liveSession.id);
+        assert.deepEqual(opened.entries.map(e => [e.source, e.text]), [['mic', 'Hello notes'], ['system', 'Reply line']]);
+
+        // Discard cannot remove recordings from another workspace.
+        await controller.handle(notesDoc, 'discard', outsideSession.id, undefined, 11);
+        assert.ok((await fs.readdir(path.join(otherWsRoot, 'transcripts', 'secret'))).length === 1);
+
+        // Discarding removes the workspace transcript file and cleans up empty transcript folders.
+        await controller.handle(notesDoc, 'discard', otherSession.id, undefined, 12);
+        await assert.rejects(fs.stat(otherSaved), { code: 'ENOENT' });
+        await assert.rejects(fs.stat(path.join(docsDir, 'transcripts')), { code: 'ENOENT' });
+        assert.deepEqual(states.find(m => m.requestId === 12).items.map(item => item.id), [liveSession.id]);
+
+        // With autoSave disabled, completed recordings stay in project-scoped extension storage only.
+        autoSave = false;
+        await controller.handle(otherDoc, 'start', undefined, 'mic');
+        const draftOnly = states.filter(m => m.type === 'transcriptionState').at(-1).session;
+        applyResult(draftOnly, { sessionId: draftOnly.id, startMs: 0, endMs: 2000, final: true, text: 'Draft only' });
+        draftOnly.elapsedMs = 2000;
+        await controller.handle(otherDoc, 'stop');
+        await assert.rejects(fs.stat(path.join(docsDir, 'transcripts')), { code: 'ENOENT' });
+        await controller.handle(notesDoc, 'history', undefined, undefined, 13);
+        assert.deepEqual(states.find(m => m.requestId === 13).items.map(item => [item.id, item.scope]), [
+            [liveSession.id, 'document'],
+            [draftOnly.id, 'project'],
+        ]);
+        assert.equal(states.filter(m => m.type === 'transcriptionState').at(-1).autoSave, false);
+
+        // Custom transcription.directory (including ${workspaceFolder}) saves and scans from the configured path.
+        autoSave = true;
+        configuredDir = '${workspaceFolder}/audio-logs/${documentName}';
+        await controller.handle(otherDoc, 'start', undefined, 'mic');
+        const customSession = states.filter(m => m.type === 'transcriptionState').at(-1).session;
+        applyResult(customSession, { sessionId: customSession.id, source: 'mic', startMs: 0, endMs: 3000, final: true, text: 'Custom dir speech' });
+        customSession.elapsedMs = 3000;
+        await controller.handle(otherDoc, 'stop');
+        assert.equal(states.filter(m => m.type === 'transcriptionState').at(-1).autoSave, true);
+        const customFiles = await fs.readdir(path.join(wsRoot, 'audio-logs', 'other'));
+        assert.equal(customFiles.length, 1);
+        await controller.handle(otherDoc, 'history', undefined, undefined, 14);
+        assert.equal(states.find(m => m.requestId === 14).items[0].id, customSession.id);
+        assert.equal(states.find(m => m.requestId === 14).items[0].scope, 'document');
+
+        // Discarding while paused abandons the recording without saving a workspace transcript or draft.
+        await controller.handle(notesDoc, 'start', undefined, 'mic');
+        const pausedSession = states.filter(m => m.type === 'transcriptionState').at(-1).session;
+        applyResult(pausedSession, { sessionId: pausedSession.id, source: 'mic', startMs: 0, endMs: 2000, final: true, text: 'Throwaway speech' });
+        pausedSession.elapsedMs = 2000;
+        await controller.handle(notesDoc, 'pause');
+        await controller.handle(notesDoc, 'discard', pausedSession.id);
+        const afterPausedDiscard = states.filter(m => m.type === 'transcriptionState').at(-1);
+        assert.equal(afterPausedDiscard.phase, 'idle');
+        assert.equal(afterPausedDiscard.session, undefined);
+        assert.equal(decorations.provideFileDecoration(vscode.Uri.parse(notesDoc)), undefined);
+        await assert.rejects(fs.stat(path.join(wsRoot, 'audio-logs', 'notes')), { code: 'ENOENT' });
+        assert.equal((await store.history(notesDoc, fileUri(wsRoot).toString())).some(s => s.id === pausedSession.id), false);
+    });
+});
+
+test('workspace transcript files round-trip metadata, handle filename collisions and ignore unrelated or symlinked files', async t => {
+    const wsRoot = await temp(t);
+    const docFs = path.join(wsRoot, 'meeting.md');
+    await fs.writeFile(docFs, '# Meeting\n');
+
+    const created = Date.UTC(2026, 10, 25, 12, 34, 56);
+    const session = {
+        ...draft('file://' + docFs),
+        created,
+        source: 'both',
+        model: 'small',
+        elapsedMs: 125000,
+        completed: true,
+        entries: [
+            { sessionId: '', startMs: 0, endMs: 4000, final: true, source: 'mic', text: 'Line one\ncontinued' },
+            { sessionId: '', startMs: 65000, endMs: 125000, final: true, source: 'system', text: 'Second line' },
+        ],
+    };
+    session.entries.forEach(entry => { entry.sessionId = session.id; });
+
+    const firstFile = await saveWorkspaceTranscript(session, docFs, 'meeting.md');
+    const secondSession = { ...session, id: randomUUID() };
+    secondSession.entries = session.entries.map(entry => ({ ...entry, sessionId: secondSession.id }));
+    const secondFile = await saveWorkspaceTranscript(secondSession, docFs, 'meeting.md');
+    const stamp = formatTranscriptTimestamp(created);
+    assert.equal(firstFile, path.join(wsRoot, 'transcripts', 'meeting', `${stamp}.md`));
+    assert.equal(secondFile, path.join(wsRoot, 'transcripts', 'meeting', `${stamp}-2.md`));
+
+    // Unrelated markdown in transcripts/ and inside node_modules/ must be ignored.
+    const unrelated = path.join(wsRoot, 'transcripts', 'meeting', 'notes.md');
+    await fs.writeFile(unrelated, '# Ordinary notes\n');
+    const nmTranscript = path.join(wsRoot, 'node_modules', 'pkg', 'transcripts', 'x');
+    await fs.mkdir(nmTranscript, { recursive: true });
+    await fs.writeFile(path.join(nmTranscript, `${stamp}.md`), formatTranscriptRecord(session, 'x.md'));
+
+    // Symlinked transcript file pointing outside the workspace must be ignored.
+    const outsideDir = await temp(t);
+    const outsideFile = path.join(outsideDir, 'leak.md');
+    await fs.writeFile(outsideFile, formatTranscriptRecord({ ...session, id: randomUUID() }, 'leak.md'));
+    await fs.symlink(outsideFile, path.join(wsRoot, 'transcripts', 'meeting', 'symlink.md'));
+
+    const scanned = await scanWorkspaceTranscripts(wsRoot);
+    assert.deepEqual(new Set(scanned.map(s => s.id)), new Set([session.id, secondSession.id]));
+    const restored = parseTranscriptRecord(await fs.readFile(firstFile, 'utf8'), firstFile);
+    assert.equal(restored.id, session.id);
+    assert.equal(restored.documentPath, 'meeting.md');
+    assert.equal(restored.source, 'both');
+    assert.equal(restored.model, 'small');
+    assert.equal(restored.elapsedMs, 125000);
+    assert.deepEqual(restored.entries.map(e => [e.startMs, e.source, e.text]), [
+        [0, 'mic', 'Line one\ncontinued'],
+        [65000, 'system', 'Second line'],
+    ]);
+
+    // Unrelated markdown cannot be deleted via discardWorkspaceTranscript.
+    assert.equal(await discardWorkspaceTranscript(unrelated, wsRoot), false);
+    assert.ok(await fs.stat(unrelated));
+    assert.equal(await discardWorkspaceTranscript(firstFile, wsRoot), true);
+    await assert.rejects(fs.stat(firstFile), { code: 'ENOENT' });
 });

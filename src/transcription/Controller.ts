@@ -5,13 +5,69 @@ import { randomUUID } from 'crypto';
 import { Assets, exists, Model, models } from './Assets';
 import { Capture, captureCommand, Recognizer, Source } from './Processes';
 import { Phase, Recording } from './Recording';
-import { Session, SessionStore, sourceLabels, timeLabel, saveMarkdown } from './Sessions';
+import {
+    discardWorkspaceTranscript,
+    saveMarkdown,
+    saveWorkspaceTranscript,
+    scanWorkspaceTranscripts,
+    Session,
+    SessionStore,
+    sourceLabels,
+    timeLabel,
+    TRANSCRIPTS_DIR_NAME,
+} from './Sessions';
+import { isNativePathWithinDirectory } from '../utils/workspaceLinks';
+import { DEFAULT_TRANSCRIPTS_DIRECTORY, resolveAssetDirectoryNative } from '../utils/assetDirectory';
 
 const modelKey = 'manulDown.transcription.model';
 const recordingLabels = {
     starting: 'Opening input', recording: 'Recording', pausing: 'Pausing',
     paused: 'Paused', stopping: 'Finishing',
 };
+
+type HistoryScope = 'document' | 'project';
+interface DocumentContext {
+    doc: string;
+    uri: vscode.Uri;
+    docFsPath?: string;
+    workspaceUri?: string;
+    workspaceFsPath?: string;
+    documentPath?: string;
+    scanRoot?: string;
+    scanRecursive: boolean;
+    documentTranscriptDir?: string;
+}
+interface HistoryEntry {
+    session: Session;
+    scope: HistoryScope;
+    documentLabel?: string;
+}
+
+function normalizeRelativePath(value: string): string {
+    const normalized = value.replace(/\\/g, '/').replace(/^\.\//, '');
+    return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function normalizeNativePath(value: string): string {
+    const resolved = path.resolve(value);
+    return process.platform === 'win32' || process.platform === 'darwin' ? resolved.toLowerCase() : resolved;
+}
+
+function isFileUri(uri: vscode.Uri, raw?: string): boolean {
+    if (typeof uri.scheme === 'string') { return uri.scheme === 'file'; }
+    return typeof raw === 'string' && raw.startsWith('file:');
+}
+
+function sessionPreview(session: Session): string {
+    let preview = '';
+    for (const entry of session.entries) {
+        const chunk = entry.text.replace(/\s+/g, ' ').trim();
+        if (!chunk) { continue; }
+        preview = preview ? `${preview} ${chunk}` : chunk;
+        if (preview.length >= 120) { return preview.slice(0, 120); }
+    }
+    return preview;
+}
 
 export async function migrateTranscriptionModel(context: vscode.ExtensionContext) {
     const legacy = context.globalState.get<Model>(modelKey);
@@ -27,6 +83,7 @@ export class TranscriptionController {
     private store: SessionStore;
     private selected = new Map<string, Session>();
     private active?: Recording;
+    private confirming = false;
     private setup?: AbortController;
     private setupDoc?: string;
     private pending = new Map<string, { tail: Promise<void> }>();
@@ -59,26 +116,206 @@ export class TranscriptionController {
     private snapshot(doc: string) {
         const live = this.active?.session.document === doc ? this.active : undefined;
         this.send(doc, { type: 'transcriptionState', phase: live?.phase || (this.setupDoc === doc ? 'preparing' : 'idle'),
-            busy: !!live?.busy, session: live?.session ?? this.selected.get(doc), model: this.model });
+            busy: !!live?.busy, session: live?.session ?? this.selected.get(doc), model: this.model, autoSave: this.autoSave });
+    }
+    refresh(docs: Iterable<string>) {
+        for (const doc of docs) { this.snapshot(doc); }
     }
     private get model(): Model {
         const model = vscode.workspace.getConfiguration('manulDown.transcription').get<Model>('model', 'base');
         return Object.prototype.hasOwnProperty.call(models, model) ? model : 'base';
     }
+    private get autoSave(): boolean {
+        return vscode.workspace.getConfiguration('manulDown.transcription').get<boolean>('autoSave', true) !== false;
+    }
+    private get directorySetting(): string {
+        return vscode.workspace.getConfiguration('manulDown.transcription').get<string>('directory', DEFAULT_TRANSCRIPTS_DIRECTORY);
+    }
+    private get showRecordingNotice(): boolean {
+        return vscode.workspace.getConfiguration('manulDown.security').get<boolean>('showRecordingNotice', true) !== false;
+    }
+    private get workspaceTrusted(): boolean {
+        return typeof vscode.workspace.isTrusted === 'boolean' ? vscode.workspace.isTrusted : true;
+    }
+    private docContext(doc: string): DocumentContext {
+        const uri = vscode.Uri.parse(doc);
+        const docIsFile = isFileUri(uri, doc);
+        const docFsPath = docIsFile && uri.fsPath ? uri.fsPath : undefined;
+        const folder = vscode.workspace.getWorkspaceFolder?.(uri);
+        const workspaceUri = folder?.uri.toString();
+        const workspaceFsPath = folder && isFileUri(folder.uri, workspaceUri) && folder.uri.fsPath
+            ? folder.uri.fsPath : undefined;
+
+        let documentPath: string | undefined;
+        if (docFsPath && workspaceFsPath && isNativePathWithinDirectory(docFsPath, workspaceFsPath)) {
+            documentPath = path.relative(workspaceFsPath, docFsPath).replace(/\\/g, '/');
+        } else if (uri.path) {
+            documentPath = path.posix.basename(uri.path);
+        }
+
+        const scanRoot = workspaceFsPath ?? (docFsPath ? path.dirname(docFsPath) : undefined);
+        let documentTranscriptDir: string | undefined;
+        if (docFsPath) {
+            try {
+                const resolved = resolveAssetDirectoryNative(
+                    docFsPath,
+                    this.directorySetting,
+                    DEFAULT_TRANSCRIPTS_DIRECTORY,
+                    workspaceFsPath
+                );
+                if (resolved.usesDocumentName) {
+                    documentTranscriptDir = resolved.directory;
+                }
+            } catch {
+                // Leave undefined when the configured template is invalid.
+            }
+        }
+
+        return {
+            doc,
+            uri,
+            docFsPath,
+            workspaceUri,
+            workspaceFsPath,
+            documentPath,
+            scanRoot,
+            scanRecursive: Boolean(workspaceFsPath),
+            documentTranscriptDir,
+        };
+    }
+    private isCurrentDocument(session: Session, ctx: DocumentContext): boolean {
+        if (session.document && session.document === ctx.doc) {
+            return true;
+        }
+        if (ctx.workspaceUri && session.documentPath && ctx.documentPath &&
+            normalizeRelativePath(session.documentPath) === normalizeRelativePath(ctx.documentPath)) {
+            return true;
+        }
+        if (session.transcriptFile && ctx.documentTranscriptDir &&
+            normalizeNativePath(path.dirname(session.transcriptFile)) === normalizeNativePath(ctx.documentTranscriptDir)) {
+            return true;
+        }
+        return false;
+    }
+    private documentLabel(session: Session): string | undefined {
+        if (session.documentPath) { return session.documentPath; }
+        if (session.transcriptFile) {
+            const folder = path.basename(path.dirname(session.transcriptFile));
+            if (folder && folder !== TRANSCRIPTS_DIR_NAME) { return folder; }
+        }
+        if (session.document) {
+            try {
+                const name = path.posix.basename(vscode.Uri.parse(session.document).path);
+                if (name) { return name; }
+            } catch {
+                // Ignore unparseable document URI.
+            }
+        }
+        return undefined;
+    }
+    private async collectHistory(doc: string): Promise<HistoryEntry[]> {
+        const ctx = this.docContext(doc);
+        const byId = new Map<string, Session>();
+
+        if (ctx.scanRoot && (!ctx.workspaceFsPath || this.workspaceTrusted)) {
+            const workspaceSessions = await scanWorkspaceTranscripts(ctx.scanRoot, {
+                workspace: ctx.workspaceUri,
+                workspaceFsPath: ctx.workspaceFsPath,
+                directorySetting: this.directorySetting,
+                recursive: ctx.scanRecursive,
+                documentUriForRelative: ctx.workspaceFsPath
+                    ? relativePath => {
+                        const resolved = path.resolve(ctx.workspaceFsPath!, relativePath);
+                        if (!isNativePathWithinDirectory(resolved, ctx.workspaceFsPath!)) { return ''; }
+                        return vscode.Uri.file ? vscode.Uri.file(resolved).toString() : '';
+                    }
+                    : ctx.docFsPath
+                        ? relativePath => {
+                            const baseDir = path.dirname(ctx.docFsPath!);
+                            const resolved = path.resolve(baseDir, relativePath);
+                            if (!isNativePathWithinDirectory(resolved, baseDir)) { return ''; }
+                            return vscode.Uri.file ? vscode.Uri.file(resolved).toString() : '';
+                        }
+                        : undefined,
+            });
+            for (const session of workspaceSessions) {
+                byId.set(session.id, session);
+            }
+        }
+
+        const drafts = await this.store.history(doc, ctx.workspaceUri);
+        for (const draft of drafts) {
+            if (!byId.has(draft.id)) {
+                byId.set(draft.id, draft);
+            }
+        }
+
+        const entries: HistoryEntry[] = [...byId.values()].map(session => {
+            const scope: HistoryScope = this.isCurrentDocument(session, ctx) ? 'document' : 'project';
+            return { session, scope, documentLabel: this.documentLabel(session) };
+        });
+
+        entries.sort((a, b) => {
+            if (a.scope !== b.scope) { return a.scope === 'document' ? -1 : 1; }
+            return b.session.created - a.session.created;
+        });
+        return entries;
+    }
+    private async persist(session: Session) {
+        // During active recording, keep frequent updates in extension globalStorage.
+        if (session.ownerPid !== undefined) {
+            await this.store.write(session);
+            return;
+        }
+        // Finished recording with no captured speech: avoid creating empty folders or stale drafts.
+        if (!session.entries.length) {
+            if (session.error) {
+                await this.store.write(session);
+            } else {
+                await this.store.discard(session);
+            }
+            return;
+        }
+
+        const ctx = this.docContext(session.document);
+        const canSaveToWorkspace = this.autoSave && Boolean(ctx.docFsPath) &&
+            (!ctx.workspaceFsPath || this.workspaceTrusted);
+        if (canSaveToWorkspace && ctx.docFsPath) {
+            try {
+                const filePath = await saveWorkspaceTranscript(session, ctx.docFsPath, {
+                    documentLabel: ctx.documentPath,
+                    directorySetting: this.directorySetting,
+                    workspaceFsPath: ctx.workspaceFsPath,
+                });
+                session.transcriptFile = filePath;
+                session.savedFile = vscode.Uri.file ? vscode.Uri.file(filePath).toString() : filePath;
+                await this.store.discard(session);
+                return;
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                void vscode.window.showWarningMessage(
+                    'ManulDown could not save the transcript to the workspace folder; kept in local recovery history. ' + message
+                );
+            }
+        }
+        await this.store.write(session);
+    }
     private async load(doc: string) {
         if (!this.selected.has(doc)) {
-            const latest = (await this.store.history(doc))[0];
+            const latest = (await this.collectHistory(doc)).find(entry => entry.scope === 'document')?.session;
             if (latest && !this.selected.has(doc)) { this.selected.set(doc, latest); }
         }
         this.snapshot(doc);
     }
     private async history(doc: string, requestId: unknown) {
-        const sessions = await this.store.history(doc);
-        this.send(doc, { type: 'transcriptionHistory', requestId, items: sessions.map(session => ({
+        const entries = await this.collectHistory(doc);
+        this.send(doc, { type: 'transcriptionHistory', requestId, items: entries.map(({ session, scope, documentLabel }) => ({
             id: session.id, created: session.created, duration: timeLabel(session.elapsedMs),
-            preview: session.entries[0]?.text.slice(0, 100) || '', model: session.model,
+            preview: sessionPreview(session), model: session.model,
             source: session.source === 'both' && session.entries.every(entry => entry.source)
                 ? `${sourceLabels.mic} + ${sourceLabels.system}` : sourceLabels[session.source],
+            scope,
+            ...(documentLabel ? { documentLabel } : {}),
         })) });
     }
     private async idleAction(doc: string, action: unknown, id: unknown, source: unknown, requestId: unknown) {
@@ -92,18 +329,45 @@ export class TranscriptionController {
             const session = this.selected.get(doc);
             if (session && session.id === id) { await this.export(session); }
         } else if ((action === 'open' || action === 'discard') && typeof id === 'string') {
-            const item = (await this.store.history(doc)).find(session => session.id === id);
+            const entries = await this.collectHistory(doc);
+            const item = entries.find(entry => entry.session.id === id)?.session;
             if (action === 'open' && item) { this.selected.set(doc, item); }
-            if (action === 'discard' && item) { await this.store.discard(item); }
+            if (action === 'discard' && item) {
+                const ctx = this.docContext(doc);
+                if (item.transcriptFile && ctx.scanRoot) {
+                    await discardWorkspaceTranscript(item.transcriptFile, ctx.scanRoot);
+                }
+                await this.store.discard(item);
+                for (const [otherDoc, selected] of this.selected) {
+                    if (otherDoc !== doc && selected.id === id) {
+                        this.selected.delete(otherDoc);
+                        this.snapshot(otherDoc);
+                    }
+                }
+            }
             if ((!item || action === 'discard') && this.selected.get(doc)?.id === id) {
                 this.selected.delete(doc);
-                await this.load(doc);
             }
             if (action === 'open' && !item) {
                 void vscode.window.showWarningMessage('This recording is no longer in the history.');
             }
             if (action === 'discard') { await this.history(doc, requestId); }
         }
+        this.snapshot(doc);
+    }
+    private async discardActivePaused(doc: string, recording: Recording) {
+        const session = recording.session;
+        recording.dispose();
+        if (this.active === recording) {
+            this.active = undefined;
+            clearInterval(this.timer);
+            this.status?.hide();
+        }
+        await this.store.discard(session);
+        if (this.selected.get(doc)?.id === session.id) {
+            this.selected.delete(doc);
+        }
+        this.updateTabDecoration();
         this.snapshot(doc);
     }
     async handle(doc: string, action: unknown, id?: unknown, source?: unknown, requestId?: unknown) {
@@ -114,6 +378,10 @@ export class TranscriptionController {
             if (action === 'stop') {
                 if (this.setupDoc === doc) { this.setup?.abort(); }
                 await recording?.stop(); return;
+            }
+            if (action === 'discard' && recording?.phase === 'paused') {
+                await this.discardActivePaused(doc, recording);
+                return;
             }
             if (recording || this.setupDoc === doc) { this.snapshot(doc); return; }
             // Reopening history while a discard or export is pending must see the completed change.
@@ -157,12 +425,38 @@ export class TranscriptionController {
             throw new Error('Local transcription requires extension storage backed by a filesystem directory.');
         }
     }
+    private async confirmRecordingNotice(): Promise<boolean> {
+        if (!this.showRecordingNotice) { return true; }
+        const startLabel = 'Start Recording';
+        const choice = await vscode.window.showWarningMessage(
+            'Notify participants and obtain any required permissions before recording.',
+            {
+                modal: true,
+                detail: 'Audio is processed locally on this device and is not sent over the network. You can disable this notice in Settings (manulDown.security.showRecordingNotice).',
+            },
+            startLabel
+        );
+        return choice === startLabel;
+    }
     private async start(doc: string, source: Source) {
         this.checkLocal();
+        if (this.active || this.setup || this.confirming) { throw new Error('Another recording or download is in progress.'); }
+        this.confirming = true;
+        let confirmed = false;
+        try {
+            confirmed = await this.confirmRecordingNotice();
+        } finally {
+            this.confirming = false;
+        }
+        if (!confirmed || this.disposed || this.finishing) {
+            this.snapshot(doc);
+            return;
+        }
         if (this.active || this.setup) { throw new Error('Another recording or download is in progress.'); }
         const controller = this.setup = new AbortController();
         this.setupDoc = doc;
         const model = this.model;
+        const ctx = this.docContext(doc);
         this.snapshot(doc);
         try {
             const resources = await this.prepare(async (signal, report) => {
@@ -173,13 +467,15 @@ export class TranscriptionController {
                 return { runtime, command, file };
             }, controller);
             if (controller.signal.aborted) { return; }
-            const session: Session = { id: randomUUID(), document: doc, created: Date.now(), source, model,
-                ownerPid: process.pid, completed: false, elapsedMs: 0, entries: [] };
+            const session: Session = {
+                id: randomUUID(), document: doc, documentPath: ctx.documentPath, workspace: ctx.workspaceUri,
+                created: Date.now(), source, model, ownerPid: process.pid, completed: false, elapsedMs: 0, entries: [],
+            };
             await this.store.write(session);
             if (controller.signal.aborted) { await this.store.discard(session); return; }
             this.selected.set(doc, session);
             const recording = new Recording(session, new Recognizer(resources.runtime, resources.file),
-                (data, failure) => new Capture(resources.command, data, failure), draft => this.store.write(draft),
+                (data, failure) => new Capture(resources.command, data, failure), draft => this.persist(draft),
                 () => this.changed(doc));
             this.active = recording;
             this.status ??= vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90);
@@ -255,9 +551,13 @@ export class TranscriptionController {
         }
     }
     private async export(session: Session) {
-        const document = vscode.Uri.parse(session.document);
-        const suggested = path.basename(document.path, path.extname(document.path)) + '-' + new Date(session.created).toISOString().replace(/[:.]/g, '-') + '-' + session.id.slice(0, 8) + '.md';
-        const file = await vscode.window.showSaveDialog({ defaultUri: vscode.Uri.file(path.join(path.dirname(document.fsPath), suggested)), filters: { markdown: ['md'] } });
+        const sourcePath = session.transcriptFile || (session.document ? vscode.Uri.parse(session.document).fsPath : '');
+        const baseDir = sourcePath ? path.dirname(sourcePath) : '';
+        const baseName = session.document
+            ? path.basename(vscode.Uri.parse(session.document).path, path.extname(vscode.Uri.parse(session.document).path))
+            : 'transcript';
+        const suggested = baseName + '-' + new Date(session.created).toISOString().replace(/[:.]/g, '-') + '-' + session.id.slice(0, 8) + '.md';
+        const file = await vscode.window.showSaveDialog({ defaultUri: vscode.Uri.file(path.join(baseDir, suggested)), filters: { markdown: ['md'] } });
         if (!file) { return; }
         if (file.scheme !== 'file') { throw new Error('Choose a local file.'); }
         try { await saveMarkdown(session, file.fsPath); }
@@ -266,7 +566,9 @@ export class TranscriptionController {
             throw e;
         }
         session.savedFile = file.toString();
-        await this.store.write(session);
+        if (!session.transcriptFile) {
+            await this.store.write(session);
+        }
     }
     reconnect(doc: string) {
         if (this.active?.session.document === doc) { this.snapshot(doc); }

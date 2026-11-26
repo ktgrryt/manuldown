@@ -1,246 +1,316 @@
-// The toolbar transcription menu and its Record / History flyout mirror the overflow and Export menus.
+// Panel-anchored popup for selecting a recording input or browsing recording history.
+const FILTER_THRESHOLD = 6;
+
 export class TranscriptMenu {
     constructor({ request, reveal }) {
         this.request = request;
         this.reveal = reveal;
-        this.menu = document.getElementById('transcript-menu');
-        this.historyButton = this.menu.querySelector('[data-transcript-view="history"]');
         this.popup = document.getElementById('transcript-popup');
         this.sources = document.getElementById('transcript-sources');
+        this.discard = document.getElementById('transcript-discard');
+        this.filterWrap = document.getElementById('transcript-history-filter');
+        this.filterInput = document.getElementById('transcript-history-search');
+        this.filterClear = document.getElementById('transcript-history-filter-clear');
         this.list = document.getElementById('transcript-history');
         this.requestId = 0;
-        this.closeTimer = null;
-        this.hasHistory = false;
         this.historyLoaded = false;
         this.historyError = false;
+        this.activeSessionId = null;
+        this.items = [];
+        this.query = '';
+        this.composing = false;
 
         const preventFocusSteal = event => {
             if (event.target.closest('button')) event.preventDefault();
         };
-        this.menu.addEventListener('mousedown', preventFocusSteal);
         this.popup.addEventListener('mousedown', preventFocusSteal);
-        this.menu.addEventListener('click', event => this.clickMenu(event.target.closest('button')));
         this.popup.addEventListener('click', event => this.clickPopup(event.target.closest('button')));
-        this.menu.addEventListener('keydown', event => this.keydownMenu(event));
         this.popup.addEventListener('keydown', event => this.keydownPopup(event));
 
-        const scheduleSubmenuClose = event => {
-            if (event.pointerType === 'touch' || this.popup.hidden || this.menu.hidden) return;
-            clearTimeout(this.closeTimer);
-            this.closeTimer = setTimeout(() => {
-                if (!this.popup.contains(document.activeElement)) this.closeSubmenu();
-            }, 150);
-        };
-        for (const item of this.menu.querySelectorAll('[data-transcript-view]')) {
-            item.addEventListener('pointerenter', event => {
-                if (event.pointerType !== 'touch' && !this.menu.hidden && !item.disabled) {
-                    this.openSubmenu(item.dataset.transcriptView, { focus: false });
-                }
+        if (this.filterInput) {
+            this.filterInput.addEventListener('compositionstart', () => { this.composing = true; });
+            this.filterInput.addEventListener('compositionend', () => {
+                this.composing = false;
+                this.applyFilter(this.filterInput.value);
             });
-            item.addEventListener('pointerleave', scheduleSubmenuClose);
+            this.filterInput.addEventListener('input', () => {
+                if (!this.composing) this.applyFilter(this.filterInput.value);
+            });
         }
-        this.popup.addEventListener('pointerenter', () => clearTimeout(this.closeTimer));
-        this.popup.addEventListener('pointerleave', scheduleSubmenuClose);
+        if (this.filterClear) {
+            this.filterClear.addEventListener('click', () => {
+                if (!this.filterInput) return;
+                this.filterInput.value = '';
+                this.applyFilter('');
+                this.filterInput.focus({ preventScroll: true });
+            });
+        }
 
         const dismissOutside = event => {
-            if (this.menu.hidden && this.popup.hidden) return;
-            if (!this.menu.contains(event.target) && !this.popup.contains(event.target) && !this.trigger?.contains(event.target)) {
+            if (this.popup.hidden) return;
+            if (!this.popup.contains(event.target) && !this.anchor?.contains(event.target)) {
                 this.close();
             }
         };
         document.addEventListener('pointerdown', dismissOutside);
         document.addEventListener('focusin', dismissOutside);
         document.addEventListener('keydown', event => {
-            if (event.key !== 'Escape' || (this.menu.hidden && this.popup.hidden)) return;
+            if (event.key !== 'Escape' || event.isComposing || this.popup.hidden) return;
             event.preventDefault();
             event.stopPropagation();
-            if (!this.popup.hidden && !this.menu.hidden && this.popup.contains(document.activeElement)) {
-                this.closeSubmenu({ focus: true });
-            } else {
-                this.close(true);
+            if (this.filterInput && document.activeElement === this.filterInput && this.query) {
+                this.filterInput.value = '';
+                this.applyFilter('');
+                return;
             }
+            this.close(true);
         });
         window.addEventListener('blur', () => this.close());
-        window.addEventListener('resize', () => this.position());
-        new ResizeObserver(() => this.position()).observe(this.menu);
+        window.addEventListener('resize', () => this.positionPopup());
         new ResizeObserver(() => this.positionPopup()).observe(this.popup);
     }
 
-    setHasHistory(available) {
-        this.hasHistory = Boolean(available);
-        this.historyButton.disabled = !this.hasHistory;
+    setActiveSession(sessionId) {
+        this.activeSessionId = sessionId || null;
+        if (this.view === 'history' && !this.popup.hidden && this.historyLoaded && !this.historyError && this.items?.length) {
+            for (const row of this.list.querySelectorAll('.transcript-history-row')) {
+                const current = row.dataset.sessionId === this.activeSessionId;
+                row.classList.toggle('is-current', current);
+                const open = row.querySelector('[data-history-action="open"]');
+                if (open) {
+                    if (current) open.setAttribute('aria-current', 'true');
+                    else open.removeAttribute('aria-current');
+                }
+            }
+        }
     }
 
     open(view, anchor, { focus = true } = {}) {
-        const isOpen = view === 'menu' ? !this.menu.hidden : (!this.popup.hidden && this.menu.hidden && this.view === view);
+        const isOpen = !this.popup.hidden && this.view === view;
         if (isOpen && this.anchor === anchor) {
             this.close(true);
             return;
         }
         this.close();
         this.anchor = anchor;
-        const targetId = view === 'menu' ? this.menu.id : this.popup.id;
-        this.trigger = anchor?.getAttribute('aria-controls') === targetId ? anchor : null;
+        this.trigger = anchor?.getAttribute('aria-controls') === this.popup.id ? anchor : null;
         this.trigger?.setAttribute('aria-expanded', 'true');
-        if (view === 'menu') {
-            this.historyButton.disabled = !this.hasHistory;
-            this.menu.hidden = false;
-            this.position();
-            if (focus) this.menu.querySelector('button').focus({ preventScroll: true });
-            this.requestHistory();
-        } else {
-            this.showPopup(view, { focus });
-        }
-    }
-
-    openSubmenu(view, { focus = false } = {}) {
-        clearTimeout(this.closeTimer);
-        const item = this.menu.querySelector(`[data-transcript-view="${view}"]`);
-        if (!item || item.disabled) return;
-        for (const button of this.menu.querySelectorAll('[data-transcript-view]')) {
-            button.setAttribute('aria-expanded', String(button === item));
-        }
-        this.subTrigger = item;
-        if (!this.popup.hidden && this.view === view) {
-            this.focusSubmenu = focus;
-            this.positionPopup();
-            if (focus) this.focusFirstInPopup();
-            return;
-        }
         this.showPopup(view, { focus });
+        if (view === 'history') this.requestHistory();
     }
 
     showPopup(view, { focus = false } = {}) {
         this.view = view;
         this.focusSubmenu = focus;
+        this.resetFilter();
         this.list.replaceChildren();
         this.popup.hidden = false;
-        this.popup.setAttribute('role', view === 'sources' ? 'menu' : 'dialog');
-        this.popup.setAttribute('aria-label', view === 'sources' ? 'Record' : 'Recording history');
+        this.popup.dataset.view = view;
+        this.popup.setAttribute('role', view === 'sources' ? 'menu' : view === 'discard' ? 'alertdialog' : 'dialog');
+        this.popup.setAttribute('aria-label', view === 'sources' ? 'Record' : view === 'discard' ? 'Discard recording' : 'Recording history');
         this.sources.hidden = view !== 'sources';
+        if (this.discard) this.discard.hidden = view !== 'discard';
         this.list.hidden = view !== 'history';
+        if (this.filterWrap) this.filterWrap.hidden = true;
         if (view === 'history') {
-            if (this.historyLoaded) this.renderHistoryState();
-            else this.message('Loading…');
+            this.message('Loading…');
+        } else if (view === 'discard') {
+            if (focus) this.discard?.querySelector('[data-discard-action="cancel"]')?.focus({ preventScroll: true });
         } else if (focus) {
             this.sources.querySelector('button').focus({ preventScroll: true });
         }
         this.positionPopup();
     }
 
-    focusFirstInPopup() {
-        const first = [...this.popup.querySelectorAll('button')].find(b => !b.disabled && b.getClientRects().length);
-        (first || this.popup).focus({ preventScroll: true });
+    resetFilter() {
+        this.query = '';
+        this.composing = false;
+        if (this.filterInput) this.filterInput.value = '';
+        if (this.filterClear) this.filterClear.hidden = true;
     }
 
-    closeSubmenu({ focus = false } = {}) {
-        clearTimeout(this.closeTimer);
-        if (this.popup.hidden) return;
-        const trigger = this.subTrigger;
-        this.popup.hidden = true;
-        this.popup.style.maxHeight = '';
-        for (const button of this.menu.querySelectorAll('[data-transcript-view]')) {
-            button.setAttribute('aria-expanded', 'false');
+    applyFilter(value) {
+        this.query = String(value || '').trim();
+        if (this.filterClear) this.filterClear.hidden = !this.filterInput?.value;
+        if (this.view === 'history' && this.historyLoaded && !this.historyError) {
+            this.renderRows();
+            this.positionPopup();
         }
-        this.subTrigger = null;
-        this.view = null;
-        this.focusSubmenu = false;
-        this.list.replaceChildren();
-        if (focus && !this.menu.hidden) {
-            const target = trigger && !trigger.disabled ? trigger : this.menu.querySelector('button:not(:disabled)');
-            target?.focus({ preventScroll: true });
+    }
+
+    primaryPopupButtons() {
+        if (this.view !== 'history') {
+            return [...this.popup.querySelectorAll('button')].filter(b => !b.disabled && b.getClientRects().length);
         }
+        const rows = [...this.list.querySelectorAll('.transcript-history-row')];
+        if (!rows.length) {
+            return [...this.list.querySelectorAll('button')].filter(b => !b.disabled && b.getClientRects().length);
+        }
+        const targets = [];
+        for (const row of rows) {
+            const primary = row.querySelector('[data-history-action="open"], [data-history-action="cancel"]');
+            if (primary && !primary.disabled && primary.getClientRects().length) targets.push(primary);
+        }
+        return targets;
+    }
+
+    focusFirstInPopup() {
+        const first = this.primaryPopupButtons()[0];
+        (first || this.popup).focus({ preventScroll: true });
+        first?.scrollIntoView({ block: 'nearest' });
     }
 
     close(restoreFocus = false) {
-        clearTimeout(this.closeTimer);
-        if (this.menu.hidden && this.popup.hidden) return;
+        if (this.popup.hidden) return;
         const anchor = this.anchor;
         this.requestId++;
-        this.closeSubmenu();
-        this.menu.hidden = true;
+        this.popup.hidden = true;
+        delete this.popup.dataset.view;
+        this.popup.style.maxHeight = '';
+        this.resetFilter();
+        if (this.filterWrap) this.filterWrap.hidden = true;
         this.trigger?.setAttribute('aria-expanded', 'false');
         this.anchor = null;
         this.trigger = null;
+        this.view = null;
+        this.focusSubmenu = false;
         this.items = [];
         this.historyLoaded = false;
         this.historyError = false;
+        this.list.replaceChildren();
         if (restoreFocus) (anchor || document.getElementById('editor')).focus({ preventScroll: true });
-    }
-
-    position() {
-        if (!this.menu.hidden) {
-            const rect = this.anchor?.getBoundingClientRect();
-            const gap = 4, margin = 8;
-            const width = this.menu.offsetWidth;
-            const height = this.menu.offsetHeight;
-            const below = rect ? rect.bottom + gap : margin;
-            const above = rect ? rect.top - gap - height : margin;
-            const top = below + height > window.innerHeight - margin && above >= margin ? above : below;
-            this.menu.style.left = Math.max(margin, Math.min(rect?.left ?? margin, window.innerWidth - width - margin)) + 'px';
-            this.menu.style.top = Math.max(margin, Math.min(top, window.innerHeight - height - margin)) + 'px';
-        }
-        this.positionPopup();
     }
 
     positionPopup() {
         if (this.popup.hidden) return;
         const margin = 8, gap = 4;
+        const historyMaxHeight = 360;
         this.popup.style.maxHeight = '';
-        if (!this.menu.hidden && this.subTrigger) {
-            const parent = this.menu.getBoundingClientRect();
-            const anchor = this.subTrigger.getBoundingClientRect();
-            const overlap = 6;
-            const { width, height } = this.popup.getBoundingClientRect();
-            const right = parent.right - overlap;
-            let left = right + width <= window.innerWidth - margin ? right : parent.left + overlap - width;
-            let top = Math.min(Math.max(parent.top, anchor.top), window.innerHeight - margin - height);
-            if (left < margin) {
-                left = anchor.left;
-                const below = window.innerHeight - margin - anchor.bottom - gap;
-                const above = anchor.top - gap - margin;
-                const openBelow = below >= height || below >= above;
-                const availableHeight = Math.max(0, openBelow ? below : above);
-                this.popup.style.maxHeight = `${availableHeight}px`;
-                top = openBelow ? anchor.bottom + gap : anchor.top - gap - Math.min(height, availableHeight);
-            }
-            this.popup.style.left = Math.max(margin, Math.min(left, window.innerWidth - margin - width)) + 'px';
-            this.popup.style.top = Math.max(margin, top) + 'px';
-            return;
-        }
         const rect = this.anchor?.getBoundingClientRect();
+        const width = this.popup.offsetWidth;
         const height = this.popup.offsetHeight;
-        const below = rect ? rect.bottom + gap : margin;
-        const above = rect ? rect.top - gap - height : margin;
-        const top = below + height > window.innerHeight - margin && above >= margin ? above : below;
-        this.popup.style.left = Math.max(margin, Math.min(rect?.left ?? margin, window.innerWidth - this.popup.offsetWidth - margin)) + 'px';
-        this.popup.style.top = Math.max(margin, Math.min(top, window.innerHeight - height - margin)) + 'px';
-    }
-
-    keydownMenu(event) {
-        if (event.key === 'ArrowRight' && document.activeElement?.dataset.transcriptView) {
-            event.preventDefault();
-            this.openSubmenu(document.activeElement.dataset.transcriptView, { focus: true });
-            return;
+        const belowSpace = rect ? window.innerHeight - margin - rect.bottom - gap : window.innerHeight - margin * 2;
+        const aboveSpace = rect ? rect.top - gap - margin : 0;
+        const openBelow = belowSpace >= height || belowSpace >= aboveSpace;
+        const availableHeight = Math.max(0, openBelow ? belowSpace : aboveSpace);
+        if (this.view === 'history' && availableHeight < historyMaxHeight) {
+            this.popup.style.maxHeight = `${availableHeight}px`;
         }
-        if (event.key === 'Tab') {
-            this.close(true);
-            return;
-        }
-        this.moveFocus(this.menu, event);
+        const effectiveHeight = Math.min(height, this.view === 'history' ? Math.min(historyMaxHeight, availableHeight) : height);
+        const top = rect
+            ? (openBelow ? rect.bottom + gap : rect.top - gap - effectiveHeight)
+            : margin;
+        const preferredLeft = rect
+            ? (this.view === 'history' || this.view === 'discard' ? rect.right - width : rect.left)
+            : margin;
+        this.popup.style.left = Math.max(margin, Math.min(preferredLeft, window.innerWidth - width - margin)) + 'px';
+        this.popup.style.top = Math.max(margin, Math.min(top, window.innerHeight - effectiveHeight - margin)) + 'px';
     }
 
     keydownPopup(event) {
-        if (event.key === 'ArrowLeft' && !this.menu.hidden) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.closeSubmenu({ focus: true });
+        if (event.isComposing || this.composing) return;
+        const active = document.activeElement;
+
+        if (this.filterInput && active === this.filterInput) {
+            if (event.key === 'ArrowDown') {
+                event.preventDefault();
+                this.focusFirstInPopup();
+            } else if (event.key === 'Enter') {
+                const first = this.list.querySelector('[data-history-action="open"]');
+                if (first) {
+                    event.preventDefault();
+                    this.clickPopup(first);
+                }
+            } else if (event.key === 'Tab' && !event.shiftKey) {
+                const first = this.primaryPopupButtons()[0];
+                if (first) {
+                    event.preventDefault();
+                    first.focus({ preventScroll: true });
+                    first.scrollIntoView({ block: 'nearest' });
+                } else {
+                    this.close(true);
+                }
+            } else if (event.key === 'Tab' && event.shiftKey) {
+                this.close(true);
+            }
             return;
         }
+
+        const activeRow = active?.closest?.('.transcript-history-row');
+        if (this.view === 'history' && activeRow) {
+            const action = active.dataset.historyAction;
+            if (event.key === 'ArrowRight') {
+                const rightTarget = action === 'open'
+                    ? activeRow.querySelector('[data-history-action="discard"]')
+                    : action === 'cancel'
+                        ? activeRow.querySelector('[data-history-action="confirm"]')
+                        : null;
+                if (rightTarget) {
+                    event.preventDefault();
+                    rightTarget.focus({ preventScroll: true });
+                    return;
+                }
+            }
+            if (event.key === 'ArrowLeft') {
+                const leftTarget = action === 'discard'
+                    ? activeRow.querySelector('[data-history-action="open"]')
+                    : action === 'confirm'
+                        ? activeRow.querySelector('[data-history-action="cancel"]')
+                        : null;
+                if (leftTarget) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    leftTarget.focus({ preventScroll: true });
+                    return;
+                }
+            }
+            if ((event.key === 'Delete' || event.key === 'Backspace') && action === 'open') {
+                const discard = activeRow.querySelector('[data-history-action="discard"]');
+                if (discard) {
+                    event.preventDefault();
+                    this.clickPopup(discard);
+                    return;
+                }
+            }
+            if (event.key === '/' && this.filterWrap && !this.filterWrap.hidden && !event.metaKey && !event.ctrlKey && !event.altKey) {
+                event.preventDefault();
+                this.filterInput?.focus({ preventScroll: true });
+                this.filterInput?.select();
+                return;
+            }
+        }
+
+        if (this.view === 'history') {
+            const primary = this.primaryPopupButtons();
+            const rowButton = activeRow?.querySelector('[data-history-action="open"], [data-history-action="cancel"]') || active;
+            const index = primary.indexOf(rowButton);
+            if (event.key === 'ArrowUp' && index === 0 && this.filterWrap && !this.filterWrap.hidden) {
+                event.preventDefault();
+                this.filterInput?.focus({ preventScroll: true });
+                return;
+            }
+            if (event.key === 'Tab') {
+                const allButtons = [...this.popup.querySelectorAll('button')].filter(b => !b.disabled && b.getClientRects().length);
+                const allIndex = allButtons.indexOf(active);
+                if (!allButtons.length || (event.shiftKey ? allIndex === 0 : allIndex === allButtons.length - 1)) {
+                    this.close(true);
+                }
+                return;
+            }
+            this.moveFocus(this.popup, event, primary, index);
+            return;
+        }
+
         const buttons = [...this.popup.querySelectorAll('button')].filter(b => !b.disabled && b.getClientRects().length);
-        const index = buttons.indexOf(document.activeElement);
+        const index = buttons.indexOf(active);
+        if (this.view === 'discard' && (event.key === 'ArrowLeft' || event.key === 'ArrowRight') && buttons.length) {
+            event.preventDefault();
+            const next = (index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length;
+            buttons[next].focus({ preventScroll: true });
+            return;
+        }
         if (event.key === 'Tab') {
-            if (!this.menu.hidden || !buttons.length || (event.shiftKey ? index === 0 : index === buttons.length - 1)) {
+            if (!buttons.length || (event.shiftKey ? index === 0 : index === buttons.length - 1)) {
                 this.close(true);
             }
             return;
@@ -257,18 +327,20 @@ export class TranscriptMenu {
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 :
             (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
         buttons[next].focus({ preventScroll: true });
-    }
-
-    clickMenu(button) {
-        if (!button || button.disabled || !button.dataset.transcriptView) return;
-        const view = button.dataset.transcriptView;
-        const open = this.popup.hidden || this.view !== view || !this.popup.contains(document.activeElement);
-        if (open) this.openSubmenu(view, { focus: true });
-        else this.closeSubmenu({ focus: true });
+        buttons[next].scrollIntoView({ block: 'nearest' });
     }
 
     clickPopup(button) {
         if (!button || button.disabled) return;
+        if (button.dataset.discardAction === 'cancel') {
+            this.close(true);
+            return;
+        }
+        if (button.dataset.discardAction === 'confirm') {
+            this.close();
+            this.request('discard');
+            return;
+        }
         if (button.dataset.recordSource) {
             this.close();
             this.reveal();
@@ -324,6 +396,7 @@ export class TranscriptMenu {
     }
 
     renderHistoryState() {
+        if (this.filterWrap) this.filterWrap.hidden = true;
         if (this.historyError) {
             this.message('Could not update history.');
             const retry = this.button('retry', 'Try again');
@@ -333,29 +406,32 @@ export class TranscriptMenu {
             return;
         }
         if (!this.items.length) {
-            if (!this.menu.hidden) {
-                this.closeSubmenu({ focus: this.popup.contains(document.activeElement) });
-            } else {
-                this.message('No recordings for this document.');
-                this.positionPopup();
-            }
+            this.message('No recordings yet.');
+            this.positionPopup();
             return;
+        }
+        if (this.filterWrap) {
+            this.filterWrap.hidden = this.items.length < FILTER_THRESHOLD;
         }
         this.renderRows();
         this.positionPopup();
         if (this.focusSubmenu) {
-            this.focusRow(this.items[Math.min(this.pendingIndex, this.items.length - 1)].id, 'open');
+            const preferredId = (this.pendingIndex === 0 && this.activeSessionId && this.items.some(item => item.id === this.activeSessionId))
+                ? this.activeSessionId
+                : this.items[Math.min(this.pendingIndex, this.items.length - 1)].id;
+            this.focusRow(preferredId, 'open');
+        } else if (this.activeSessionId) {
+            const activeRow = this.list.querySelector(`.transcript-history-row[data-session-id="${CSS.escape(this.activeSessionId)}"]`);
+            activeRow?.scrollIntoView({ block: 'nearest' });
         }
     }
 
     history({ requestId, items, error }) {
-        if ((this.menu.hidden && this.popup.hidden) || requestId !== this.requestId) return;
+        if (this.popup.hidden || this.view !== 'history' || requestId !== this.requestId) return;
         this.historyLoaded = true;
         this.historyError = Boolean(error);
         this.items = error ? [] : items;
-        this.hasHistory = !error && this.items.length > 0;
-        this.historyButton.disabled = !error && this.items.length === 0;
-        if (this.view === 'history') this.renderHistoryState();
+        this.renderHistoryState();
     }
 
     button(action, label) {
@@ -369,31 +445,149 @@ export class TranscriptMenu {
 
     focusRow(id, action) {
         const row = Array.from(this.list.children).find(child => child.dataset.sessionId === id);
-        row?.querySelector('[data-history-action="' + action + '"]')?.focus();
+        const target = row?.querySelector('[data-history-action="' + action + '"]');
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView({ block: 'nearest' });
+    }
+
+    renderSection(label) {
+        const heading = document.createElement('div');
+        heading.className = 'transcript-history-section';
+        heading.setAttribute('role', 'presentation');
+        heading.textContent = label;
+        return heading;
+    }
+
+    formatDate(timestamp) {
+        const date = new Date(timestamp);
+        if (!Number.isFinite(date.getTime())) return '';
+        const pad = value => String(value).padStart(2, '0');
+        return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    }
+
+    splitDocumentLabel(label) {
+        const normalized = String(label || '').replace(/\\/g, '/');
+        const slash = normalized.lastIndexOf('/');
+        if (slash <= 0) return { name: normalized, folder: '' };
+        return { name: normalized.slice(slash + 1), folder: normalized.slice(0, slash) };
     }
 
     renderRows(confirmId) {
         const fragment = document.createDocumentFragment();
-        const dates = new Intl.DateTimeFormat(document.documentElement.lang,
-            { dateStyle: 'short', timeStyle: 'short' });
-        for (const item of this.items) {
+        const needle = this.query.toLowerCase();
+        const visibleItems = needle
+            ? this.items.filter(item => {
+                const dateText = this.formatDate(item.created);
+                const haystack = [item.preview, item.documentLabel, item.source, dateText].filter(Boolean).join(' ').toLowerCase();
+                return haystack.includes(needle);
+            })
+            : this.items;
+
+        if (!visibleItems.length) {
+            const empty = document.createElement('p');
+            empty.className = 'transcript-menu-message';
+            empty.setAttribute('role', 'status');
+            empty.textContent = 'No matching recordings.';
+            this.list.replaceChildren(empty);
+            return;
+        }
+
+        const hasProjectItems = this.items.some(item => item.scope === 'project');
+        let currentScope = null;
+        for (const item of visibleItems) {
+            const scope = item.scope === 'project' ? 'project' : 'document';
+            if (hasProjectItems && scope !== currentScope) {
+                if (currentScope !== null) {
+                    const sep = document.createElement('div');
+                    sep.className = 'toolbar-overflow-separator';
+                    sep.setAttribute('role', 'separator');
+                    fragment.append(sep);
+                }
+                currentScope = scope;
+                fragment.append(this.renderSection(scope === 'project' ? 'Project' : 'This document'));
+            }
+            const isCurrent = Boolean(this.activeSessionId && item.id === this.activeSessionId);
             const row = document.createElement('div');
-            row.className = 'transcript-history-row';
+            row.className = 'transcript-history-row' + (isCurrent ? ' is-current' : '');
             row.dataset.sessionId = item.id;
-            const date = dates.format(item.created);
+            row.dataset.scope = scope;
+            const date = this.formatDate(item.created);
             if (item.id === confirmId) {
+                row.classList.add('is-confirming');
                 const prompt = document.createElement('span');
                 prompt.className = 'transcript-discard-prompt';
-                prompt.textContent = `Discard the recording from ${date}?`;
-                row.append(prompt, this.button('cancel', 'Cancel'), this.button('confirm', 'Discard recording'));
+                prompt.textContent = scope === 'project' && item.documentLabel
+                    ? `Discard the recording from ${date} (${item.documentLabel})?`
+                    : `Discard the recording from ${date}?`;
+                const cancel = this.button('cancel', 'Cancel');
+                cancel.className = 'transcript-history-confirm-btn';
+                const confirm = this.button('confirm', 'Discard recording');
+                confirm.className = 'transcript-history-confirm-btn danger';
+                row.append(prompt, cancel, confirm);
             } else {
-                const open = this.button('open', item.preview || 'Recording');
-                const detail = document.createElement('small');
-                detail.textContent = [item.source, date, item.duration, item.model].filter(Boolean).join(' · ');
-                open.title = detail.textContent;
-                open.append(detail);
+                const open = this.button('open', '');
+                if (isCurrent) open.setAttribute('aria-current', 'true');
+
+                const top = document.createElement('span');
+                top.className = 'transcript-history-top';
+
+                const lead = document.createElement('span');
+                lead.className = 'transcript-history-lead';
+
+                const dateEl = document.createElement('span');
+                dateEl.className = 'transcript-history-date';
+                dateEl.textContent = date;
+                lead.append(dateEl);
+
+                if (scope === 'project' && item.documentLabel) {
+                    const { name, folder } = this.splitDocumentLabel(item.documentLabel);
+                    const doc = document.createElement('span');
+                    doc.className = 'transcript-history-doc';
+                    const docIcon = document.createElement('span');
+                    docIcon.className = 'md-icon md-icon--document';
+                    docIcon.setAttribute('aria-hidden', 'true');
+                    const docName = document.createElement('span');
+                    docName.className = 'transcript-history-doc-name';
+                    docName.textContent = name;
+                    doc.append(docIcon, docName);
+                    if (folder) {
+                        const docFolder = document.createElement('span');
+                        docFolder.className = 'transcript-history-doc-folder';
+                        docFolder.textContent = folder;
+                        doc.append(docFolder);
+                    }
+                    lead.append(doc);
+                }
+
+                const meta = document.createElement('small');
+                meta.className = 'transcript-history-meta';
+                if (item.duration) {
+                    const duration = document.createElement('span');
+                    duration.className = 'transcript-history-duration';
+                    duration.textContent = item.duration;
+                    meta.append(duration);
+                }
+
+                top.append(lead, meta);
+
+                const preview = document.createElement('span');
+                preview.className = 'transcript-history-preview';
+                preview.textContent = item.preview || 'No speech preview';
+
+                open.append(top, preview);
+
+                open.title = [
+                    scope === 'project' ? item.documentLabel : '',
+                    date,
+                    item.duration,
+                    item.source,
+                    item.model ? `Model: ${item.model}` : '',
+                ].filter(Boolean).join(' · ');
+
                 const discard = this.button('discard', '');
-                const discardLabel = 'Discard recording from ' + date;
+                const discardLabel = scope === 'project' && item.documentLabel
+                    ? `Discard recording from ${date} (${item.documentLabel})`
+                    : 'Discard recording from ' + date;
                 discard.title = discardLabel;
                 discard.setAttribute('aria-label', discardLabel);
                 const icon = document.createElement('span');

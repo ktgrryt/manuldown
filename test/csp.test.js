@@ -219,6 +219,7 @@ test('security settings can only be configured in user settings', () => {
         'manulDown.security.allowRemoteImages',
         'manulDown.security.allowRemoteImageImport',
         'manulDown.security.allowFileLinks',
+        'manulDown.security.showRecordingNotice',
     ]) {
         assert.equal(properties[key].scope, 'application', key);
     }

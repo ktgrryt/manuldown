@@ -13,14 +13,22 @@ export class TranscriptPanel {
         this.setTranscriptVisible = setTranscriptVisible;
         this.reveal = reveal;
         this.panel = document.getElementById('transcript-panel');
+        this.header = this.panel.querySelector('.transcript-header');
+        this.actions = this.panel.querySelector('.transcript-actions');
+        this.overflowToggle = this.panel.querySelector('.transcript-overflow-toggle');
+        this.overflowMenu = document.getElementById('transcript-overflow-menu');
         this.list = document.getElementById('transcript-entries');
         this.status = document.getElementById('transcript-status');
         this.microphone = document.querySelector('.toolbar > [data-command="transcribe"]');
         this.clock = document.getElementById('transcript-clock');
         this.empty = document.getElementById('transcript-empty');
         this.footer = document.getElementById('transcript-selection');
-        this.buttons = Object.fromEntries(Array.from(this.panel.querySelectorAll('button'), button =>
+        this.buttons = Object.fromEntries(Array.from(this.panel.querySelectorAll('button[data-transcript-action]'), button =>
             [button.dataset.transcriptAction, button]));
+        this.headerActions = ['record', 'pause', 'stop', 'save', 'discard', 'history', 'close'];
+        this.activeHeaderButtons = [this.buttons.history, this.buttons.close];
+        this.overflowButtons = new Map();
+        this.setupHeaderOverflow();
         this.menu = new TranscriptMenu({
             request: (action, args) => this.request(action, args),
             reveal: () => reveal({ load: false }),
@@ -33,14 +41,36 @@ export class TranscriptPanel {
         this.copyTimeoutTimer = null;
         this.selectionKey = null;
         this.selectionAnchor = null;
+        this.pointerSelecting = false;
+        this.autoSave = false;
         const container = this.panel.parentElement;
-        new ResizeObserver(() => {
+        const resizeObserver = new ResizeObserver(() => {
             container.inert = document.body.dataset.tocVisible !== 'true' || container.clientWidth === 0;
             this.updateMicrophoneLabel();
-        }).observe(container);
-        this.list.addEventListener('mousedown', event => {
-            if (event.shiftKey && event.target.closest('.transcript-entry')) event.preventDefault();
+            this.updateHeaderOverflow();
         });
+        resizeObserver.observe(container);
+        resizeObserver.observe(this.header);
+        this.list.addEventListener('mousedown', event => {
+            if (!event.target.closest('.transcript-entry')) return;
+            if (event.button !== 0 || event.shiftKey || event.metaKey || event.ctrlKey) {
+                event.preventDefault();
+                return;
+            }
+            this.pointerSelecting = true;
+        });
+        this.list.addEventListener('focusin', event => {
+            if (this.pointerSelecting && this.list.contains(event.target)) {
+                event.target.blur();
+            }
+        });
+        const finishPointerSelect = () => {
+            if (!this.pointerSelecting) return;
+            this.pointerSelecting = false;
+            if (this.list.contains(document.activeElement)) document.activeElement.blur();
+        };
+        window.addEventListener('mouseup', finishPointerSelect);
+        window.addEventListener('dragend', finishPointerSelect);
         this.list.addEventListener('click', event => this.onEntryClick(event));
         this.list.addEventListener('change', () => this.selectionControls());
         this.list.addEventListener('scroll', () => {
@@ -48,9 +78,12 @@ export class TranscriptPanel {
             this.follow = this.list.scrollHeight - this.list.scrollTop - this.list.clientHeight < 18;
             this.buttons.latest.hidden = this.follow;
         });
+        this.panel.addEventListener('mousedown', event => {
+            if (event.target.closest('.transcript-button')) event.preventDefault();
+        });
         this.panel.addEventListener('click', event => {
             const button = event.target.closest('[data-transcript-action]');
-            if (button) this.action(button.dataset.transcriptAction);
+            if (button) this.action(button.dataset.transcriptAction, event);
         });
         this.panel.addEventListener('keydown', event => {
             if (event.key !== 'Escape' || event.isComposing) return;
@@ -68,54 +101,226 @@ export class TranscriptPanel {
     }
 
     onToolbarClick(event) {
-        if (this.phase !== 'idle') {
-            if (this.isPanelOpen()) this.show(false);
-            else this.reveal({ load: false, focus: false });
+        if (this.isPanelOpen()) {
+            this.show(false);
         } else {
-            this.openRecorder(event);
+            this.reveal({ load: this.phase === 'idle', focus: !event || event.detail === 0 });
         }
     }
 
-    openRecorder(event) {
-        if (this.phase !== 'idle') {
-            this.reveal({ focus: true });
+    openRecorder() {
+        this.reveal({ load: this.phase === 'idle', focus: true });
+    }
+
+    setupHeaderOverflow() {
+        for (const action of this.headerActions) {
+            const item = document.createElement('button');
+            item.type = 'button';
+            item.className = 'toolbar-overflow-item';
+            item.dataset.transcriptOverflowAction = action;
+            item.setAttribute('role', 'menuitem');
+            item.tabIndex = -1;
+            item.hidden = true;
+            item.addEventListener('mousedown', event => event.preventDefault());
+            item.addEventListener('click', event => {
+                event.preventDefault();
+                if (item.disabled) return;
+                this.closeOverflowMenu();
+                this.action(action, event);
+            });
+            this.overflowMenu.appendChild(item);
+            this.overflowButtons.set(action, item);
+        }
+
+        this.overflowToggle.addEventListener('mousedown', event => event.preventDefault());
+        this.overflowToggle.addEventListener('click', event => {
+            event.preventDefault();
+            if (this.overflowMenu.hidden) this.openOverflowMenu(event.detail === 0);
+            else this.closeOverflowMenu();
+        });
+        this.overflowToggle.addEventListener('keydown', event => {
+            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+            event.preventDefault();
+            this.openOverflowMenu(false);
+            this.focusOverflowItem(event.key === 'ArrowUp' ? -1 : 0);
+        });
+        this.overflowMenu.addEventListener('keydown', event => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                this.closeOverflowMenu({ focusToggle: true });
+            } else if (event.key === 'Tab') {
+                this.closeOverflowMenu({ focusToggle: true });
+            } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+                event.preventDefault();
+                const items = this.getEnabledOverflowItems();
+                if (!items.length) return;
+                const current = items.indexOf(document.activeElement);
+                const index = event.key === 'Home' ? 0 : event.key === 'End' ? -1 :
+                    (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+                this.focusOverflowItem(index, items);
+            }
+        });
+        const dismissOutside = event => {
+            if (this.overflowMenu.hidden) return;
+            if (!this.overflowMenu.contains(event.target) && !this.overflowToggle.contains(event.target)) {
+                this.closeOverflowMenu();
+            }
+        };
+        document.addEventListener('pointerdown', dismissOutside);
+        document.addEventListener('focusin', dismissOutside);
+        document.addEventListener('keydown', event => {
+            if (event.key !== 'Escape' || this.overflowMenu.hidden) return;
+            event.preventDefault();
+            event.stopPropagation();
+            this.closeOverflowMenu({ focusToggle: this.overflowMenu.contains(document.activeElement) });
+        });
+        window.addEventListener('blur', () => this.closeOverflowMenu());
+        window.addEventListener('resize', () => this.updateHeaderOverflow());
+    }
+
+    getEnabledOverflowItems() {
+        return Array.from(this.overflowMenu.children).filter(item =>
+            item.tagName === 'BUTTON' && !item.hidden && !item.disabled);
+    }
+
+    focusOverflowItem(index, items = this.getEnabledOverflowItems()) {
+        const item = items[index < 0 ? items.length - 1 : index];
+        item?.focus({ preventScroll: true });
+        item?.scrollIntoView({ block: 'nearest' });
+    }
+
+    openOverflowMenu(focusFirst = false) {
+        if (this.overflowToggle.hidden || this.overflowToggle.disabled) return;
+        this.updateOverflowMenuState();
+        this.overflowMenu.hidden = false;
+        this.overflowToggle.setAttribute('aria-expanded', 'true');
+        this.positionOverflowMenu();
+        if (focusFirst) this.focusOverflowItem(0);
+    }
+
+    closeOverflowMenu({ focusToggle = false } = {}) {
+        if (!this.overflowMenu || this.overflowMenu.hidden) return;
+        this.overflowMenu.hidden = true;
+        this.overflowToggle.setAttribute('aria-expanded', 'false');
+        if (focusToggle && !this.overflowToggle.hidden) {
+            this.overflowToggle.focus({ preventScroll: true });
+        }
+    }
+
+    positionOverflowMenu() {
+        const anchor = this.overflowToggle.getBoundingClientRect();
+        const gap = 4, margin = 8;
+        const width = this.overflowMenu.offsetWidth;
+        const height = this.overflowMenu.offsetHeight;
+        const below = anchor.bottom + gap;
+        const above = anchor.top - gap - height;
+        const top = below + height > window.innerHeight - margin && above >= margin ? above : below;
+        this.overflowMenu.style.left = `${Math.max(margin, Math.min(anchor.right - width, window.innerWidth - width - margin))}px`;
+        this.overflowMenu.style.top = `${Math.max(margin, Math.min(top, window.innerHeight - height - margin))}px`;
+    }
+
+    updateOverflowMenuState() {
+        const activeSet = new Set(this.activeHeaderButtons);
+        for (const action of this.headerActions) {
+            const button = this.buttons[action];
+            const menuItem = this.overflowButtons.get(action);
+            if (!button || !menuItem) continue;
+            menuItem.hidden = !activeSet.has(button) || !button.hidden;
+            menuItem.disabled = button.disabled;
+            menuItem.title = button.title;
+            menuItem.textContent = button.getAttribute('aria-label') || button.title;
+        }
+    }
+
+    updateHeaderOverflow() {
+        const buttons = this.activeHeaderButtons || [];
+        const activeSet = new Set(buttons);
+        if (!this.isPanelOpen() || !this.header.clientWidth) {
+            for (const action of this.headerActions) {
+                this.buttons[action].hidden = !activeSet.has(this.buttons[action]);
+            }
+            this.overflowToggle.hidden = true;
+            delete this.actions.dataset.overflow;
+            this.updateOverflowMenuState();
+            this.closeOverflowMenu();
             return;
         }
-        const anchor = [...document.querySelectorAll('.toolbar > [data-command="transcribe"], .toolbar-overflow-toggle')]
-            .find(button => button.getClientRects().length);
-        this.menu.open('menu', anchor, { focus: !event || event.detail === 0 });
+        const focused = document.activeElement;
+        const headerStyle = window.getComputedStyle(this.header);
+        const available = this.header.clientWidth -
+            (parseFloat(headerStyle.paddingLeft) || 0) - (parseFloat(headerStyle.paddingRight) || 0);
+        const gap = parseFloat(window.getComputedStyle(this.actions).columnGap) || 0;
+        const buttonWidth = parseFloat(window.getComputedStyle(this.overflowToggle).width) || 28;
+        const fullWidth = buttons.length * buttonWidth + Math.max(0, buttons.length - 1) * gap;
+        const needsOverflow = buttons.length > 1 && fullWidth > available;
+        if (needsOverflow) this.actions.dataset.overflow = 'true';
+        else delete this.actions.dataset.overflow;
+        this.overflowToggle.hidden = !needsOverflow;
+
+        let count = buttons.length;
+        if (needsOverflow) {
+            while (count > 0 && count * (buttonWidth + gap) + buttonWidth > available) {
+                count--;
+            }
+        }
+        const visibleSet = new Set(buttons.slice(0, count));
+        for (const action of this.headerActions) {
+            this.buttons[action].hidden = !visibleSet.has(this.buttons[action]);
+        }
+        this.updateOverflowMenuState();
+        if (focused?.hidden && this.actions.contains(focused) && !this.overflowToggle.hidden) {
+            this.overflowToggle.focus({ preventScroll: true });
+        }
+        if (!needsOverflow) this.closeOverflowMenu();
+        else if (!this.overflowMenu.hidden) this.positionOverflowMenu();
     }
 
     show(visible, load = true) {
         this.panel.hidden = !visible;
+        if (!visible) {
+            this.closeOverflowMenu();
+            this.menu.close();
+        }
         document.getElementById('toc-content').hidden = visible;
         document.body.dataset.transcriptVisible = String(visible);
         this.setTranscriptVisible(visible);
         this.updateMicrophoneLabel();
+        this.updateHeaderOverflow();
         this.vscode.setState({ ...this.vscode.getState(), transcriptView: visible });
         if (visible && load) this.request('load');
     }
 
     updateMicrophoneLabel() {
         if (!this.phase) return;
+        const open = this.isPanelOpen();
         const active = this.phase !== 'idle';
-        if (active) {
-            const open = this.isPanelOpen();
-            const label = open ? 'Hide transcription panel' : 'Show transcription panel';
-            const hint = this.busy ? 'Transcribing…' : 'Waiting for speech…';
-            const hasSpeech = this.phase !== 'preparing' && (this.session?.entries?.length || 0) > 0;
-            this.microphone.setAttribute('aria-expanded', String(open));
-            this.microphone.title = this.phase === 'recording' && !hasSpeech ? `${label} · ${hint}` : label;
-            this.microphone.setAttribute('aria-label', label);
-        } else {
-            this.microphone.title = 'Transcription';
-            this.microphone.setAttribute('aria-label', 'Transcription');
-        }
+        const label = open ? 'Hide transcription panel' : (active ? 'Show transcription panel' : 'Transcription');
+        const hint = this.busy ? 'Transcribing…' : 'Waiting for speech…';
+        const hasSpeech = this.phase !== 'preparing' && (this.session?.entries?.length || 0) > 0;
+        this.microphone.setAttribute('aria-controls', 'transcript-panel');
+        this.microphone.setAttribute('aria-expanded', String(open));
+        this.microphone.title = this.phase === 'recording' && !hasSpeech ? `${label} · ${hint}` : label;
+        this.microphone.setAttribute('aria-label', label);
     }
 
-    action(action) {
-        if (action === 'start') {
-            this.menu.open('sources', this.buttons.start);
+    action(action, event) {
+        if (action === 'start' || action === 'record') {
+            const anchor = action === 'record'
+                ? (!this.buttons.record.hidden ? this.buttons.record : this.overflowToggle)
+                : this.buttons.start;
+            this.menu.open('sources', anchor, { focus: !event || event.detail === 0 });
+            return;
+        }
+        if (action === 'history') {
+            const anchor = !this.buttons.history.hidden ? this.buttons.history : this.overflowToggle;
+            this.menu.open('history', anchor, { focus: !event || event.detail === 0 });
+            return;
+        }
+        if (action === 'discard') {
+            if (!this.session?.id) return;
+            const anchor = !this.buttons.discard.hidden ? this.buttons.discard : this.overflowToggle;
+            this.menu.open('discard', anchor, { focus: !event || event.detail === 0 });
             return;
         }
         if (action === 'close') {
@@ -124,18 +329,23 @@ export class TranscriptPanel {
             return;
         }
         if (action === 'latest') {
+            const hadButtonFocus = document.activeElement === this.buttons.latest;
             this.follow = true;
             this.buttons.latest.hidden = true;
             this.list.scrollTop = this.list.scrollHeight;
-            this.list.focus({ preventScroll: true });
+            if (hadButtonFocus) this.list.focus({ preventScroll: true });
             return;
         }
         if (action === 'selectAll' || action === 'clear') {
+            const hadButtonFocus = document.activeElement === this.buttons.selectAll ||
+                document.activeElement === this.buttons.clear;
             const checked = action === 'selectAll';
             for (const row of this.rows.values()) row.check.checked = checked;
             if (!checked) this.selectionAnchor = null;
             this.selectionControls();
-            (checked ? this.buttons.copy : this.buttons.selectAll).focus({ preventScroll: true });
+            if (hadButtonFocus) {
+                (checked ? this.buttons.copy : this.buttons.selectAll).focus({ preventScroll: true });
+            }
             return;
         }
         if (action === 'copy') {
@@ -198,6 +408,7 @@ export class TranscriptPanel {
             return;
         }
         event.preventDefault();
+        if (this.list.contains(document.activeElement)) document.activeElement.blur();
         const selection = window.getSelection();
         if (!event.shiftKey && !toggleModifier && selection && !selection.isCollapsed &&
             this.list.contains(selection.anchorNode) && selection.toString()) {
@@ -292,18 +503,20 @@ export class TranscriptPanel {
         }
     }
 
-    render({ phase, busy, session, model }) {
+    render({ phase, busy, session, model, autoSave }) {
         this.phase = phase;
         this.busy = Boolean(busy);
+        if (typeof autoSave === 'boolean') this.autoSave = autoSave;
         if (this.session?.id !== session?.id) {
             this.rows.clear();
             this.list.replaceChildren();
             this.follow = true;
             this.selectionKey = null;
             this.selectionAnchor = null;
+            if (this.menu.view === 'discard') this.menu.close();
         }
         this.session = session;
-        if (session) this.menu.setHasHistory(true);
+        this.menu.setActiveSession(session?.id || null);
         const entries = session?.entries || [];
         this.updateRows(entries);
 
@@ -328,30 +541,31 @@ export class TranscriptPanel {
         this.clock.hidden = !showRecordingControls;
         if (active) {
             this.menu.close();
-            this.microphone.removeAttribute('aria-haspopup');
-            this.microphone.setAttribute('aria-controls', 'transcript-panel');
-        } else {
-            this.microphone.setAttribute('aria-haspopup', 'menu');
-            if (this.microphone.getAttribute('aria-controls') !== 'transcript-menu') {
-                this.microphone.setAttribute('aria-expanded', 'false');
-            }
-            this.microphone.setAttribute('aria-controls', 'transcript-menu');
         }
         this.updateMicrophoneLabel();
         const resume = phase === 'paused';
         const pauseName = resume ? 'Resume' : 'Pause';
         this.tick(session?.elapsedMs);
-        this.buttons.save.hidden = active || !hasSpeech;
-        this.buttons.pause.hidden = !showRecordingControls;
         this.buttons.pause.disabled = phase === 'pausing';
         this.buttons.pause.title = pauseName;
         this.buttons.pause.setAttribute('aria-label', pauseName);
         this.buttons.pause.firstElementChild.className = 'md-icon md-icon--' + (resume ? 'play--filled' : 'pause');
-        this.buttons.stop.hidden = !active || phase === 'stopping';
         const stopName = preparing ? 'Cancel setup' : 'Stop recording';
         this.buttons.stop.title = stopName;
         this.buttons.stop.setAttribute('aria-label', stopName);
         this.buttons.stop.firstElementChild.className = 'md-icon md-icon--' + (preparing ? 'close' : 'stop--filled');
+        const canDiscard = Boolean(session?.id) && (phase === 'paused' || (!active && (hasSpeech || Boolean(session?.error))));
+        if (!canDiscard && this.menu.view === 'discard') this.menu.close();
+        this.activeHeaderButtons = [
+            ...(!active && hasSpeech ? [this.buttons.record] : []),
+            ...(showRecordingControls ? [this.buttons.pause] : []),
+            ...(!active || phase === 'stopping' ? [] : [this.buttons.stop]),
+            ...(active || !hasSpeech || this.autoSave ? [] : [this.buttons.save]),
+            ...(canDiscard ? [this.buttons.discard] : []),
+            ...(!active ? [this.buttons.history] : []),
+            this.buttons.close,
+        ];
+        this.updateHeaderOverflow();
 
         const error = document.getElementById('transcript-error');
         error.hidden = preparing || !session?.error;

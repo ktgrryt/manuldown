@@ -320,10 +320,20 @@
         "manulDown.transcription.model": {
           "type": "string",
           "scope": "application",
-          "enum": ["tiny", "base", "small"],
-          "enumDescriptions": ["Fastest, 74 MiB", "Balanced, 141 MiB", "Most accurate, 465 MiB"],
+          "enum": ["tiny", "base", "small", "medium"],
+          "enumDescriptions": ["Fastest, 74 MiB", "Balanced, 141 MiB", "More accurate, 465 MiB", "Most accurate, 1.43 GiB"],
           "default": "base",
           "markdownDescription": "Model for the next local recording. Downloads automatically on first use. [Download this model](command:manulDown.downloadTranscriptionModel) · [Delete the cached model](command:manulDown.deleteTranscriptionModel)"
+        },
+        "manulDown.transcription.autoSave": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Automatically save completed recordings with speech to the folder configured in `#manulDown.transcription.directory#` (default: `transcripts/${documentName}/YYYYMMDD-HHmmss.md`) and use them as the recording history source. When enabled, the manual download button in the transcription panel is hidden. Turn this off to keep recording history only in extension storage."
+        },
+        "manulDown.transcription.directory": {
+          "type": "string",
+          "default": "transcripts/${documentName}",
+          "markdownDescription": "Directory where completed transcripts are automatically saved. Relative to the Markdown file by default; supports `${documentName}` (filename without extension) and `${workspaceFolder}` (workspace root)."
         },
         "manulDown.pdf.browserPath": {
           "type": "string",
@@ -331,10 +341,15 @@
           "default": "",
           "description": "Path to the Google Chrome, Microsoft Edge, or Chromium executable used for PDF export and rendering illustrations in Word documents. Leave empty to detect an installed browser automatically."
         },
+        "manulDown.images.directory": {
+          "type": "string",
+          "default": "images/${documentName}",
+          "markdownDescription": "Directory where pasted, dropped, or imported images are saved. Relative to the Markdown file by default; supports `${documentName}` (filename without extension) and `${workspaceFolder}` (workspace root)."
+        },
         "manulDown.images.moveWithDocument": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Automatically move referenced images in `images/<document-name>/` when moving or renaming a Markdown file in VS Code. Turn this off to keep images in their original location. Shared images are copied, existing destination files are preserved, and empty source image folders are removed. Requires `#markdown.updateLinksOnFileMove.enabled#` to be `never`."
+          "markdownDescription": "Automatically move referenced images in the folder configured by `#manulDown.images.directory#` (default: `images/<document-name>/`) when moving or renaming a Markdown file in VS Code. Turn this off to keep images in their original location. Shared images are copied, existing destination files are preserved, and empty source image folders are removed. Requires `#markdown.updateLinksOnFileMove.enabled#` to be `never`."
         },
         "manulDown.toolbar.visible": {
           "type": "boolean",
@@ -365,7 +380,8 @@
             "image": false,
             "footnote": false,
             "math": false,
-            "mathblock": false
+            "mathblock": false,
+            "transcribe": true
           },
           "properties": {
             "bold": {
@@ -472,6 +488,11 @@
               "type": "boolean",
               "default": false,
               "description": "Math Block"
+            },
+            "transcribe": {
+              "type": "boolean",
+              "default": true,
+              "description": "Transcription"
             }
           },
           "markdownDescription": "Choose the buttons shown in the toolbar. Changes apply immediately. Unchecked buttons are also hidden from the **…** menu; their slash commands and keyboard shortcuts remain available. Export and Settings always remain in **…**."
@@ -528,6 +549,12 @@
           "scope": "application",
           "default": false,
           "description": "Allow file:// links and local file links outside the current workspace folder to be opened from ManulDown. Disabled by default because file links can open local files, applications, or network shares."
+        },
+        "manulDown.security.showRecordingNotice": {
+          "type": "boolean",
+          "scope": "application",
+          "default": true,
+          "description": "Show a confirmation notice reminding you to notify participants and obtain required permissions before starting a local recording."
         }
       }
     }

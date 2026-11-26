@@ -17,14 +17,16 @@ test('the toolbar setting exposes a fixed checkbox list with matching runtime de
     for (const key of ['link', 'image', 'footnote', 'math', 'mathblock', 'h4', 'h5', 'h6']) {
         assert.equal(setting.default[key], false, key);
     }
+    assert.equal(setting.default.transcribe, true, 'transcribe');
 });
 
 test('toolbar preferences merge partial checkbox changes and ignore invalid or unknown values', () => {
-    const items = resolveToolbarItems({ bold: false, h4: true, image: true, h1: 'false', math: 1,
+    const items = resolveToolbarItems({ bold: false, h4: true, image: true, transcribe: false, h1: 'false', math: 1,
         extra: '</script><img src=https://evil.example/p.png>' });
     assert.equal(items.bold, false);
     assert.equal(items.h4, true);
     assert.equal(items.image, true);
+    assert.equal(items.transcribe, false);
     assert.equal(items.h1, true);
     assert.equal(items.math, false);
     assert.equal(items.extra, undefined);

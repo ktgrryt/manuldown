@@ -20,6 +20,7 @@ export const toolbarItemDefaults = {
     footnote: false,
     math: false,
     mathblock: false,
+    transcribe: true,
 };
 
 export type ToolbarItems = typeof toolbarItemDefaults;

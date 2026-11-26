@@ -18,6 +18,7 @@ import {
     isUriSecurelyWithinDirectory,
     normalizeExternalLinkHref,
 } from '../utils/workspaceLinks';
+import { DEFAULT_IMAGES_DIRECTORY, resolveAssetDirectoryUri } from '../utils/assetDirectory';
 import { MAX_EDITABLE_FOOTNOTE_DEPTH, decodeFootnoteLabel, deduplicateFootnotes, parseFootnoteDefinition, serializeFootnoteDefinition } from './Footnotes';
 import { MarkdownSourceBlock, markdownContentMatches, preserveMarkdownSource } from './MarkdownSource';
 import { EmphasisBoundarySerializer } from './Emphasis';
@@ -4293,6 +4294,19 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         }
     }
 
+    private async ensureImageSaveDirectoryPath(directory: vscode.Uri, boundary: vscode.Uri): Promise<void> {
+        if (!isUriLexicallyWithinDirectory(directory, boundary)) {
+            throw new ImageImportError('The image save directory is invalid.');
+        }
+        await this.assertImageSaveDirectory(boundary, boundary);
+        const relativePath = path.posix.relative(boundary.path, directory.path);
+        let current = boundary;
+        for (const segment of relativePath.split('/').filter(Boolean)) {
+            current = vscode.Uri.joinPath(current, segment);
+            await this.ensureImageSaveDirectory(current, boundary);
+        }
+    }
+
     private async ensureImageSaveDirectory(directory: vscode.Uri, documentDirectory: vscode.Uri): Promise<void> {
         if (!isUriLexicallyWithinDirectory(directory, documentDirectory) || directory.path === documentDirectory.path) {
             throw new ImageImportError('The image save directory is invalid.');
@@ -4408,29 +4422,35 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         const documentFileName = this.getDocumentFileName(document);
 
         const documentDir = this.getDocumentDirectoryUri(document);
-        const imagesDir = vscode.Uri.joinPath(documentDir, 'images');
-        const documentImagesDir = vscode.Uri.joinPath(imagesDir, documentFileName);
+        const workspaceRoot = vscode.workspace.getWorkspaceFolder(document.uri)?.uri;
+        const directorySetting = vscode.workspace.getConfiguration('manulDown', document.uri)
+            .get<string>('images.directory', DEFAULT_IMAGES_DIRECTORY);
+        let resolvedDir;
+        try {
+            resolvedDir = resolveAssetDirectoryUri(document.uri, directorySetting, DEFAULT_IMAGES_DIRECTORY, workspaceRoot);
+        } catch (error) {
+            throw new ImageImportError(error instanceof Error ? error.message : 'The image save directory is invalid.');
+        }
 
-        await this.ensureImageSaveDirectory(imagesDir, documentDir);
-        await this.ensureImageSaveDirectory(documentImagesDir, documentDir);
+        await this.ensureImageSaveDirectoryPath(resolvedDir.directory, resolvedDir.boundary);
 
         const reservedTarget = await this.reserveImageSaveTarget(
-            documentImagesDir,
+            resolvedDir.directory,
             documentFileName,
             extension,
-            documentDir
+            resolvedDir.boundary
         );
-        const { filename, imageUri, reservationKey, file } = reservedTarget;
+        const { imageUri, reservationKey, file } = reservedTarget;
 
         try {
             if (file) {
                 await file.writeFile(bytes);
             } else {
-                await this.assertImageSaveDirectory(documentImagesDir, documentDir);
+                await this.assertImageSaveDirectory(resolvedDir.directory, resolvedDir.boundary);
                 await vscode.workspace.fs.writeFile(imageUri, bytes);
             }
 
-            const relativePath = `images/${documentFileName}/${filename}`;
+            const relativePath = path.posix.relative(documentDir.path, imageUri.path);
             const markdownPath = encodeMarkdownRelativePath(relativePath).replace(/^\.\//, '');
             const altText = typeof options.altText === 'string' && options.altText !== ''
                 ? options.altText
@@ -5205,6 +5225,10 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         void vscode.window.showInformationMessage(
             'Reopen ManulDown editors that are already open to fully apply the remote image setting.'
         );
+    }
+
+    public notifyTranscriptionSettingChanged(): void {
+        this.transcription?.refresh(this.webviewPanels.keys());
     }
 
     private getHtmlForWebview(webview: vscode.Webview): string {
