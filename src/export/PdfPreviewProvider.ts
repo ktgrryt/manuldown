@@ -252,7 +252,10 @@ export class PdfPreviewProvider implements vscode.Disposable {
         if (message.type === 'break' && !entry.busy && message.revision === session.revision &&
             entry.displayedRevision === session.revision) { changed = session.setBreak(message.id, message.enabled); }
         if (message.type === 'resetBreaks') { changed = session.resetBreaks(); }
-        if (message.type === 'undo' || message.type === 'redo') { changed = session.history(message.type); }
+        if (message.type === 'undo' || message.type === 'redo') {
+            changed = session.history(message.type);
+            if (changed) { void this.context.globalState.update('manulDown.pdf.layout', session.layout).then(undefined, () => {}); }
+        }
         if (changed) {
             // Printing does not depend on the storage write completing.
             const persisted = this.persistBreaks(entry);

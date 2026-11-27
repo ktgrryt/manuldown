@@ -653,34 +653,36 @@ export class StateManager {
         }
 
         this.isRestoringState = true;
-        
-        // 現在の状態（undoStackの最後）をRedoスタックに移動
-        const currentState = this.undoStack.pop();
-        this.undoHistoryBytes -= this.getStateByteSize(currentState);
-        this.redoStack.push(currentState);
-        this.redoHistoryBytes += this.getStateByteSize(currentState);
-        
-        // Undoスタックから前の状態を復元
-        const state = this.undoStack[this.undoStack.length - 1];
-        const changeSelection = currentState.selection;
-        const fallbackSelection = state.selection || liveSelection;
-        this.editor.innerHTML = state.html;
-        this.restoreCaretAnchors(state.caretAnchors);
-        // Some normalization steps inspect the active caret, so restore once before
-        // the callback. Save that mapped target-DOM position for all later restores.
-        const mappedSelection = this.mapHistorySelectionToCurrentDom(
-            changeSelection,
-            fallbackSelection
-        );
+        try {
+            // 現在の状態（undoStackの最後）をRedoスタックに移動
+            const currentState = this.undoStack.pop();
+            this.undoHistoryBytes -= this.getStateByteSize(currentState);
+            this.redoStack.push(currentState);
+            this.redoHistoryBytes += this.getStateByteSize(currentState);
+            
+            // Undoスタックから前の状態を復元
+            const state = this.undoStack[this.undoStack.length - 1];
+            const changeSelection = currentState.selection;
+            const fallbackSelection = state.selection || liveSelection;
+            this.editor.innerHTML = state.html;
+            this.restoreCaretAnchors(state.caretAnchors);
+            // Some normalization steps inspect the active caret, so restore once before
+            // the callback. Save that mapped target-DOM position for all later restores.
+            const mappedSelection = this.mapHistorySelectionToCurrentDom(
+                changeSelection,
+                fallbackSelection
+            );
 
-        this.isRestoringState = false;
-        this.finishHistoryRestore(
-            mappedSelection || changeSelection,
-            fallbackSelection,
-            notifyCallback,
-            afterSelectionRestoreCallback,
-            preservedScrollTop
-        );
+            this.finishHistoryRestore(
+                mappedSelection || changeSelection,
+                fallbackSelection,
+                notifyCallback,
+                afterSelectionRestoreCallback,
+                preservedScrollTop
+            );
+        } finally {
+            this.isRestoringState = false;
+        }
         return true;
     }
 
@@ -700,31 +702,104 @@ export class StateManager {
         if (this.redoStack.length === 0) return false;
 
         this.isRestoringState = true;
-        
-        // Redoスタックから状態を復元
-        const previousState = this.undoStack[this.undoStack.length - 1];
-        const state = this.redoStack.pop();
-        this.redoHistoryBytes -= this.getStateByteSize(state);
-        this.undoStack.push(state);
-        this.undoHistoryBytes += this.getStateByteSize(state);
-        const changeSelection = state.selection;
-        const fallbackSelection = (previousState && previousState.selection) || liveSelection;
-        this.editor.innerHTML = state.html;
-        this.restoreCaretAnchors(state.caretAnchors);
-        const mappedSelection = this.mapHistorySelectionToCurrentDom(
-            changeSelection,
-            fallbackSelection
-        );
+        try {
+            // Redoスタックから状態を復元
+            const previousState = this.undoStack[this.undoStack.length - 1];
+            const state = this.redoStack.pop();
+            this.redoHistoryBytes -= this.getStateByteSize(state);
+            this.undoStack.push(state);
+            this.undoHistoryBytes += this.getStateByteSize(state);
+            const changeSelection = state.selection;
+            const fallbackSelection = (previousState && previousState.selection) || liveSelection;
+            this.editor.innerHTML = state.html;
+            this.restoreCaretAnchors(state.caretAnchors);
+            const mappedSelection = this.mapHistorySelectionToCurrentDom(
+                changeSelection,
+                fallbackSelection
+            );
 
-        this.isRestoringState = false;
-        this.finishHistoryRestore(
-            mappedSelection || changeSelection,
-            fallbackSelection,
-            notifyCallback,
-            afterSelectionRestoreCallback,
-            preservedScrollTop
-        );
+            this.finishHistoryRestore(
+                mappedSelection || changeSelection,
+                fallbackSelection,
+                notifyCallback,
+                afterSelectionRestoreCallback,
+                preservedScrollTop
+            );
+        } finally {
+            this.isRestoringState = false;
+        }
         return true;
+    }
+
+    /**
+     * 外部更新（VS Code側Undo/Redoや保存時フォーマッタ等）に履歴を同期する。
+     * 既存スタック内のスナップショットと一致すれば現在位置を移動し、
+     * 一致しなければ履歴を破棄せず新しいステップとして追加する。
+     */
+    syncExternalUpdate() {
+        if (this.historyRestoreTimeout) {
+            clearTimeout(this.historyRestoreTimeout);
+            this.historyRestoreTimeout = null;
+        }
+        this.pendingHistoryRestore = null;
+        this.takePendingSaveSelection();
+        this.pendingChangeSelection = null;
+
+        const nextState = this.createState(this.saveSelection());
+        const nextComparable = this.getStateComparableHtml(nextState);
+
+        if (this.undoStack.length === 0) {
+            this.pushUndoState(nextState, { clearRedo: true, deduplicate: false });
+            return 'seeded';
+        }
+
+        const replaceTopUndoState = () => {
+            const top = this.undoStack[this.undoStack.length - 1];
+            const previousBytes = this.getStateByteSize(top);
+            top.html = nextState.html;
+            top.comparableHtml = nextState.comparableHtml;
+            top.caretAnchors = nextState.caretAnchors;
+            top.byteSize = this.getStateByteSize(nextState);
+            this.undoHistoryBytes += top.byteSize - previousBytes;
+            this.trimHistory();
+        };
+
+        const latestState = this.undoStack[this.undoStack.length - 1];
+        if (this.getStateComparableHtml(latestState) === nextComparable) {
+            replaceTopUndoState();
+            return 'unchanged';
+        }
+
+        for (let i = this.undoStack.length - 2; i >= 0; i--) {
+            if (this.getStateComparableHtml(this.undoStack[i]) === nextComparable) {
+                while (this.undoStack.length - 1 > i) {
+                    const popped = this.undoStack.pop();
+                    const bytes = this.getStateByteSize(popped);
+                    this.undoHistoryBytes -= bytes;
+                    this.redoStack.push(popped);
+                    this.redoHistoryBytes += bytes;
+                }
+                replaceTopUndoState();
+                return 'undo';
+            }
+        }
+
+        for (let i = this.redoStack.length - 1; i >= 0; i--) {
+            if (this.getStateComparableHtml(this.redoStack[i]) === nextComparable) {
+                while (this.redoStack.length > i) {
+                    const popped = this.redoStack.pop();
+                    const bytes = this.getStateByteSize(popped);
+                    this.redoHistoryBytes -= bytes;
+                    this.undoStack.push(popped);
+                    this.undoHistoryBytes += bytes;
+                }
+                replaceTopUndoState();
+                return 'redo';
+            }
+        }
+
+        this.pushUndoState(nextState, { clearRedo: true, deduplicate: false });
+        return 'pushed';
     }
 
     /**

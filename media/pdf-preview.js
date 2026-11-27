@@ -530,8 +530,11 @@ document.addEventListener('keydown', event => {
         event.preventDefault();
         return;
     }
-    if (!editingBreaks || !(event.metaKey || event.ctrlKey) || event.altKey) return;
-    const direction = key === 'z' ? event.shiftKey ? 'redo' : 'undo' : key === 'y' ? 'redo' : null;
+    if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+    const isMac = /mac/i.test(navigator.platform || '');
+    const direction = key === 'z'
+        ? (event.shiftKey ? 'redo' : 'undo')
+        : (!isMac && !event.metaKey && event.ctrlKey && !event.shiftKey && key === 'y' ? 'redo' : null);
     if (direction) {
         event.preventDefault();
         if (!element(direction).disabled) adjust(direction);

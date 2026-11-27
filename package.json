@@ -276,18 +276,18 @@
         "command": "manulDown.undo",
         "key": "ctrl+z",
         "mac": "cmd+z",
-        "when": "activeCustomEditorId == 'manulDown.editor'"
+        "when": "activeCustomEditorId == 'manulDown.editor' && !inputFocus && !terminalFocus && !focusedView"
       },
       {
         "command": "manulDown.redo",
         "key": "ctrl+shift+z",
         "mac": "cmd+shift+z",
-        "when": "activeCustomEditorId == 'manulDown.editor'"
+        "when": "activeCustomEditorId == 'manulDown.editor' && !inputFocus && !terminalFocus && !focusedView"
       },
       {
         "command": "manulDown.redo",
         "key": "ctrl+y",
-        "when": "!isMac && activeCustomEditorId == 'manulDown.editor'"
+        "when": "!isMac && activeCustomEditorId == 'manulDown.editor' && !inputFocus && !terminalFocus && !focusedView"
       },
       {
         "command": "manulDown.cursorRight",

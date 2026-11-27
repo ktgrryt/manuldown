@@ -443,17 +443,21 @@ export class SearchManager {
             this._performSearch();
         });
 
-        // Keep search-bar keys local, except clipboard shortcuts handled by VS Code.
+        // Keep search-bar keys local, except clipboard and history shortcuts handled by VS Code.
         this.searchBar.addEventListener('keydown', (e) => {
             const key = e.key.toLowerCase();
             const isClipboardShortcut = !e.altKey && (
                 ((e.metaKey || e.ctrlKey) && ['c', 'x', 'v'].includes(key)) ||
                 (e.key === 'Insert' && (e.shiftKey || e.ctrlKey))
             );
-            if (isClipboardShortcut) {
-                // The webview host listens on window and dispatches clipboard
-                // commands back to the focused input. Stopping propagation here
-                // prevents those commands from running in desktop VS Code.
+            const isHistoryShortcut = !e.altKey && (
+                ((e.metaKey || e.ctrlKey) && key === 'z') ||
+                (!this._isMac && e.ctrlKey && !e.metaKey && !e.shiftKey && key === 'y')
+            );
+            if (isClipboardShortcut || isHistoryShortcut) {
+                // The webview host listens on window and dispatches clipboard and
+                // history commands back to the focused input. Stopping propagation
+                // here prevents those commands from running in desktop VS Code.
                 return;
             }
 

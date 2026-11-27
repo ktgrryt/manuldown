@@ -555,3 +555,31 @@ test('closing search clamps padding correction at the document top', async t => 
     // Preserving the paragraph would require negative scrollTop at this edge.
     assert.equal(f.editor.scrollTop, 0);
 });
+
+test('search bar lets undo and redo shortcuts bubble to VS Code while keeping other keys local', async () => {
+    for (const isMac of [true, false]) {
+        const fixture = await createSearchBarFixture(isMac);
+        const received = [];
+        fixture.window.document.addEventListener('keydown', event => received.push(event));
+
+        const primary = isMac ? { metaKey: true } : { ctrlKey: true };
+        for (const [key, modifiers] of [
+            ['z', primary],
+            ['Z', { ...primary, shiftKey: true }],
+            ...(isMac ? [] : [['y', { ctrlKey: true }]])
+        ]) {
+            const event = fixture.key(fixture.manager.searchInput, key, modifiers);
+            assert.equal(received.at(-1), event, `${key} should bubble to window`);
+            const replaceEvent = fixture.key(fixture.manager.replaceInput, key, modifiers);
+            assert.equal(received.at(-1), replaceEvent, `${key} in replaceInput should bubble to window`);
+        }
+
+        if (isMac) {
+            const ctrlY = fixture.key(fixture.manager.searchInput, 'y', { ctrlKey: true });
+            assert.notEqual(received.at(-1), ctrlY, 'Ctrl+Y on macOS stays local');
+        }
+
+        const plain = fixture.key(fixture.manager.searchInput, 'a');
+        assert.notEqual(received.at(-1), plain, 'ordinary keys stay local to the search bar');
+    }
+});

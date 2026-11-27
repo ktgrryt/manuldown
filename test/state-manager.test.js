@@ -969,7 +969,7 @@ test('VS Code history keybindings use the ManulDown Webview as the single histor
         {
             key: 'ctrl+z',
             mac: 'cmd+z',
-            when: "activeCustomEditorId == 'manulDown.editor'",
+            when: "activeCustomEditorId == 'manulDown.editor' && !inputFocus && !terminalFocus && !focusedView",
         }
     );
     assert.deepEqual(
@@ -977,14 +977,14 @@ test('VS Code history keybindings use the ManulDown Webview as the single histor
         {
             key: 'ctrl+shift+z',
             mac: 'cmd+shift+z',
-            when: "activeCustomEditorId == 'manulDown.editor'",
+            when: "activeCustomEditorId == 'manulDown.editor' && !inputFocus && !terminalFocus && !focusedView",
         }
     );
     assert.deepEqual(
         { key: alternateRedoBinding.key, when: alternateRedoBinding.when },
         {
             key: 'ctrl+y',
-            when: "!isMac && activeCustomEditorId == 'manulDown.editor'",
+            when: "!isMac && activeCustomEditorId == 'manulDown.editor' && !inputFocus && !terminalFocus && !focusedView",
         }
     );
 
@@ -1178,4 +1178,155 @@ test('history restore re-resolves any local images still lacking a resolved src'
     assert.ok(resolvedStart >= 0 && resolvedEnd > resolvedStart);
     const resolvedSource = editorSource.slice(resolvedStart, resolvedEnd);
     assert.match(resolvedSource, /stateManager\.resolveImageSrc\?\.\(requestId,\s*resolvedSrc\);/);
+});
+
+test('StateManager.syncExternalUpdate aligns history with VS Code undo/redo and keeps prior history on external edits', async () => {
+    const { editor, manager } = await createStateManager({
+        maxHistorySize: 20,
+        maxHistoryBytes: 4096,
+    });
+
+    editor.innerHTML = '<p>one</p>';
+    manager.seedState();
+    manager.saveState();
+    editor.innerHTML = '<p>two</p>';
+    manager.commitStateAfterChange();
+    manager.saveState();
+    editor.innerHTML = '<p>three</p>';
+    manager.commitStateAfterChange();
+
+    // VS Code Edit > Undo replaces the DOM with the previous snapshot.
+    editor.innerHTML = '<p>two</p>';
+    assert.equal(manager.syncExternalUpdate(), 'undo');
+    assert.deepEqual(manager.undoStack.map((s) => s.html), ['<p>one</p>', '<p>two</p>']);
+    assert.deepEqual(manager.redoStack.map((s) => s.html), ['<p>three</p>']);
+
+    // Shortcut Redo and further Undo both continue to work.
+    assert.equal(manager.performRedo(), true);
+    assert.equal(editor.innerHTML, '<p>three</p>');
+    assert.equal(manager.performUndo(), true);
+    assert.equal(editor.innerHTML, '<p>two</p>');
+    assert.equal(manager.performUndo(), true);
+    assert.equal(editor.innerHTML, '<p>one</p>');
+
+    // VS Code Edit > Redo advances through redoStack.
+    editor.innerHTML = '<p>three</p>';
+    assert.equal(manager.syncExternalUpdate(), 'redo');
+    assert.deepEqual(manager.undoStack.map((s) => s.html), ['<p>one</p>', '<p>two</p>', '<p>three</p>']);
+    assert.deepEqual(manager.redoStack, []);
+
+    // An external formatter change adds a step instead of wiping prior history.
+    editor.innerHTML = '<p>three formatted</p>';
+    assert.equal(manager.syncExternalUpdate(), 'pushed');
+    assert.equal(manager.performUndo(), true);
+    assert.equal(editor.innerHTML, '<p>three</p>');
+    assert.equal(manager.performUndo(), true);
+    assert.equal(editor.innerHTML, '<p>two</p>');
+    manager.clearHistory();
+});
+
+test('StateManager keeps isRestoringState active through notifyCallback so restore-time blur cannot clear Redo', async () => {
+    const { editor, manager } = await createStateManager({
+        maxHistorySize: 20,
+        maxHistoryBytes: 4096,
+    });
+
+    editor.innerHTML = '<p>before</p>';
+    manager.seedState();
+    manager.saveState();
+    editor.innerHTML = '<p>after</p>';
+    manager.commitStateAfterChange();
+
+    let sawRestoringDuringNotify = false;
+    const restored = manager.performUndo(() => {
+        sawRestoringDuringNotify = manager.isRestoringState;
+        // Simulate a popover blur firing commitStateAfterChange during restore.
+        manager.commitStateAfterChange();
+        manager.saveState();
+        manager.saveStateDebounced();
+    });
+
+    assert.equal(restored, true);
+    assert.equal(sawRestoringDuringNotify, true);
+    assert.equal(manager.isRestoringState, false);
+    assert.equal(manager.redoStack.length, 1);
+    assert.equal(manager.performRedo(), true);
+    assert.equal(editor.innerHTML, '<p>after</p>');
+    manager.clearHistory();
+});
+
+test('history restore dismisses transient overlays/popovers, intercepts beforeinput history, and resets composition state', () => {
+    const syncStart = editorSource.indexOf('function syncUiAfterHistoryRestore()');
+    const syncEnd = editorSource.indexOf('function performEditorHistoryCommand(', syncStart);
+    const syncSource = editorSource.slice(syncStart, syncEnd);
+    assert.match(syncSource, /mathManager\.dismissEditor\(\);/);
+    assert.match(syncSource, /dismissLinkPopoverForHistoryRestore\(\);/);
+    assert.match(syncSource, /hideImageResizeOverlay\(\);/);
+    assert.match(syncSource, /hideSlashCommandMenu\(\);/);
+    assert.match(syncSource, /insertCommandMenu\.close\(\);/);
+
+    const beforeInputStart = editorSource.indexOf("editor.addEventListener('beforeinput', (e) => {");
+    const beforeInputEnd = editorSource.indexOf("editor.addEventListener('input', (e) => {", beforeInputStart);
+    const beforeInputSource = editorSource.slice(beforeInputStart, beforeInputEnd);
+    assert.match(beforeInputSource, /e\.inputType === 'historyUndo' \|\| e\.inputType === 'historyRedo'/);
+    assert.match(beforeInputSource, /performEditorHistoryCommand\(e\.inputType === 'historyRedo' \? 'redo' : 'undo'\)/);
+
+    assert.match(editorSource, /function resetCompositionState\(\)[\s\S]*?compositionUpdateGate\.reset\(\);/);
+    assert.match(editorSource, /document\.addEventListener\('compositionend', \(\) => \{\s*activeCompositionElement = null;\s*\}, true\);/);
+    assert.match(editorSource, /stateManager\.syncExternalUpdate\(\);/);
+
+    // Front matter deletion, code language change, image drag resize, checkbox click, and URL paste save before/after state.
+    const fmStart = editorSource.indexOf('if (isFrontMatterLabel)');
+    const fmEnd = editorSource.indexOf('const isPrintable =', fmStart);
+    const fmSource = editorSource.slice(fmStart, fmEnd);
+    assert.match(fmSource, /stateManager\.saveState\(\);[\s\S]*?deleteCodeBlock\(pre, selection\);[\s\S]*?stateManager\.commitStateAfterChange\(\);[\s\S]*?notifyChangeImmediate\(\);/);
+
+    const langEventStart = editorSource.indexOf("editor.addEventListener('manuldown-code-block-language-change'");
+    const langEventEnd = editorSource.indexOf("editor.addEventListener('scroll'", langEventStart);
+    assert.match(editorSource.slice(langEventStart, langEventEnd), /stateManager\.commitStateAfterChange\(\);/);
+});
+
+test('CodeBlockManager.updateCodeBlockLanguage invokes beforeChange only when language changes', async () => {
+    const codeBlockSource = fs.readFileSync(
+        path.join(__dirname, '..', 'media', 'modules', 'CodeBlockManager.js'),
+        'utf8'
+    );
+    const { CodeBlockManager } = await import(
+        `data:text/javascript;base64,${Buffer.from(codeBlockSource).toString('base64')}`
+    );
+    const domWindow = domino.createWindow('<div id="editor"><pre><code class="language-javascript">const x = 1;</code></pre></div>');
+    const previousDocument = global.document;
+    const previousNavigator = global.navigator;
+    const previousCustomEvent = global.CustomEvent;
+    global.document = domWindow.document;
+    Object.defineProperty(global, 'navigator', { value: { platform: 'MacIntel' }, configurable: true });
+    global.CustomEvent = class CustomEvent extends domWindow.Event {
+        constructor(type, init) { super(type, init); }
+    };
+    try {
+        const editor = domWindow.document.getElementById('editor');
+        let beforeChanges = 0;
+        let languageEvents = 0;
+        editor.addEventListener('manuldown-code-block-language-change', () => { languageEvents++; });
+        const manager = new CodeBlockManager(editor, null, null, {
+            beforeChange: () => { beforeChanges++; },
+        });
+        manager.addCodeBlockControls = () => {};
+        const pre = editor.querySelector('pre');
+
+        manager.updateCodeBlockLanguage(pre, 'javascript');
+        assert.equal(beforeChanges, 0);
+
+        manager.updateCodeBlockLanguage(pre, 'python');
+        assert.equal(beforeChanges, 1);
+        assert.equal(languageEvents, 2);
+        assert.equal(pre.querySelector('code').className, 'language-python');
+    } finally {
+        if (previousDocument === undefined) delete global.document;
+        else global.document = previousDocument;
+        if (previousNavigator === undefined) delete global.navigator;
+        else Object.defineProperty(global, 'navigator', { value: previousNavigator, configurable: true });
+        if (previousCustomEvent === undefined) delete global.CustomEvent;
+        else global.CustomEvent = previousCustomEvent;
+    }
 });

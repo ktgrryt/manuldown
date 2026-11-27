@@ -1718,7 +1718,8 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     });
     const codeBlockManager = new CodeBlockManager(editor, cursorManager, vscode, {
         shouldSuppressKeydownNav: (direction) => shouldSuppressKeydownNav(direction),
-        recordCtrlNavHandled: (direction, fromCommand) => recordCtrlNavHandled(direction, fromCommand)
+        recordCtrlNavHandled: (direction, fromCommand) => recordCtrlNavHandled(direction, fromCommand),
+        beforeChange: () => { typingUndoGroup.break(); stateManager.saveState(); }
     });
     new MermaidViewer(editor);
     const tocManager = new TableOfContentsManager(editor, tocContainer, tocContent, tocEmpty, {
@@ -9235,6 +9236,29 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     }
 
     let performAuxiliaryHistoryCommand = () => false;
+    let dismissLinkPopoverForHistoryRestore = () => {};
+
+    function resetCompositionState() {
+        isComposing = false;
+        activeCompositionElement = null;
+        compositionUpdateGate.reset();
+        pendingHistoryCommandsAfterComposition.length = 0;
+    }
+
+    function clearStaleActiveCompositionElement() {
+        if (!activeCompositionElement) return;
+        const active = document.activeElement;
+        const detached = activeCompositionElement.isConnected === false;
+        const focusMovedAway = !!(
+            active &&
+            active !== document.body &&
+            active !== activeCompositionElement &&
+            !activeCompositionElement.contains?.(active)
+        );
+        if (detached || focusMovedAway) {
+            activeCompositionElement = null;
+        }
+    }
 
     function getHistoryDirectionFromKeyboardEvent(e) {
         if (!e || e.altKey) return null;
@@ -9249,9 +9273,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     }
 
     function isHistoryCommandBlockedByComposition() {
-        if (activeCompositionElement && activeCompositionElement.isConnected === false) {
-            activeCompositionElement = null;
-        }
+        clearStaleActiveCompositionElement();
         return !!(
             isComposing ||
             activeCompositionElement ||
@@ -9279,6 +9301,11 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     }
 
     function syncUiAfterHistoryRestore() {
+        mathManager.dismissEditor();
+        dismissLinkPopoverForHistoryRestore();
+        hideImageResizeOverlay();
+        hideSlashCommandMenu();
+        insertCommandMenu.close();
         footnoteManager.cancelPendingDelete();
         footnoteManager.refresh();
         inlineTocManager.refresh();
@@ -18576,7 +18603,11 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                     e.stopPropagation();
                     const pre = selectedLabel.closest('pre');
                     if (pre) {
+                        typingUndoGroup.break();
+                        stateManager.saveState();
                         deleteCodeBlock(pre, selection);
+                        stateManager.commitStateAfterChange();
+                        notifyChangeImmediate();
                     }
                     return;
                 }
@@ -18896,9 +18927,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         // key event from reaching the workbench command dispatcher.
         document.addEventListener('keydown', (e) => {
             if (!getHistoryDirectionFromKeyboardEvent(e)) return;
-            if (activeCompositionElement && activeCompositionElement.isConnected === false) {
-                activeCompositionElement = null;
-            }
+            clearStaleActiveCompositionElement();
             if (
                 e.isComposing ||
                 isComposing ||
@@ -18916,10 +18945,8 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         document.addEventListener('compositionstart', (e) => {
             activeCompositionElement = e.target || document.activeElement;
         }, true);
-        document.addEventListener('compositionend', (e) => {
-            if (!activeCompositionElement || activeCompositionElement === e.target) {
-                activeCompositionElement = null;
-            }
+        document.addEventListener('compositionend', () => {
+            activeCompositionElement = null;
         }, true);
 
         // フォーカス監視
@@ -19359,6 +19386,17 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             if (!isComposing && !e.isComposing) {
                 flushPendingCaretPlacement();
             }
+            if (
+                (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') &&
+                !e.target?.closest?.('input, textarea, select')
+            ) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!isHistoryCommandBlockedByComposition()) {
+                    performEditorHistoryCommand(e.inputType === 'historyRedo' ? 'redo' : 'undo');
+                }
+                return;
+            }
             if (cursorManager && typeof cursorManager.clearInlineCodeBoundaryState === 'function') {
                 cursorManager.clearInlineCodeBoundaryState();
             }
@@ -19785,6 +19823,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
 
         editor.addEventListener('manuldown-code-block-language-change', () => {
             if (!isUpdating) {
+                stateManager.commitStateAfterChange();
                 notifyChangeImmediate();
             }
         });
@@ -22587,8 +22626,10 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                     e.preventDefault();
 
                     const range = selection.getRangeAt(0);
+                    typingUndoGroup.break();
+                    stateManager.saveState();
                     if (replaceListBoundarySelectionWithDirectLink(range, selection, directLinkTarget)) {
-                        stateManager.saveStateDebounced();
+                        stateManager.commitStateAfterChange();
                         notifyChange();
                         return;
                     }
@@ -22606,7 +22647,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                     // カーソルをリンクの後ろに移動
                     placeCollapsedCaretAfter(selection, link);
 
-                    stateManager.saveStateDebounced();
+                    stateManager.commitStateAfterChange();
                     notifyChange();
                     return;
                 }
@@ -22622,6 +22663,8 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                         const link = createDirectPasteLink(directLinkTarget, directLinkTarget.text);
                         if (!link) return;
 
+                        typingUndoGroup.break();
+                        stateManager.saveState();
                         if (!insertLinkAtCollapsedListBoundary(range, selection, link)) {
                             range.deleteContents();
                             range.insertNode(link);
@@ -22630,7 +22673,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                         // カーソルをリンクの後ろに移動
                         setCaretAfterNode(selection, link);
 
-                        stateManager.saveStateDebounced();
+                        stateManager.commitStateAfterChange();
                         notifyChange();
                         return;
                     }
@@ -24276,9 +24319,12 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             if (sanitizeLinkHref(linkInputBaselineValue)) {
                 currentLink.setAttribute('href', linkInputBaselineValue);
                 currentLink.removeAttribute('data-mdw-preserved-href');
-            } else {
+            } else if (linkInputBaselineValue) {
                 currentLink.removeAttribute('href');
                 currentLink.setAttribute('data-mdw-preserved-href', linkInputBaselineValue);
+            } else {
+                currentLink.removeAttribute('href');
+                currentLink.removeAttribute('data-mdw-preserved-href');
             }
             notifyChange();
             return true;
@@ -24368,6 +24414,8 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             }
             return true;
         }
+
+        dismissLinkPopoverForHistoryRestore = () => hideLinkPopover(true);
 
         performAuxiliaryHistoryCommand = (direction) => {
             if (performLinkInputHistory(direction)) {
@@ -24676,6 +24724,10 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                     targetWidth = Math.max(minWidth, Math.min(targetWidth, maxWidth));
                     const targetHeight = targetWidth / imageResizeState.aspectRatio;
 
+                    if (!imageResizeState.changed) {
+                        typingUndoGroup.break();
+                        stateManager.saveState();
+                    }
                     setImageRenderSize(activeResizeImage, targetWidth, targetHeight);
                     imageResizeState.changed = true;
                     syncImageResizeOverlayPosition();
@@ -24692,7 +24744,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
 
                     if (resized && activeResizeImage) {
                         if (syncImageAltSizeFromRenderedSize(activeResizeImage)) {
-                            stateManager.saveStateDebounced();
+                            stateManager.commitStateAfterChange();
                             notifyChange();
                         }
                     }
@@ -24945,7 +24997,14 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
 
             const checkbox = e.target;
             if (checkbox.tagName === 'INPUT' && checkbox.type === 'checkbox') {
-                // Toggle checked state is handled by the browser automatically
+                // Toggle checked state is handled by the browser automatically.
+                // Save the pre-toggle DOM first so any pending typing before the
+                // click stays a separate undo step from toggling the checkbox.
+                const nextChecked = checkbox.checked;
+                checkbox.checked = !nextChecked;
+                typingUndoGroup.break();
+                stateManager.saveState();
+                checkbox.checked = nextChecked;
                 // Reflect the property before taking the post-change HTML snapshot.
                 if (checkbox.checked) {
                     checkbox.setAttribute('checked', '');
@@ -25402,6 +25461,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 applySettings(message.settings);
                 pendingInitialSelection = message.selection || null;
                 setEditorLoadFailureState(false);
+                resetCompositionState();
                 temporarilySuppressImageRemovalSync();
                 isUpdating = true;
                 replaceEditorContentFromHtml(message.content);
@@ -25437,6 +25497,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             case 'loadError':
                 clearNotifyTimeout();
                 stopManualPointerSelection();
+                resetCompositionState();
                 temporarilySuppressImageRemovalSync();
                 isUpdating = true;
                 try {
@@ -25479,6 +25540,8 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 }
 
                 setEditorLoadFailureState(false);
+                resetCompositionState();
+                stateManager.captureCurrentStateForHistory();
                 temporarilySuppressImageRemovalSync();
                 isUpdating = true;
                 const scrollTop = editor.scrollTop;
@@ -25499,13 +25562,12 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 updateListItemClasses();
                 tocManager.update();
                 codeBlockManager.highlightCodeBlocks();
-                stateManager.clearHistory();
                 // Normalization and syntax highlighting can rebuild the node that held
                 // the caret. Reapply the pre-update position after that DOM work so a
                 // VS Code-side Undo/Redo cannot leave the selection at document start.
                 stateManager.restoreSelection(savedSelection);
                 editor.scrollTop = scrollTop;
-                stateManager.seedState();
+                stateManager.syncExternalUpdate();
                 scheduleEditorOverflowStateUpdate();
                 if (message.external === true) {
                     vscode.postMessage({
@@ -25518,6 +25580,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             case 'refresh':
                 clearNotifyTimeout();
                 setEditorLoadFailureState(false);
+                resetCompositionState();
                 temporarilySuppressImageRemovalSync();
                 isUpdating = true;
                 const scrollTopRefresh = editor.scrollTop;

@@ -28,6 +28,9 @@ export class CodeBlockManager {
         this.recordCtrlNavHandled = typeof options.recordCtrlNavHandled === 'function'
             ? options.recordCtrlNavHandled
             : null;
+        this.beforeChange = typeof options.beforeChange === 'function'
+            ? options.beforeChange
+            : null;
         this.SUPPORTED_LANGUAGES = [
             'javascript', 'typescript', 'python', 'java', 'c', 'cpp', 'csharp',
             'php', 'ruby', 'go', 'rust', 'swift', 'kotlin', 'scala',
@@ -2393,6 +2396,13 @@ export class CodeBlockManager {
     updateCodeBlockLanguage(pre, newLang) {
         const code = pre.querySelector('code');
         if (!code) return;
+
+        const previousLang = this._getCodeBlockLanguage(code);
+        const normalizedNext = String(newLang || '').trim().toLowerCase() || 'plaintext';
+        const normalizedPrev = String(previousLang || '').trim().toLowerCase() || 'plaintext';
+        if (normalizedNext !== normalizedPrev) {
+            this.beforeChange?.();
+        }
 
         const isMermaid = this._isMermaidLanguage(newLang);
         if (isMermaid && !this._isMermaidLanguage(this._getCodeBlockLanguage(code))) {

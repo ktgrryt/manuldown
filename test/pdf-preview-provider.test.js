@@ -274,3 +274,26 @@ test('late generation results cannot replace the latest layout', async t => {
     provider.dispose();
     assert.equal(pending[1].options.signal.aborted, true);
 });
+
+test('PDF preview undo/redo restores layout preference and accepts history shortcuts outside break-editing mode', async t => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const { entry, message } = await fixture(t);
+    await message('displayed');
+    await message('layout', { layout: { paper: 'Letter', landscape: true } });
+    assert.equal(preferences.get('manulDown.pdf.layout').paper, 'Letter');
+    assert.equal(preferences.get('manulDown.pdf.layout').landscape, true);
+
+    await message('undo');
+    assert.equal(entry.session.layout.paper, 'A4');
+    assert.equal(entry.session.layout.landscape, false);
+    assert.equal(preferences.get('manulDown.pdf.layout').paper, 'A4');
+    assert.equal(preferences.get('manulDown.pdf.layout').landscape, false);
+
+    await message('redo');
+    assert.equal(entry.session.layout.paper, 'Letter');
+    assert.equal(preferences.get('manulDown.pdf.layout').paper, 'Letter');
+
+    const previewScript = fs.readFileSync(path.join(__dirname, '..', 'media', 'pdf-preview.js'), 'utf8');
+    assert.doesNotMatch(previewScript, /if \(!editingBreaks \|\| !\(event\.metaKey \|\| event\.ctrlKey\)/);
+});
