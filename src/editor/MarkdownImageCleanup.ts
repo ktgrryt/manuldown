@@ -115,24 +115,28 @@ function isMissingError(error: unknown): boolean {
     return code === 'ENOENT' || code === 'FileNotFound';
 }
 
+function safeDecodeURIComponent(value: string): string {
+    try {
+        return decodeURIComponent(value);
+    } catch {
+        return value;
+    }
+}
+
 function resolveRelativeHref(documentUri: vscode.Uri, href: string): vscode.Uri | undefined {
     if (!href || /^(?:[a-z][a-z0-9+.-]*:|[\\/]|#|\?)/i.test(href)) {
         return undefined;
     }
     const suffixAt = href.search(/[?#]/);
     const pathname = suffixAt < 0 ? href : href.slice(0, suffixAt);
-    try {
-        const decoded = decodeURIComponent(pathname);
-        if (!decoded || /[\\\u0000-\u001f\u007f]/.test(decoded) || decoded.startsWith('/')) {
-            return undefined;
-        }
-        return vscode.Uri.joinPath(
-            documentUri.with({ path: path.posix.dirname(documentUri.path), query: '', fragment: '' }),
-            decoded
-        );
-    } catch {
+    const decoded = safeDecodeURIComponent(pathname);
+    if (!decoded || /[\\\u0000-\u001f\u007f]/.test(decoded) || decoded.startsWith('/')) {
         return undefined;
     }
+    return vscode.Uri.joinPath(
+        documentUri.with({ path: path.posix.dirname(documentUri.path), query: '', fragment: '' }),
+        decoded
+    );
 }
 
 function resolveReaderPaths(documentUri: vscode.Uri, href: string): vscode.Uri[] {
@@ -144,7 +148,7 @@ function resolveReaderPaths(documentUri: vscode.Uri, href: string): vscode.Uri[]
         if (/^file:/i.test(href)) {
             return [vscode.Uri.parse(href).with({ query: '', fragment: '' })];
         }
-        const pathname = decodeURIComponent(href.split(/[?#]/, 1)[0]);
+        const pathname = safeDecodeURIComponent(href.split(/[?#]/, 1)[0]);
         if (pathname.startsWith('/') && !pathname.startsWith('//')) {
             const root = vscode.workspace.getWorkspaceFolder(documentUri)?.uri;
             return [

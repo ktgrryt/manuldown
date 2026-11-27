@@ -584,7 +584,7 @@ export class ToolbarManager {
             return;
         }
 
-        if ((command === 'codeblock' || command === 'mathblock') && this.isSelectionInCodeBlockContext()) {
+        if ((command === 'codeblock' || command === 'mathblock' || command === 'table') && this.isSelectionInCodeBlockContext()) {
             this.updateToolbarState();
             return;
         }
@@ -923,7 +923,7 @@ export class ToolbarManager {
                 !!activeHeadingCommand &&
                 activeHeadingCommand === command;
             const disabledByList = this.listRestrictedCommands.has(command) && inListContext;
-            const disabledCodeBlockInCodeBlock = (command === 'codeblock' || command === 'mathblock') && inCodeBlockContext;
+            const disabledCodeBlockInCodeBlock = (command === 'codeblock' || command === 'mathblock' || command === 'table') && inCodeBlockContext;
             const disabledLinkInCodeBlock = command === 'link' && inCodeBlockContext;
             const disabledInlineCode = command === 'inlinecode' && !this.canToggleInlineCode();
             const disabledImageInCode = command === 'image' &&
@@ -1942,6 +1942,7 @@ export class ToolbarManager {
                 newRange.selectNodeContents(newElement);
                 selection.removeAllRanges();
                 selection.addRange(newRange);
+                this._dispatchEditorInputEvent();
                 return;
             }
             currentBlock = currentBlock.parentElement;

@@ -720,7 +720,7 @@ export class DOMUtils {
 
         boundaryNodes.forEach((boundary) => {
             if (boundary.parentNode) {
-                boundary.replaceWith(ownerDocument.createTextNode('<br>'));
+                boundary.replaceWith(ownerDocument.createElement('br'));
             }
         });
     }
@@ -854,7 +854,7 @@ export class DOMUtils {
         // history must not turn an untouched gap into a Markdown blank line.
         clone.querySelectorAll('[data-mdw-code-gap="true"]').forEach(paragraph => {
             const hasText = paragraph.textContent !== '';
-            const hasContent = !!paragraph.querySelector('img,hr,table,pre,ul,ol,input,blockquote');
+            const hasContent = !!paragraph.querySelector('img,hr,table,pre,ul,ol,input,blockquote,[data-mdw-math],[data-mdw-footnote-ref],[data-mdw-opaque-source]');
             if (!hasText && !hasContent) {
                 paragraph.remove();
             } else {
@@ -1176,19 +1176,20 @@ export class DOMUtils {
                 } else {
                     // 空で新規作成でない場合は削除
                     // テキストノードとして空文字を挿入してカーソル位置を保持できるようにする
+                    const caretWasInside = !!(
+                        selection &&
+                        selection.rangeCount > 0 &&
+                        code.contains(selection.getRangeAt(0).startContainer)
+                    );
                     const emptyText = document.createTextNode('');
                     code.replaceWith(emptyText);
 
-                    // 削除されたcodeがあった場所を記録（カーソル復元用）
-                    if (selection && selection.rangeCount > 0) {
-                        const range = selection.getRangeAt(0);
-                        if (code.contains(range.startContainer)) {
-                            const newRange = document.createRange();
-                            newRange.setStart(emptyText, 0);
-                            newRange.collapse(true);
-                            selection.removeAllRanges();
-                            selection.addRange(newRange);
-                        }
+                    if (caretWasInside && selection) {
+                        const newRange = document.createRange();
+                        newRange.setStart(emptyText, 0);
+                        newRange.collapse(true);
+                        selection.removeAllRanges();
+                        selection.addRange(newRange);
                     }
                 }
             } else {
@@ -1276,12 +1277,15 @@ export class DOMUtils {
             )
         );
 
+        const isExcludedEditorUi = (element) =>
+            Boolean(element && typeof element.closest === 'function' && element.closest('[data-exclude-from-markdown="true"]'));
+
         // Pasting from rich text editors can leave visual styles in the live
         // contenteditable DOM even when the saved Markdown cannot represent them.
-        // Table overlays use inline display and geometry to keep insertion and
-        // selection feedback visible across change notifications.
+        // Table overlays and Mermaid previews use inline styles to keep visual
+        // rendering intact across change notifications.
         this.editor.querySelectorAll('[style]').forEach(element => {
-            if (element.tagName === 'IMG' || isCodeBlockToolbarPart(element) || isTableOverlay(element)) {
+            if (element.tagName === 'IMG' || isCodeBlockToolbarPart(element) || isTableOverlay(element) || isExcludedEditorUi(element)) {
                 return;
             }
             element.removeAttribute('style');
@@ -1292,6 +1296,7 @@ export class DOMUtils {
             if (isSyntaxHighlightToken(element) ||
                 isTableStructureHandle(element) ||
                 isInlineCodeCaretAnchor(element) ||
+                isExcludedEditorUi(element) ||
                 element.getAttribute('data-mdw-source-zero-width') === 'true' ||
                 element.hasAttribute('data-mdw-escaped-character') ||
                 (element.tagName === 'SPAN' && element.hasAttribute('data-mdw-math')) ||

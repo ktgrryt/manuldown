@@ -36,34 +36,42 @@ export class Capture {
     private child: ChildProcessWithoutNullStreams;
     private closed: Promise<void>;
     private stopping = false;
+    private clearWatch: () => void;
     constructor(command: { file: string; args: string[] }, data: (bytes: Buffer) => void, failure: (message: string) => void) {
         const child = this.child = launch(command.file, command.args);
         let detail = '';
-        let timeout: NodeJS.Timeout;
+        let timeout: NodeJS.Timeout | undefined;
+        this.clearWatch = () => {
+            if (timeout) {
+                clearTimeout(timeout);
+                timeout = undefined;
+            }
+        };
         const watch = (ms: number) => {
-            clearTimeout(timeout);
+            this.clearWatch();
             timeout = setTimeout(() => { detail = 'No audio received. Check device permissions and connections.'; child.kill('SIGKILL'); }, ms);
         };
         watch(90000); // allow the OS permission sheet to be answered
-        child.stdout.on('data', bytes => { data(bytes); watch(15000); });
+        child.stdout.on('data', bytes => { data(bytes); if (!this.stopping) { watch(15000); } });
         child.stderr.on('data', bytes => { detail = (detail + bytes.toString()).slice(-1500); });
         child.stdin.on('error', () => {}); // close reports startup and device errors
         child.on('error', error => { detail = error.message; });
-        this.closed = new Promise(resolve => child.once('close', code => {
-            clearTimeout(timeout);
+        this.closed = new Promise(resolve => child.once('close', () => {
+            this.clearWatch();
             resolve();
-            if (!this.stopping || (code !== 0 && code !== 255)) {
+            if (!this.stopping) {
                 failure(detail.trim() || 'Audio capture stopped unexpectedly. Check your device and recording permissions.');
             }
         }));
     }
     async stop() {
         this.stopping = true;
+        this.clearWatch();
         this.child.stdin.end('q\n');
         const timer = setTimeout(() => this.child.kill('SIGKILL'), 3000);
         try { await this.closed; } finally { clearTimeout(timer); }
     }
-    dispose() { this.stopping = true; this.child.kill('SIGKILL'); }
+    dispose() { this.stopping = true; this.clearWatch(); this.child.kill('SIGKILL'); }
 }
 
 export class Recognizer {
@@ -117,5 +125,17 @@ export class Recognizer {
             } else { worker.stdin.end(wave(pcm)); }
         });
     }
-    dispose() { this.child?.stdin.end(); this.child?.kill(); }
+    dispose() {
+        const child = this.child;
+        if (!child) { return; }
+        child.stdin.end();
+        child.kill();
+        if (child.exitCode === null && child.signalCode === null) {
+            const killTimer = setTimeout(() => {
+                try { child.kill('SIGKILL'); } catch { /* Already exited. */ }
+            }, 1500);
+            killTimer.unref?.();
+            child.once('close', () => clearTimeout(killTimer));
+        }
+    }
 }

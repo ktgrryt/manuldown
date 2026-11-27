@@ -659,8 +659,9 @@ export class MarkdownConverter {
 
         // 太字構文をチェック **text**
         // As in CommonMark, the text inside the delimiters must not start or
-        // end with whitespace ("5 * 3 *" stays text).
-        const boldMatch = rawText.match(/\*\*([^*\s](?:[^*]*[^*\s])?)\*\*$/);
+        // end with whitespace ("5 * 3 *" stays text). Do not consume "***text**"
+        // before the user finishes typing "***text***".
+        const boldMatch = rawText.match(/(?<!\*)\*\*([^*\s](?:[^*]*[^*\s])?)\*\*$/);
         if (boldMatch && cursorOffset === rawText.length) {
             const boldStart = rawText.length - boldMatch[0].length;
             const boldClosingStart = rawText.length - 2;
@@ -747,7 +748,7 @@ export class MarkdownConverter {
 
         // 取り消し線構文をチェック ~~text~~（カーソル直前の範囲で判定）
         const beforeCursorText = rawText.slice(0, cursorOffset);
-        const strikeMatch = beforeCursorText.match(/~~([^~]+)~~(\s*)$/);
+        const strikeMatch = beforeCursorText.match(/(?<!~)~~([^~\s](?:[^~]*[^~\s])?)~~(\s*)$/);
         if (strikeMatch) {
             const matchedText = strikeMatch[0];
             const trailingSpace = strikeMatch[2] || '';
@@ -799,9 +800,9 @@ export class MarkdownConverter {
         // As when the document is opened, the TeX must not start or end with
         // whitespace ("$5 and $" stays text), and "$$" never closes it.
         const mathMatch = insertedText === '$'
-            ? beforeCursorText.match(/(^|[^$\\])\$([^$\s](?:[^$]*[^$\s\\])?)\$$/)
+            ? beforeCursorText.match(/(^|[^$\\])\$((?:\\.|[^$\s\\])(?:\\.|[^$\\\r\n])*?)\$$/)
             : null;
-        if (mathMatch) {
+        if (mathMatch && !/\s\$$/.test(mathMatch[0])) {
             const mathStart = beforeCursorText.length - mathMatch[0].length + mathMatch[1].length;
             const beforeText = rawText.slice(0, mathStart);
             const tex = rawText.slice(mathStart + 1, beforeCursorText.length - 1)
@@ -1201,8 +1202,14 @@ export class MarkdownConverter {
                             fragment.appendChild(document.createTextNode(beforeLink));
                         }
 
+                        const strippedHref = String(href || '').replace(/[\u0000-\u001F\u007F]/g, '').trim();
+                        const hasUnsafeScheme = /^[a-z][a-z0-9+.-]*:/i.test(strippedHref) &&
+                            !/^(?:https?|mailto|tel):/i.test(strippedHref);
+                        if (hasUnsafeScheme) {
+                            return false;
+                        }
                         const link = document.createElement('a');
-                        link.setAttribute('href', href);
+                        link.setAttribute('href', strippedHref);
                         if (title !== undefined) {
                             link.setAttribute('title', title.replace(/\\([!-/:-@[-`{-~])/g, '$1'));
                         }

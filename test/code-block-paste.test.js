@@ -110,3 +110,83 @@ test('empty clipboard text leaves the current selection intact', () => {
     assert.equal(container.textContent, 'text PLACEHOLDER');
     assert.equal(prevented, true);
 });
+
+test('pasting a bare URL when caret sits directly on PRE inserts literal text into CODE without creating a link', () => {
+    const window = domino.createWindow('<div id="editor"><pre><code>\n</code></pre></div>');
+    const document = window.document;
+    const editor = document.getElementById('editor');
+    const pre = editor.querySelector('pre');
+    const code = pre.querySelector('code');
+    const range = {
+        startContainer: pre, endContainer: pre, commonAncestorContainer: pre,
+        startOffset: 0, endOffset: 0, collapsed: true,
+        setStart(node, offset) { this.startContainer = node; this.endContainer = node; this.commonAncestorContainer = node; this.startOffset = offset; this.endOffset = offset; },
+        collapse() { this.collapsed = true; },
+        deleteContents() {},
+        insertNode(node) { this.startContainer.insertBefore(node, this.startContainer.childNodes[this.startOffset] || null); },
+    };
+    const selection = { isCollapsed: true, rangeCount: 1, getRangeAt: () => range, toString: () => '' };
+    const domUtils = {
+        getParentElement(node, tag) {
+            for (let current = node.nodeType === 3 ? node.parentElement : node; current && current !== editor; current = current.parentElement) {
+                if (current.tagName === tag) return current;
+            }
+            return null;
+        },
+        ensureInlineCodeSpaces() {}, cleanupGhostStyles() {},
+    };
+    const env = {
+        document, editor, window: { getSelection: () => selection }, domUtils,
+        Node: window.Node, isUpdating: false,
+        INTERNAL_EDITOR_HTML_CLIPBOARD_TYPE: 'application/x-manuldown-editor-html',
+        INTERNAL_EDITOR_PLAIN_TEXT_CLIPBOARD_TYPE: 'application/x-manuldown-editor-plain-text',
+        finalizePendingPastedPathLinks() {},
+        tableManager: { handleEdgePaste: () => false, handlePaste: () => false, wrapTables() {} },
+        extractInternalHtmlFromMarkedClipboardHtml: () => '',
+        getPastedAbsolutePathCandidate: () => null, pastedTextLooksLikeList: () => false,
+        createOfficeClipboardHtml: () => '', replaceListBoundarySelectionWithDirectLink: () => false,
+        extractHtmlClipboardFragment: value => value,
+        placeCollapsedCaretAfter() {}, setCaretAfterNode() {},
+        typingUndoGroup: { break() {} },
+        stateManager: { saveState() {}, saveStateDebounced() {}, commitStateAfterChange() {} }, notifyChange() {},
+        cleanupEmptyStrikeAtSelection() {}, cleanupEmptyStrikes() {}, unwrapStrikeAtSelection() {},
+        normalizeLineBreakMode: () => 'hard', createLineBreakNode: () => document.createElement('br'),
+        normalizeCheckboxListItems() {}, applyImageRenderSizes() {},
+        ...Object.fromEntries([
+            'tryInsertHorizontalRuleFromPastedText', 'tryInsertFencedCodeBlockFromPastedText',
+            'tryInsertMarkdownTableFromPastedText', 'tryInsertMarkdownBlockquoteFromPastedText',
+            'tryInsertMarkdownHeadingsFromPastedText', 'tryInsertMarkdownListFromPastedText',
+            'tryInsertMixedMarkdownFromPastedText', 'tryInsertInlineMarkdownFromPastedText',
+            'tryInsertAutoLinkedTextFromPastedText',
+        ].map(name => [name, () => false])),
+    };
+    let handler;
+    editor.addEventListener = (_type, callback) => { handler = callback; };
+    const declarations = [
+        slice('function normalizeClipboardPlainText(', 'function parsePastedFenceOpening('),
+        slice('const absoluteUrlPattern =', 'const hasLinkLikeText ='),
+        slice('const isRangeInsideCodeBlock =', 'const findMarkdownClosingBracket ='),
+        slice('const hasVisibleLinkText =', 'const getSingleListItemSelectedAtListBoundary ='),
+        slice('const insertPlainTextPreservingLineBreaks =', '// Footnote numbers and formulas'),
+        slice('const insertTextWithPasteBehavior =', 'applyTextInsertionWithPasteRules ='),
+        slice("editor.addEventListener('paste', (e) => {", '// Snapshot the selection before the native context menu'),
+    ].join('\n');
+    new Function(...Object.keys(env), declarations)(...Object.values(env));
+    let prevented = false;
+    handler({
+        clipboardData: { items: [], getData: type => type === 'text/plain' ? 'https://example.com/foo' : '' },
+        preventDefault() { prevented = true; },
+    });
+    assert.equal(prevented, true);
+    assert.ok(!pre.querySelector('a'), 'must never insert <a> inside <pre>');
+    assert.match(code.textContent, /https:\/\/example\.com\/foo/);
+});
+
+test('auto-link splitting skips URLs inside backtick code spans and fenced code blocks', async () => {
+    const { pathToFileURL } = require('node:url');
+    const { TableManager } = await import(pathToFileURL(path.join(__dirname, '..', 'media/modules/TableManager.js')).href);
+    const tm = Object.create(TableManager.prototype);
+    const tokens = tm._splitTextByDetectedLinks('Run `https://code.example.com` and visit https://prose.example.com');
+    const urls = tokens.filter(t => t.type === 'url').map(t => t.value);
+    assert.deepEqual(urls, ['https://prose.example.com']);
+});

@@ -329,8 +329,23 @@ function scale() {
     return element('zoom').value === 'fit' ? Math.max(.25, (pages.clientWidth - padding) / pageSize.width) : Number(element('zoom').value);
 }
 
+function acknowledgeDisplayedIfReady() {
+    if (acknowledgedPdfKey !== currentPdfKey &&
+        documentIdentity?.sessionId === state?.sessionId &&
+        documentIdentity?.revision === state?.revision &&
+        (rendered.has(firstVisiblePage) || rendered.size > 0)) {
+        acknowledgedPdfKey = currentPdfKey;
+        send('displayed', documentIdentity);
+        console.info('[ManulDown PDF] First page displayed', { elapsedMs: Math.round(performance.now() - viewerStartedAt) });
+    }
+}
+
 async function renderPage(number, token) {
-    if (!pdf || token !== generation || rendered.has(number)) return;
+    if (!pdf || token !== generation) return;
+    if (rendered.has(number)) {
+        acknowledgeDisplayedIfReady();
+        return;
+    }
     if (tasks.has(number)) return tasks.get(number).promise;
     const current = pdf;
     const page = await current.getPage(number);
@@ -356,12 +371,7 @@ async function renderPage(number, token) {
             hasDisplayedPreview = true;
             updateLoadingState();
             focusPendingBoundary();
-            if (number === firstVisiblePage && acknowledgedPdfKey !== currentPdfKey &&
-                documentIdentity?.sessionId === state?.sessionId && documentIdentity?.revision === state?.revision) {
-                acknowledgedPdfKey = currentPdfKey;
-                send('displayed', documentIdentity);
-                console.info('[ManulDown PDF] First page displayed', { elapsedMs: Math.round(performance.now() - viewerStartedAt) });
-            }
+            acknowledgeDisplayedIfReady();
         }
     } finally {
         if (tasks.get(number) === task) tasks.delete(number);
@@ -445,7 +455,7 @@ async function showPdf(message) {
     updateLoadingState();
     syncPageNavigation();
     syncZoomControls();
-    await oldLoading?.destroy();
+    await oldLoading?.destroy().catch(() => {});
     try {
         const pdfjs = await library;
         if (currentPdfKey !== key) return;
@@ -456,11 +466,15 @@ async function showPdf(message) {
         loadingTask = task;
         const loaded = await task.promise;
         if (currentPdfKey !== key || state.sessionId !== message.sessionId || state.revision !== message.revision) {
-            await task.destroy(); return;
+            await task.destroy().catch(() => {}); return;
+        }
+        const firstPageSize = (await loaded.getPage(1)).getViewport({ scale: 1 });
+        if (currentPdfKey !== key || state.sessionId !== message.sessionId || state.revision !== message.revision) {
+            await task.destroy().catch(() => {}); return;
         }
         pdf = loaded;
         documentIdentity = { sessionId: message.sessionId, revision: message.revision };
-        pageSize = (await pdf.getPage(1)).getViewport({ scale: 1 });
+        pageSize = firstPageSize;
         boundaries = Array.isArray(message.boundaries) ? message.boundaries : [];
         displayedBreaks = new Set(state.breaks);
         element('page-count').textContent = `/ ${pdf.numPages}`;
@@ -596,15 +610,22 @@ pages.addEventListener('scroll', () => {
         thumbnails.selectPage(currentPageNumber());
         syncPageNavigation();
         // Release distant canvases; long documents should not retain every bitmap.
+        // Keep eviction strictly outside IntersectionObserver's 800px rootMargin
+        // and re-observe evicted holders so scrolling back always re-renders them.
         const boundary = pages.getBoundingClientRect();
-        for (const number of rendered) {
+        const evictionMargin = Math.max(pages.clientHeight * 3, 1200);
+        for (const number of [...rendered]) {
             const holder = pageNodes[number - 1];
             const box = holder.getBoundingClientRect();
-            if (box.bottom < boundary.top - pages.clientHeight * 3 || box.top > boundary.bottom + pages.clientHeight * 3) {
+            if (box.bottom < boundary.top - evictionMargin || box.top > boundary.bottom + evictionMargin) {
                 const canvas = holder.querySelector('canvas');
                 if (canvas) { canvas.width = 0; canvas.height = 0; canvas.remove(); }
                 rendered.delete(number);
                 holder.classList.remove('page-rendered');
+                if (observer) {
+                    observer.unobserve(holder);
+                    observer.observe(holder);
+                }
             }
         }
     });

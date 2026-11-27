@@ -890,9 +890,13 @@ export class TranscriptPanel {
     updateRows(entries) {
         const previous = this.rows;
         this.rows = new Map();
+        const occurrenceCounts = new Map();
         for (const entry of entries) {
             const source = entry.source ?? this.session?.source ?? 'unknown';
-            const key = `${source}:${entry.startMs}`;
+            const baseKey = `${source}:${entry.startMs}`;
+            const occurrence = occurrenceCounts.get(baseKey) || 0;
+            occurrenceCounts.set(baseKey, occurrence + 1);
+            const key = occurrence === 0 ? baseKey : `${baseKey}:${occurrence}`;
             const row = previous.get(key) ?? this.createRow(source);
             previous.delete(key);
             if (row.entry?.text !== entry.text) row.body.textContent = entry.text;
@@ -949,7 +953,7 @@ export class TranscriptPanel {
         else delete this.microphone.dataset.recordingPhase;
         if (this.status.textContent !== heading) this.status.textContent = heading;
         this.clock.hidden = !showRecordingControls;
-        if (active) {
+        if (active && !(phase === 'paused' && this.menu.view === 'discard')) {
             this.menu.close();
         }
         this.updateMicrophoneLabel();

@@ -8,6 +8,9 @@ window.manulPdfReady = (async () => {
     })]);
     const formula = (node, tex, displayMode) => {
         try {
+            if (!window.katex || typeof window.katex.renderToString !== 'function') {
+                throw new Error('KaTeX is unavailable');
+            }
             node.innerHTML = window.katex.renderToString(tex, {
                 displayMode, throwOnError: true, trust: false, strict: 'ignore', maxSize: 100, maxExpand: 1000,
             });
@@ -16,10 +19,12 @@ window.manulPdfReady = (async () => {
             warnings.push(`Formula could not be rendered: ${tex.slice(0, 80)}`);
         }
     };
+    const hasClassCaseInsensitive = (element, target) =>
+        Array.from(element.classList).some(cls => cls.toLowerCase() === target);
     for (const node of root.querySelectorAll('[data-mdw-math]')) {
         formula(node, node.textContent, node.getAttribute('data-mdw-math') === 'display');
     }
-    for (const code of root.querySelectorAll('pre > code.language-math')) {
+    for (const code of [...root.querySelectorAll('pre > code')].filter(el => hasClassCaseInsensitive(el, 'language-math'))) {
         const block = document.createElement('div');
         block.className = 'export-math';
         const id = code.parentElement.getAttribute('data-export-block');
@@ -27,17 +32,17 @@ window.manulPdfReady = (async () => {
         formula(block, code.textContent, true);
         code.parentElement.replaceWith(block);
     }
-    if (window.Prism) {
+    if (window.Prism && typeof window.Prism.highlightElement === 'function') {
         for (const code of root.querySelectorAll('pre > code')) {
-            if (!code.classList.contains('language-mermaid')) window.Prism.highlightElement(code);
+            if (!hasClassCaseInsensitive(code, 'language-mermaid')) window.Prism.highlightElement(code);
         }
     }
     await deadline(document.fonts.ready, 'Font loading');
-    if (window.mermaid) {
+    if (window.mermaid && typeof window.mermaid.initialize === 'function' && typeof window.mermaid.render === 'function') {
         window.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'default',
             fontFamily: window.getComputedStyle(document.body).fontFamily });
         let sequence = 0;
-        for (const code of root.querySelectorAll('pre > code.language-mermaid')) {
+        for (const code of [...root.querySelectorAll('pre > code')].filter(el => hasClassCaseInsensitive(el, 'language-mermaid'))) {
             const container = document.createElement('div');
             container.className = 'export-diagram';
             const id = code.parentElement.getAttribute('data-export-block');

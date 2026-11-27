@@ -283,7 +283,7 @@ export class FootnoteManager {
                 // and deleting all its text. Keep subsequent edits inside it.
                 this.placeCaret(content, true, { alignToTop: false });
             }
-            let backref = definition.querySelector('[data-mdw-footnote-backref]');
+            let backref = Array.from(definition.children).find(node => node.hasAttribute('data-mdw-footnote-backref')) || null;
             if (!backref) {
                 backref = this.editor.ownerDocument.createElement('a');
                 backref.className = 'mdw-footnote-backref';
@@ -478,8 +478,10 @@ export class FootnoteManager {
     }
 
     focusNumber(number) {
+        if (!number) return;
+        const target = number.matches?.('sup[data-mdw-footnote-ref]') ? number.querySelector('a') : number;
+        if (!target) return;
         this.editor.ownerDocument.defaultView.getSelection()?.removeAllRanges();
-        const target = number.matches('sup[data-mdw-footnote-ref]') ? number.querySelector('a') : number;
         target.focus({ preventScroll: true });
         this.revealCaretTarget(number, null, { alignToTop: false });
     }
@@ -536,8 +538,11 @@ export class FootnoteManager {
         const focused = this.getFocusedBackref();
         if (focused) {
             const definition = focused.closest('[data-mdw-footnote-definition]');
+            if (!definition) return false;
             if (direction === 'forward') {
-                this.placeCaret(definition.querySelector('.mdw-footnote-content'), true, { alignToTop: false });
+                const content = definition.querySelector('.mdw-footnote-content');
+                if (!content) return false;
+                this.placeCaret(content, true, { alignToTop: false });
                 return true;
             }
             const previous = definition.previousElementSibling;
@@ -865,11 +870,16 @@ export class FootnoteManager {
         if (focused && !event.shiftKey) {
             if (verticalDirection) {
                 const definition = focused.closest('[data-mdw-footnote-definition]');
+                if (!definition) return false;
                 const adjacent = verticalDirection === 'backward' ? definition.previousElementSibling : definition.nextElementSibling;
-                if (adjacent?.hasAttribute('data-mdw-footnote-definition')) {
-                    this.focusNumber(adjacent.querySelector('[data-mdw-footnote-backref]'));
+                const adjacentBackref = adjacent?.hasAttribute('data-mdw-footnote-definition')
+                    ? Array.from(adjacent.children).find(node => node.hasAttribute('data-mdw-footnote-backref'))
+                    : null;
+                if (adjacentBackref) {
+                    this.focusNumber(adjacentBackref);
                 } else if (verticalDirection === 'forward') {
-                    this.placeCaret(definition.querySelector('.mdw-footnote-content'), true, { alignToTop: false });
+                    const content = definition.querySelector('.mdw-footnote-content');
+                    if (content) this.placeCaret(content, true, { alignToTop: false });
                 } else {
                     this.moveAcrossBackref(selection, 'backward');
                     return false;
@@ -879,7 +889,10 @@ export class FootnoteManager {
                 return true;
             }
             if (!event.ctrlKey && event.key === 'Escape') {
-                this.placeCaret(focused.closest('[data-mdw-footnote-definition]').querySelector('.mdw-footnote-content'), true, { alignToTop: false });
+                const content = focused.closest('[data-mdw-footnote-definition]')?.querySelector('.mdw-footnote-content');
+                if (content) {
+                    this.placeCaret(content, true, { alignToTop: false });
+                }
                 event.preventDefault();
                 event.stopPropagation();
                 return true;
@@ -1007,7 +1020,9 @@ export class FootnoteManager {
         const references = Array.from(this.editor.querySelectorAll('sup[data-mdw-footnote-ref]'))
             .filter(node => node.getAttribute('data-mdw-footnote-ref') === key);
         this.stateManager.saveState();
-        if (references.length) this.placeCaret(references[0], false);
+        const externalReference = references.find(ref => !definitions.some(def => def.contains(ref)));
+        const affectedParents = new Set(references.map(ref => ref.parentElement).filter(Boolean));
+        if (externalReference) this.placeCaret(externalReference, false);
         else {
             const selection = this.editor.ownerDocument.defaultView.getSelection();
             const range = this.editor.ownerDocument.createRange();
@@ -1018,6 +1033,36 @@ export class FootnoteManager {
             selection.addRange(range);
         }
         for (const node of references.concat(definitions)) node.remove();
+        for (const parent of affectedParents) {
+            if (parent.isConnected && parent.tagName === 'P' &&
+                parent.textContent.replace(/[\u200B\u2060\uFEFF]/g, '') === '' &&
+                !parent.firstElementChild) {
+                parent.appendChild(this.editor.ownerDocument.createElement('br'));
+            }
+        }
+        const hasEditableBlock = Array.from(this.editor.children).some(child =>
+            child.getAttribute?.('data-exclude-from-markdown') !== 'true' &&
+            !child.classList?.contains('md-table-insert-line')
+        );
+        if (!hasEditableBlock) {
+            const p = this.editor.ownerDocument.createElement('p');
+            p.appendChild(this.editor.ownerDocument.createElement('br'));
+            this.editor.insertBefore(p, this.editor.firstChild);
+        }
+        const selection = this.editor.ownerDocument.defaultView.getSelection();
+        const currentRange = selection?.rangeCount ? selection.getRangeAt(0) : null;
+        if (selection && (!currentRange || !this.editor.contains(currentRange.startContainer) || currentRange.startContainer === this.editor)) {
+            const fallback = Array.from(this.editor.children).find(child =>
+                child.getAttribute?.('data-exclude-from-markdown') !== 'true' &&
+                !child.classList?.contains('md-table-insert-line')
+            ) || this.editor;
+            const range = this.editor.ownerDocument.createRange();
+            range.setStart(fallback, 0);
+            range.collapse(true);
+            this.editor.focus({ preventScroll: true });
+            selection.removeAllRanges();
+            selection.addRange(range);
+        }
         this.lastReferences.delete(key);
         this.refresh();
         this.stateManager.commitStateAfterChange();

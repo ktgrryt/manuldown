@@ -738,7 +738,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     }
 
     function hasExplicitScheme(value) {
-        return /^[a-z][a-z0-9+.-]*:/i.test(String(value || '').trim());
+        return /^[a-z][a-z0-9+.-]*:/i.test(String(value || '').replace(/[\u0000-\u001F\u007F]/g, '').trim());
     }
 
     function isWebviewResourceUrl(urlLike) {
@@ -755,7 +755,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     }
 
     function sanitizeLinkHref(rawHref) {
-        const href = String(rawHref || '').trim();
+        const href = String(rawHref || '').replace(/[\u0000-\u001F\u007F]/g, '').trim();
         if (!href) return null;
         if (href.startsWith('#') || href.startsWith('/') || href.startsWith('./') || href.startsWith('../')) {
             return href;
@@ -1017,10 +1017,13 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
 
             Array.from(element.childNodes || []).forEach((child) => sanitizeNode(child));
 
-            if (tag === 'a' && !element.hasAttribute('href') &&
-                !(allowInternalMetadata && element.hasAttribute('data-mdw-preserved-href'))) {
-                unwrapElement(element);
-                return;
+            if (tag === 'a') {
+                const insideCode = Boolean(element.parentElement?.closest?.('pre, code'));
+                if (insideCode || (!element.hasAttribute('href') &&
+                    !(allowInternalMetadata && element.hasAttribute('data-mdw-preserved-href')))) {
+                    unwrapElement(element);
+                    return;
+                }
             }
 
             if (tag === 'img') {
@@ -1301,6 +1304,9 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     }
 
     function hideImageResizeOverlay() {
+        if (imageResizeState && typeof imageResizeState.cancel === 'function') {
+            imageResizeState.cancel();
+        }
         if (imageResizeOverlay) {
             imageResizeOverlay.style.display = 'none';
         }
@@ -1353,14 +1359,6 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     function isEditorEffectivelyEmpty() {
         if (!editor) return true;
         return !Array.from(editor.childNodes || []).some((node) => isRenderableEditorNode(node));
-    }
-
-    function placeCaretAtEditorStart() {
-        if (!editor) return false;
-        const selection = window.getSelection();
-        if (!selection) return false;
-        placeCollapsedCaret(selection, editor, 0);
-        return true;
     }
 
     function clearEditorContentAndPlaceCaret(selectionOverride = null) {
@@ -1727,8 +1725,10 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         enabled: settingsState.tocEnabled,
         scrollDuration: TOC_SCROLL_DURATION_MS
     });
-    function placeCaretAtEditorStart(selection) {
-        if (!selection) return;
+    function placeCaretAtEditorStart(selectionOverride = null) {
+        if (!editor) return false;
+        const selection = selectionOverride || window.getSelection();
+        if (!selection) return false;
         const firstBlock = Array.from(editor.children).find(child =>
             !child.classList?.contains('md-table-insert-line') &&
             child.getAttribute?.('data-exclude-from-markdown') !== 'true' &&
@@ -1738,6 +1738,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             ? (getPreferredFirstTextNodeForElement(firstBlock) || firstBlock)
             : editor;
         placeCollapsedCaret(selection, target, 0);
+        return true;
     }
 
     function restoreFocusToEditor() {
@@ -3270,14 +3271,33 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             .replace(/[\u000B\u000C\u2028\u2029]/g, '\n');
     }
 
-    function parsePastedFenceOpening(line) {
-        const match = String(line || '').match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-        if (!match || (match[1][0] === '`' && match[2].includes('`'))) return null;
-        return { marker: match[1][0], length: match[1].length, language: match[2].trim() };
+    function parsePastedFenceOpening(line, options = {}) {
+        const pattern = options.allowAnyIndent
+            ? /^([ \t]*)(`{3,}|~{3,})(.*)$/
+            : /^( {0,3})(`{3,}|~{3,})(.*)$/;
+        const match = String(line || '').match(pattern);
+        if (!match || (match[2][0] === '`' && match[3].includes('`'))) return null;
+        return {
+            indent: match[1] || '',
+            marker: match[2][0],
+            length: match[2].length,
+            language: match[3].trim()
+        };
     }
 
     function isPastedFenceClosing(line, fence) {
-        return new RegExp(`^ {0,3}${fence.marker}{${fence.length},}[ \\t]*$`).test(line);
+        const indentPrefix = fence.indent ? `[ \\t]{0,${fence.indent.length + 3}}` : ' {0,3}';
+        return new RegExp(`^${indentPrefix}${fence.marker}{${fence.length},}[ \\t]*$`).test(line);
+    }
+
+    function stripPastedFenceIndent(line, indent) {
+        if (!indent || !line) return line;
+        if (line.startsWith(indent)) {
+            return line.slice(indent.length);
+        }
+        const leadingMatch = line.match(/^[ \t]*/);
+        const leading = leadingMatch ? leadingMatch[0] : '';
+        return line.slice(Math.min(leading.length, indent.length));
     }
 
     function isOfficeClipboardHtml(rawHtml) {
@@ -5298,6 +5318,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     }
 
     function openInsertCommandMenu() {
+        hideImageResizeOverlay();
         if (!insertCommandMenu.open()) return false;
         hideSlashCommandMenu();
         requestCustomSlashCommands(false);
@@ -9476,7 +9497,8 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             return true;
         }
 
-        if (!isMac && e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.key === '5') {
+        if (!isMac && e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey &&
+            (e.code === 'Digit5' || e.key === '5' || e.key === '%')) {
             e.preventDefault();
             e.stopPropagation();
             toolbarManager.executeCommand('strikethrough');
@@ -19328,7 +19350,11 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                         if (!converted) {
                             notifyChange();
                         }
-                        editor.focus();
+                        const ownerDoc = editor?.ownerDocument || (typeof document !== 'undefined' ? document : null);
+                        const activeEl = ownerDoc?.activeElement;
+                        if (!activeEl || activeEl === ownerDoc?.body || editor.contains?.(activeEl)) {
+                            editor.focus({ preventScroll: true });
+                        }
                     }
 
                     // Advance the local revision before replaying the external
@@ -19405,8 +19431,11 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             cursorManager.normalizeTextBlockCaret();
             typingUndoGroup.break();
             // Record the committed text before the composition changes the DOM,
-            // so undo never lands on half-typed (uncommitted) IME text.
-            stateManager.flushDebouncedState();
+            // so undo never lands on half-typed (uncommitted) IME text or drops
+            // a preceding programmatic edit (paste, cut, block insert).
+            if (!stateManager.flushDebouncedState()) {
+                stateManager.saveState();
+            }
             cursorManager.prepareInlineCodeComposition();
         }, true);
 
@@ -19914,8 +19943,72 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             return { candidate, trailing };
         };
 
+        const findCodeSpanRangesInText = (source) => {
+            const ranges = [];
+            const lines = source.split('\n');
+            let lineStart = 0;
+            let activeFence = null;
+            let fenceStart = -1;
+            for (let idx = 0; idx < lines.length; idx++) {
+                const line = lines[idx];
+                const lineEnd = lineStart + line.length + (idx < lines.length - 1 ? 1 : 0);
+                if (activeFence) {
+                    if (isPastedFenceClosing(line, activeFence)) {
+                        ranges.push({ start: fenceStart, end: lineEnd });
+                        activeFence = null;
+                        fenceStart = -1;
+                    }
+                } else {
+                    const opened = parsePastedFenceOpening(line, { allowAnyIndent: true });
+                    if (opened) {
+                        activeFence = opened;
+                        fenceStart = lineStart;
+                    } else {
+                        // Scan inline backtick spans on non-fenced lines.
+                        let pos = 0;
+                        while (pos < line.length) {
+                            if (line[pos] !== '`') {
+                                pos++;
+                                continue;
+                            }
+                            let runEnd = pos;
+                            while (runEnd < line.length && line[runEnd] === '`') runEnd++;
+                            const runLen = runEnd - pos;
+                            let search = runEnd;
+                            let closeStart = -1;
+                            while (search < line.length) {
+                                const next = line.indexOf('`', search);
+                                if (next === -1) break;
+                                let nextEnd = next;
+                                while (nextEnd < line.length && line[nextEnd] === '`') nextEnd++;
+                                if (nextEnd - next === runLen) {
+                                    closeStart = next;
+                                    break;
+                                }
+                                search = nextEnd;
+                            }
+                            if (closeStart > runEnd) {
+                                ranges.push({ start: lineStart + pos, end: lineStart + closeStart + runLen });
+                                pos = closeStart + runLen;
+                            } else {
+                                pos = runEnd;
+                            }
+                        }
+                    }
+                }
+                lineStart = lineEnd;
+            }
+            if (activeFence && fenceStart >= 0) {
+                ranges.push({ start: fenceStart, end: source.length });
+            }
+            return ranges;
+        };
+
         const splitTextByDetectedLinks = (rawText) => {
             const source = String(rawText || '').replace(/\r\n?/g, '\n');
+            const codeRanges = findCodeSpanRangesInText(source);
+            const isInsideCodeRange = (start, end) =>
+                codeRanges.some((r) => start >= r.start && end <= r.end);
             const tokens = [];
             let lastIndex = 0;
             let match;
@@ -19924,6 +20017,10 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             while ((match = detectedLinkPattern.exec(source)) !== null) {
                 const index = match.index;
                 const matchedText = match[0] || '';
+
+                if (isInsideCodeRange(index, index + matchedText.length)) {
+                    continue;
+                }
 
                 if (index > lastIndex) {
                     tokens.push({ type: 'text', value: source.slice(lastIndex, index) });
@@ -20231,9 +20328,10 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         const isRangeInsideCodeBlock = (range) => {
             if (!range) return false;
             const container = range.commonAncestorContainer;
-            const codeElement = domUtils.getParentElement(container, 'CODE');
-            const preElement = codeElement ? domUtils.getParentElement(codeElement, 'PRE') : null;
-            return !!(codeElement && preElement);
+            const preElement = domUtils.getParentElement(container, 'PRE');
+            if (!preElement) return false;
+            if (preElement.classList?.contains?.('mdw-opaque-source')) return false;
+            return Boolean(domUtils.getParentElement(container, 'CODE') || preElement.querySelector?.('code'));
         };
 
         // Both ends of the range are inside the same inline (non-PRE) code.
@@ -20522,15 +20620,37 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 }
 
                 if (!matched && source[cursor] === '`') {
-                    const end = source.indexOf('`', cursor + 1);
-                    if (hasClosing(end) && end > cursor + 1) {
+                    let runEnd = cursor;
+                    while (runEnd < source.length && source[runEnd] === '`') runEnd++;
+                    const delimLen = runEnd - cursor;
+                    let search = runEnd;
+                    let closeStart = -1;
+                    while (search < source.length) {
+                        const next = source.indexOf('`', search);
+                        if (next === -1) break;
+                        let nextEnd = next;
+                        while (nextEnd < source.length && source[nextEnd] === '`') nextEnd++;
+                        if (nextEnd - next === delimLen) {
+                            closeStart = next;
+                            break;
+                        }
+                        search = nextEnd;
+                    }
+                    if (closeStart > runEnd) {
+                        let codeContent = source.slice(runEnd, closeStart);
+                        if (codeContent.length >= 2 && codeContent.startsWith(' ') && codeContent.endsWith(' ') && codeContent.trim() !== '') {
+                            codeContent = codeContent.slice(1, -1);
+                        }
                         flushText(cursor);
                         const code = document.createElement('code');
-                        code.textContent = source.slice(cursor + 1, end);
+                        code.textContent = codeContent;
                         parentNode.appendChild(code);
                         converted = true;
-                        cursor = end + 1;
+                        cursor = closeStart + delimLen;
                         textStart = cursor;
+                        matched = true;
+                    } else {
+                        cursor = runEnd;
                         matched = true;
                     }
                 }
@@ -20827,6 +20947,19 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 range.deleteContents();
             }
 
+            // If caret was placed directly on <pre> (outside its <code> child),
+            // redirect insertion into <code> so code block structure stays intact.
+            if (range.startContainer && range.startContainer.nodeType === Node.ELEMENT_NODE &&
+                range.startContainer.tagName === 'PRE') {
+                const targetCode = range.startContainer.querySelector('code');
+                if (targetCode) {
+                    const codeIndex = Array.from(range.startContainer.childNodes || []).indexOf(targetCode);
+                    const atEnd = codeIndex >= 0 && range.startOffset > codeIndex;
+                    range.setStart(targetCode, atEnd ? (targetCode.childNodes || []).length : 0);
+                    range.collapse(true);
+                }
+            }
+
             const normalized = String(text || '').replace(/\r\n?/g, '\n');
             const lines = normalized.split('\n');
             const fragment = document.createDocumentFragment();
@@ -21038,12 +21171,67 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             const autoLinkUrlTextNodesInContainer = (rootNode) => {
                 if (!rootNode) return;
 
+                // Track fenced Markdown code blocks embedded as plain text lines
+                // (e.g. Word/Teams <p class="MsoNormal">```<br>https://...<br>```</p>)
+                // so URLs inside them are never turned into clickable links.
+                const fencedTextNodes = new Set();
+                let activeFence = null;
+                const allNodesWalker = document.createTreeWalker(
+                    rootNode,
+                    NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT
+                );
+                let scanNode = allNodesWalker.nextNode();
+                let currentLineText = '';
+                let currentLineNodes = [];
+                const flushFenceLine = () => {
+                    if (activeFence) {
+                        currentLineNodes.forEach((n) => fencedTextNodes.add(n));
+                        if (isPastedFenceClosing(currentLineText, activeFence)) {
+                            activeFence = null;
+                        }
+                    } else {
+                        const opened = parsePastedFenceOpening(currentLineText, { allowAnyIndent: true });
+                        if (opened) {
+                            activeFence = opened;
+                            currentLineNodes.forEach((n) => fencedTextNodes.add(n));
+                        }
+                    }
+                    currentLineText = '';
+                    currentLineNodes = [];
+                };
+                while (scanNode) {
+                    if (scanNode.nodeType === Node.ELEMENT_NODE) {
+                        const tag = scanNode.tagName;
+                        if (tag === 'BR' || tag === 'P' || tag === 'DIV' || tag === 'LI' || tag === 'PRE') {
+                            flushFenceLine();
+                        }
+                    } else if (scanNode.nodeType === Node.TEXT_NODE) {
+                        const raw = String(scanNode.textContent || '').replace(/\r\n?/g, '\n');
+                        if (raw.includes('\n')) {
+                            const parts = raw.split('\n');
+                            parts.forEach((part, partIdx) => {
+                                currentLineText += part;
+                                currentLineNodes.push(scanNode);
+                                if (partIdx < parts.length - 1) {
+                                    flushFenceLine();
+                                }
+                            });
+                        } else {
+                            currentLineText += raw;
+                            currentLineNodes.push(scanNode);
+                        }
+                    }
+                    scanNode = allNodesWalker.nextNode();
+                }
+                flushFenceLine();
+
                 const walker = document.createTreeWalker(
                     rootNode,
                     NodeFilter.SHOW_TEXT,
                     {
                         acceptNode: (node) => {
                             if (isPreparedCalloutText(node)) return NodeFilter.FILTER_SKIP;
+                            if (fencedTextNodes.has(node)) return NodeFilter.FILTER_SKIP;
                             const text = node && node.textContent ? node.textContent : '';
                             if (!hasLinkLikeText(text)) {
                                 return NodeFilter.FILTER_SKIP;
@@ -21425,7 +21613,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             if (typeof rawText !== 'string') return false;
             const normalized = rawText.replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '');
             const lines = normalized.split('\n');
-            const fence = parsePastedFenceOpening(lines[0]);
+            const fence = parsePastedFenceOpening(lines[0], { allowAnyIndent: true });
             if (!fence) return false;
             const closing = lines.findIndex((line, index) => index > 0 && isPastedFenceClosing(line, fence));
             if (closing !== lines.length - 1) return false;
@@ -21438,7 +21626,8 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             }
 
             const language = fence.language;
-            const codeContent = lines.slice(1, closing).join('\n') || '\n';
+            const bodyLines = lines.slice(1, closing).map((line) => stripPastedFenceIndent(line, fence.indent));
+            const codeContent = bodyLines.join('\n') || '\n';
             const pre = document.createElement('pre');
             const code = document.createElement('code');
             if (language) {
@@ -21643,11 +21832,41 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 }
             };
 
-            for (const line of quoteLines) {
+            for (let qIndex = 0; qIndex < quoteLines.length; qIndex++) {
+                const line = quoteLines[qIndex];
                 if (line === null) {
                     flushEmptyParagraphIfNeeded();
                     paragraph = null;
                     continue;
+                }
+                const quoteFence = parsePastedFenceOpening(line, { allowAnyIndent: true });
+                if (quoteFence) {
+                    let closeIdx = -1;
+                    for (let k = qIndex + 1; k < quoteLines.length; k++) {
+                        if (quoteLines[k] !== null && isPastedFenceClosing(quoteLines[k], quoteFence)) {
+                            closeIdx = k;
+                            break;
+                        }
+                    }
+                    if (closeIdx !== -1) {
+                        flushEmptyParagraphIfNeeded();
+                        paragraph = null;
+                        const pre = document.createElement('pre');
+                        const code = document.createElement('code');
+                        if (quoteFence.language) {
+                            code.className = `language-${quoteFence.language.toLowerCase()}`;
+                        }
+                        const body = quoteLines
+                            .slice(qIndex + 1, closeIdx)
+                            .map((entry) => entry === null ? '' : stripPastedFenceIndent(entry, quoteFence.indent))
+                            .join('\n');
+                        code.textContent = body === '' ? '\n' : body;
+                        pre.appendChild(code);
+                        codeBlockManager.addCodeBlockControls(pre, quoteFence.language);
+                        blockquote.appendChild(pre);
+                        qIndex = closeIdx;
+                        continue;
+                    }
                 }
                 if (!paragraph) {
                     paragraph = document.createElement('p');
@@ -22046,7 +22265,25 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             if (lines.length === 0) return false;
             const hasExplicitBlankLine = lines.some((line) => isPastedBlankLine(line));
 
-            const isFenceStart = (line) => !!parsePastedFenceOpening(line);
+            const findMixedFenceAt = (index) => {
+                const candidate = parsePastedFenceOpening(lines[index], { allowAnyIndent: true });
+                if (!candidate) return null;
+                if (!candidate.indent || candidate.indent.length <= 3) {
+                    return candidate;
+                }
+                // For deeply indented fences (e.g. 4+ spaces or tab copied from
+                // inside a list), require an explicit matching closing fence.
+                for (let k = index + 1; k < lines.length; k++) {
+                    if (isPastedFenceClosing(lines[k], candidate)) {
+                        return candidate;
+                    }
+                }
+                return null;
+            };
+            const isFenceStart = (indexOrLine) =>
+                typeof indexOrLine === 'number'
+                    ? !!findMixedFenceAt(indexOrLine)
+                    : !!parsePastedFenceOpening(indexOrLine);
             const parseHeadingLine = (line) => {
                 const match = (line || '').match(/^\s*(#{1,6})\s+(.+?)\s*$/);
                 if (!match) return null;
@@ -22069,7 +22306,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 if (index < 0 || index >= lines.length) return false;
                 const line = lines[index];
                 if (isPastedBlankLine(line)) return false;
-                if (isFenceStart(line)) return true;
+                if (isFenceStart(index)) return true;
                 if (isTableStartAt(index)) return true;
                 if (parseHeadingLine(line)) return true;
                 if (parseHrLine(line)) return true;
@@ -22104,7 +22341,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                     continue;
                 }
 
-                const fence = parsePastedFenceOpening(line);
+                const fence = findMixedFenceAt(i);
                 if (fence) {
                     let closeIndex = -1;
                     for (let j = i + 1; j < lines.length; j++) {
@@ -22116,7 +22353,10 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                     const unclosed = closeIndex === -1;
                     if (unclosed) closeIndex = lines.length;
                     const language = fence.language;
-                    const body = lines.slice(i + 1, closeIndex).join('\n');
+                    const body = lines
+                        .slice(i + 1, closeIndex)
+                        .map((entry) => stripPastedFenceIndent(entry, fence.indent))
+                        .join('\n');
                     const codeContent = unclosed ? body.replace(/\n$/, '') : body;
                     const pre = document.createElement('pre');
                     const code = document.createElement('code');
@@ -22217,11 +22457,42 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                             paragraph.appendChild(document.createElement('br'));
                         }
                     };
-                    quoteLines.forEach((qLine) => {
+                    for (let qIdx = 0; qIdx < quoteLines.length; qIdx++) {
+                        const qLine = quoteLines[qIdx];
                         if (qLine.trim() === '') {
                             flushParagraph();
                             paragraph = null;
-                            return;
+                            continue;
+                        }
+                        const quoteFence = parsePastedFenceOpening(qLine, { allowAnyIndent: true });
+                        if (quoteFence) {
+                            let closeIdx = -1;
+                            for (let k = qIdx + 1; k < quoteLines.length; k++) {
+                                if (isPastedFenceClosing(quoteLines[k], quoteFence)) {
+                                    closeIdx = k;
+                                    break;
+                                }
+                            }
+                            if (closeIdx !== -1) {
+                                flushParagraph();
+                                paragraph = null;
+                                const pre = document.createElement('pre');
+                                const code = document.createElement('code');
+                                if (quoteFence.language) {
+                                    code.className = `language-${quoteFence.language.toLowerCase()}`;
+                                }
+                                const body = quoteLines
+                                    .slice(qIdx + 1, closeIdx)
+                                    .map((entry) => stripPastedFenceIndent(entry, quoteFence.indent))
+                                    .join('\n');
+                                code.textContent = body === '' ? '\n' : body;
+                                pre.appendChild(code);
+                                codeBlockManager.addCodeBlockControls(pre, quoteFence.language);
+                                blockquote.appendChild(pre);
+                                hasMarkdownSyntax = true;
+                                qIdx = closeIdx;
+                                continue;
+                            }
                         }
                         if (!paragraph) {
                             paragraph = document.createElement('p');
@@ -22233,7 +22504,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                         if (inlineConverted) {
                             hasMarkdownSyntax = true;
                         }
-                    });
+                    }
                     flushParagraph();
                     if (blockquote.childNodes.length === 0) {
                         const p = document.createElement('p');
@@ -22640,6 +22911,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                     selection &&
                     !selection.isCollapsed &&
                     pastedAbsolutePath &&
+                    !isRangeInsideCodeBlock(pasteRange) &&
                     beginPastedPathLinkRequest(
                         selection.getRangeAt(0),
                         selection,
@@ -22681,11 +22953,11 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 }
 
                 // URL/メールアドレスがペーストされた場合（選択なし）、自動的にリンクを作成
-                if (selection && selection.isCollapsed && directLinkTarget) {
+                if (selection && selection.rangeCount > 0 && selection.isCollapsed && directLinkTarget) {
                     const range = selection.getRangeAt(0);
                     const container = range.commonAncestorContainer;
                     const codeElement = domUtils.getParentElement(container, 'CODE');
-                    if (!codeElement) {
+                    if (!codeElement && !isRangeInsideCodeBlock(range)) {
                         e.preventDefault();
 
                         const link = createDirectPasteLink(directLinkTarget, directLinkTarget.text);
@@ -22784,6 +23056,16 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         document.addEventListener('cut', () => { clipboardCopySequence++; }, true);
         const handleEditorCopy = (e) => {
             if (isUpdating || e.defaultPrevented) return;
+            const targetElement = e.target && e.target.nodeType === Node.ELEMENT_NODE
+                ? e.target
+                : e.target?.parentElement;
+            if (targetElement?.closest?.('input, textarea, select, button, [data-exclude-from-markdown="true"]')) {
+                return;
+            }
+            const activeEl = document.activeElement;
+            if (activeEl && !editor.contains(activeEl) && activeEl.matches?.('input, textarea, select')) {
+                return;
+            }
             const selection = window.getSelection();
             if (!selection || !selection.rangeCount || selection.isCollapsed || !e.clipboardData) return;
             const anchorRange = selection.getRangeAt(0);
@@ -24761,27 +25043,36 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                     syncImageResizeOverlayPosition();
                 };
 
-                const onMouseUp = () => {
+                const onMouseUp = (endEvent) => {
                     document.removeEventListener('mousemove', onMouseMove);
                     document.removeEventListener('mouseup', onMouseUp);
                     document.documentElement.removeEventListener('mouseleave', onMouseUp);
+                    window.removeEventListener('blur', onMouseUp);
                     document.body.classList.remove('image-resizing');
 
-                    const resized = !!(imageResizeState && imageResizeState.changed && activeResizeImage);
+                    const cancelled = endEvent === 'cancel';
+                    const resized = !cancelled && !!(imageResizeState && imageResizeState.changed && activeResizeImage);
+                    const wasChanged = !!(imageResizeState && imageResizeState.changed);
+                    const targetImage = activeResizeImage;
                     imageResizeState = null;
 
-                    if (resized && activeResizeImage) {
-                        if (syncImageAltSizeFromRenderedSize(activeResizeImage)) {
+                    if (cancelled && wasChanged && targetImage) {
+                        applyImageRenderSizeFromAlt(targetImage);
+                        stateManager.pendingChangeSelection = null;
+                    } else if (resized && targetImage) {
+                        if (syncImageAltSizeFromRenderedSize(targetImage)) {
                             stateManager.commitStateAfterChange();
                             notifyChange();
                         }
                     }
                     syncImageResizeOverlayPosition();
                 };
+                imageResizeState.cancel = () => onMouseUp('cancel');
 
                 document.addEventListener('mousemove', onMouseMove);
                 document.addEventListener('mouseup', onMouseUp);
                 document.documentElement.addEventListener('mouseleave', onMouseUp);
+                window.addEventListener('blur', onMouseUp);
             });
 
             document.body.appendChild(overlay);
@@ -24927,6 +25218,17 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         }
 
         document.addEventListener('keydown', (e) => {
+            if (e.isComposing || isComposing || compositionUpdateGate.composing) return;
+            const keyTarget = e.target && e.target.nodeType === Node.ELEMENT_NODE
+                ? e.target
+                : e.target?.parentElement;
+            if (keyTarget?.closest?.('input, textarea, select, [data-exclude-from-markdown="true"]')) {
+                return;
+            }
+            const activeEl = document.activeElement;
+            if (activeEl && !editor.contains(activeEl) && activeEl.matches?.('input, textarea, select')) {
+                return;
+            }
             const isResizeDown =
                 e.key === 'ArrowDown' && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey;
             const isResizeUp =
@@ -25176,6 +25478,9 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         document.addEventListener('keydown', (e) => {
             if (activeResizeImage && e.key === 'Escape') {
                 e.preventDefault();
+                if (imageResizeState && typeof imageResizeState.cancel === 'function') {
+                    imageResizeState.cancel();
+                }
                 hideImageResizeOverlay();
                 return;
             }
@@ -25207,6 +25512,8 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                     // Ctrl+F: カーソルを1文字前に進める（macOS Emacsスタイル）
                     if (input && document.activeElement === input) {
                         e.preventDefault();
+                        e.stopPropagation();
+                        recordCtrlNavHandled('right', false);
                         const pos = input.selectionStart;
                         if (pos < input.value.length) {
                             input.setSelectionRange(pos + 1, pos + 1);
@@ -25719,6 +26026,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 );
                 break;
             case 'openSearch':
+                hideImageResizeOverlay();
                 searchManager.open();
                 break;
             case 'historyCommand':
@@ -26029,6 +26337,13 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             case 'cursorMove':
                 if (insertCommandMenu.handleCursorMove(message.direction)) break;
                 if (transcriptPanel.handleCursorMove(message.direction)) break;
+                if (
+                    document.activeElement &&
+                    !editor.contains(document.activeElement) &&
+                    document.activeElement.matches?.('input, textarea, select')
+                ) {
+                    break;
+                }
                 lastCaretIntentSource = 'keyboard';
                 if (shouldSuppressCommandNav(message.direction)) {
                     break;

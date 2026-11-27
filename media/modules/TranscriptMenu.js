@@ -576,7 +576,12 @@ export class TranscriptMenu {
             return;
         }
         if (this.filterWrap) {
-            this.filterWrap.hidden = this.items.length < FILTER_THRESHOLD;
+            const hideFilter = this.items.length < FILTER_THRESHOLD;
+            this.filterWrap.hidden = hideFilter;
+            if (hideFilter && this.query) {
+                this.query = '';
+                if (this.filterInput) this.filterInput.value = '';
+            }
         }
         this.renderRows();
         this.positionPopup();

@@ -79,3 +79,15 @@ test('missing images are visible and reported after exporting', async () => {
     assert.match(writes[0][1].toString(), /Image unavailable: missing/);
     assert.match(notices[0], /Image unavailable or blocked: missing/);
 });
+
+test('HTML export uses unique per-page CSP nonces and handles mixed-case fences', async () => {
+    const first = await buildHtmlPage(path.join(root.path, 'media'), '<pre><code class="language-Mermaid">graph LR; A-->B</code></pre>', 'First');
+    const second = await buildHtmlPage(path.join(root.path, 'media'), '<pre><code class="language-Math">x^2</code></pre>', 'Second');
+    const nonce1 = first.match(/script-src 'nonce-([a-f0-9]+)'/)?.[1];
+    const nonce2 = second.match(/script-src 'nonce-([a-f0-9]+)'/)?.[1];
+    assert.ok(nonce1 && nonce1.length >= 32, 'CSP nonce must be dynamically generated');
+    assert.ok(nonce2 && nonce2 !== nonce1, 'Each exported page must receive a fresh CSP nonce');
+    assert.doesNotMatch(first, /nonce-manul-pdf/);
+    assert.match(first, /mermaid/i, 'mixed-case language-Mermaid must embed mermaid bundle');
+    assert.match(second, /katex/i, 'mixed-case language-Math must embed katex bundle');
+});

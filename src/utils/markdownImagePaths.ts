@@ -1,4 +1,5 @@
 import { marked, Token } from 'marked';
+import { calloutRanges, parseCallout } from '../editor/Callouts';
 import { createBoundedTokenizer } from '../editor/MarkdownNesting';
 
 const { createWindow } = require('@mixmark-io/domino');
@@ -224,21 +225,52 @@ function collectPaths(markdown: string, includeLinks: boolean): PathReference[] 
             if (tag[0].startsWith('</')) {
                 continue;
             }
-            const attribute = name === 'img' ? 'src' : includeLinks && name === 'a' ? 'href' : '';
-            if (!attribute) {
+            const primaryAttribute = name === 'img' ? 'src' : includeLinks && name === 'a' ? 'href' : '';
+            const scanSrcset = name === 'img' || name === 'source';
+            if (!primaryAttribute && !scanSrcset) {
                 continue;
             }
             const attributes = /([^\s=<>/'"]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
             const contents = tag[0];
             for (let attr; (attr = attributes.exec(contents));) {
-                if (attr[1].toLowerCase() !== attribute) {
+                const attrName = attr[1].toLowerCase();
+                if (attrName !== primaryAttribute && !(scanSrcset && attrName === 'srcset')) {
                     continue;
                 }
                 const value = attr[2] ?? attr[3] ?? attr[4];
                 const quote = attr[2] !== undefined ? '"' : attr[3] !== undefined ? "'" : '';
-                const start = attr.index + attr[0].length - value.length - (quote ? 1 : 0);
-                add(source, tag.index + start, tag.index + start + value.length, value, true, quote);
-                break;
+                const valueStart = attr.index + attr[0].length - value.length - (quote ? 1 : 0);
+                if (attrName === 'srcset') {
+                    // Parse HTML srcset candidates: optional whitespace, URL, optional descriptor, comma.
+                    let pos = 0;
+                    while (pos < value.length) {
+                        while (pos < value.length && /[\s,]/.test(value[pos])) { pos++; }
+                        if (pos >= value.length) { break; }
+                        const urlStart = pos;
+                        while (pos < value.length && !/\s/.test(value[pos])) {
+                            if (value[pos] === ',' && (pos + 1 >= value.length || /\s/.test(value[pos + 1]))) {
+                                break;
+                            }
+                            pos++;
+                        }
+                        let urlEnd = pos;
+                        while (urlEnd > urlStart && value[urlEnd - 1] === ',') { urlEnd--; }
+                        if (urlEnd > urlStart) {
+                            add(
+                                source,
+                                tag.index + valueStart + urlStart,
+                                tag.index + valueStart + urlEnd,
+                                value.slice(urlStart, urlEnd),
+                                true,
+                                quote
+                            );
+                        }
+                        while (pos < value.length && value[pos] !== ',') { pos++; }
+                        if (pos < value.length && value[pos] === ',') { pos++; }
+                    }
+                    continue;
+                }
+                add(source, tag.index + valueStart, tag.index + valueStart + value.length, value, true, quote);
             }
         }
     };
@@ -351,6 +383,61 @@ function collectPaths(markdown: string, includeLinks: boolean): PathReference[] 
         }
     };
     visit(tokens, input, true);
+
+    // Marked lexes MyST backtick callouts (```{note}) and indented continuation
+    // paragraphs in MkDocs callouts (!!! note) as code blocks. Scan their
+    // callout bodies with exact source offsets so referenced images are never
+    // mistakenly deleted by cleanup or left behind on move.
+    const scanCalloutBodies = (source: SourceText, depth: number): void => {
+        if (depth >= 4) {
+            return;
+        }
+        for (const range of calloutRanges(source.text)) {
+            const callout = parseCallout(source.text.slice(range.start, range.end));
+            if (!callout || (callout.format !== 'myst' && callout.format !== 'mkdocs')) {
+                continue;
+            }
+            const rawSlice = source.text.slice(range.start, range.end);
+            const rawLines = rawSlice.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+            if (rawLines.length < 2) {
+                continue;
+            }
+            const firstLine = rawLines[0];
+            if (!firstLine) {
+                continue;
+            }
+            const endLineIndex = callout.format === 'myst' ? rawLines.length - 1 : rawLines.length;
+            const mkdocsBodyIndent = callout.format === 'mkdocs'
+                ? new RegExp('^(?:' + callout.indent + ' {4}|\\t)')
+                : null;
+            let bodyText = '';
+            const bodyOffsets: number[] = [];
+            let lineOffset = range.start + firstLine.length;
+            for (let idx = 1; idx < endLineIndex; idx++) {
+                const rawLine = rawLines[idx];
+                if (!rawLine) { continue; }
+                let strip = 0;
+                if (mkdocsBodyIndent) {
+                    const indentMatch = rawLine.match(mkdocsBodyIndent);
+                    strip = indentMatch ? indentMatch[0].length : 0;
+                }
+                for (let ch = strip; ch < rawLine.length; ch++) {
+                    bodyText += rawLine[ch];
+                    bodyOffsets.push(source.offsets[lineOffset + ch]);
+                }
+                lineOffset += rawLine.length;
+            }
+            if (bodyText.trim() !== '') {
+                const bodySource: SourceText = { text: bodyText, offsets: bodyOffsets };
+                const bodyLexer = new marked.Lexer({ tokenizer: createBoundedTokenizer(), gfm: true });
+                bodyLexer.tokens.links = tokens.links;
+                visit(bodyLexer.lex(bodySource.text), bodySource, true, 0, []);
+                scanCalloutBodies(bodySource, depth + 1);
+            }
+        }
+    };
+    scanCalloutBodies(input, 0);
+
     const seenDefinitions = new Set<string>();
     for (const definition of definitions.sort((a, b) => a.source.offsets[a.start] - b.source.offsets[b.start])) {
         if (usedDefinitions.has(definition.label) && !seenDefinitions.has(definition.label)) {

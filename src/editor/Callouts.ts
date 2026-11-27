@@ -1,6 +1,6 @@
 import { CalloutVariant, fencedDescriptor, FencedService, gitbookCloser, gitbookOpener, mystHasOptions } from './CalloutFormats';
-import { marked } from 'marked';
-import { createBoundedTokenizer } from './MarkdownNesting';
+import { Marked, marked } from 'marked';
+import { boundedBlockquote, createBoundedTokenizer } from './MarkdownNesting';
 
 export { CalloutService, CalloutVariant, isCalloutService, resolveCalloutService } from './CalloutFormats';
 
@@ -296,6 +296,33 @@ export function unsupportedCalloutSource(source: string): string | null {
     return extent?.unsupported ? extent.raw : null;
 }
 
+const standaloneCalloutMarked = new Marked({
+    breaks: true,
+    gfm: true,
+    pedantic: false,
+    extensions: [
+        {
+            name: 'blockquote',
+            level: 'block',
+            tokenizer(source: string) {
+                return boundedBlockquote((this.lexer as any).tokenizer, source);
+            },
+        },
+        {
+            name: 'callout',
+            level: 'block',
+            tokenizer(source: string) {
+                const callout = parseCallout(source);
+                if (callout) {
+                    return { type: 'callout', raw: callout.raw };
+                }
+                const raw = unsupportedCalloutSource(source);
+                return raw ? { type: 'callout', raw, unsupported: true } : undefined;
+            },
+        },
+    ],
+});
+
 /** Top-level token ranges, retaining original CRLF offsets. */
 export function calloutRanges(source: string): Array<{ start: number; end: number }> {
     let normalized = '';
@@ -308,7 +335,9 @@ export function calloutRanges(source: string): Array<{ start: number; end: numbe
     offsets.push(source.length);
     const ranges: Array<{ start: number; end: number }> = [];
     let cursor = 0;
-    for (const token of marked.lexer(normalized)) {
+    const hasGlobalCallout = Boolean(marked.defaults.extensions?.block?.length);
+    const lexed = hasGlobalCallout ? marked.lexer(normalized) : standaloneCalloutMarked.lexer(normalized);
+    for (const token of lexed) {
         const start = normalized.indexOf(token.raw, cursor);
         if (start < 0) {break;}
         cursor = start + token.raw.length;

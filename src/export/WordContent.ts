@@ -15,7 +15,12 @@ function prepareAlignment(math: any, preview: any, source: string): void {
     // A Word matrix can align the left and right sides independently, including in
     // readers that print the literal & from Word's equation-array alignment points.
     const aligned = /^\s*\\begin\{(aligned|align\*)\}([\s\S]*?)\\end\{\1\}\s*$/.exec(source);
-    if (aligned && !/^\s*\[/.test(aligned[2]) && !table.querySelector('.mml-eqn-num')) {
+    if (
+        aligned &&
+        !/\\(?:begin|end)\{(?:aligned|align\*)\}/.test(aligned[2]) &&
+        !/^\s*\[/.test(aligned[2]) &&
+        !table.querySelector('.mml-eqn-num')
+    ) {
         const columns = table.getAttribute('columnalign').trim().split(/\s+/).map((value: string) => value[0]).join('');
         annotation.textContent = `\\begin{array}{${columns}}${aligned[2]}\\end{array}`;
         return;

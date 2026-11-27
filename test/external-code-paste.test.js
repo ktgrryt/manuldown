@@ -37,6 +37,7 @@ function fixture() {
         },
         normalizeCheckboxListItems() {}, updateListItemClasses() {},
         domUtils: { getLastTextNode: lastText, normalizeBlockNesting() {} },
+        calloutManager: { createPastedQuoteCallouts: () => null },
         placeCollapsedCaret() {}, setCaretAfterNode() {}, notifyChange() {},
         findUrlLikeRanges: () => [],
         isPastedBlankLine: line => line.trim() === '',
@@ -89,4 +90,30 @@ test('the single-block shortcut honors the opening fence length and marker', () 
         assert.equal(f.single(input), true);
         assert.equal(f.editor.querySelector('code').textContent, marked.lexer(input)[0].text);
     }
+});
+
+test('indented fenced code blocks and quoted fenced code blocks preserve URLs verbatim', () => {
+    const indentedSingle = '    ```bash\n    curl https://example.com/foo_bar?a=1&b=2\n    ```';
+    const f1 = fixture();
+    assert.equal(f1.single(indentedSingle), true);
+    assert.equal(f1.editor.querySelector('pre code').textContent, 'curl https://example.com/foo_bar?a=1&b=2');
+    assert.ok(!f1.editor.querySelector('a'));
+
+    const indentedMixed = 'Intro\n\n    ```bash\n    curl https://example.com/api\n    ```\n\nOutro';
+    const f2 = fixture();
+    assert.equal(f2.mixed(indentedMixed), true);
+    assert.equal(f2.editor.querySelector('pre code').textContent, 'curl https://example.com/api');
+    assert.ok(!f2.editor.querySelector('a'));
+
+    const quotedFence = '> ```bash\n> curl https://example.com/api\n> ```';
+    const f3 = fixture();
+    assert.equal(f3.mixed(quotedFence), true);
+    assert.equal(f3.editor.querySelector('blockquote pre code').textContent, 'curl https://example.com/api');
+    assert.ok(!f3.editor.querySelector('a'));
+
+    const multiBacktick = 'Run ``https://example.com/foo_bar``\nnext line';
+    const f4 = fixture();
+    assert.equal(f4.mixed(multiBacktick), true);
+    assert.equal(f4.editor.querySelector('code').textContent, 'https://example.com/foo_bar');
+    assert.ok(!f4.editor.querySelector('a'));
 });

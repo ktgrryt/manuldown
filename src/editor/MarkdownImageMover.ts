@@ -47,25 +47,29 @@ function resolveImageDirectory(documentUri: vscode.Uri, workspaceRoot?: vscode.U
     }
 }
 
+function safeDecodeURIComponent(value: string): string {
+    try {
+        return decodeURIComponent(value);
+    } catch {
+        return value;
+    }
+}
+
 function resolvePath(documentUri: vscode.Uri, href: string): { uri: vscode.Uri; suffix: string } | undefined {
     if (!href || /^(?:[a-z][a-z0-9+.-]*:|[\\/]|#|\?)/i.test(href)) {
         return undefined;
     }
     const suffixAt = href.search(/[?#]/);
     const pathname = suffixAt < 0 ? href : href.slice(0, suffixAt);
-    try {
-        const decoded = decodeURIComponent(pathname);
-        if (!decoded || /[\\\u0000-\u001f\u007f]/.test(decoded) || decoded.startsWith('/')) {
-            return undefined;
-        }
-        return {
-            uri: vscode.Uri.joinPath(documentUri.with({ path: path.posix.dirname(documentUri.path),
-                query: '', fragment: '' }), decoded),
-            suffix: suffixAt < 0 ? '' : href.slice(suffixAt),
-        };
-    } catch {
+    const decoded = safeDecodeURIComponent(pathname);
+    if (!decoded || /[\\\u0000-\u001f\u007f]/.test(decoded) || decoded.startsWith('/')) {
         return undefined;
     }
+    return {
+        uri: vscode.Uri.joinPath(documentUri.with({ path: path.posix.dirname(documentUri.path),
+            query: '', fragment: '' }), decoded),
+        suffix: suffixAt < 0 ? '' : href.slice(suffixAt),
+    };
 }
 
 function relativeImagePath(documentUri: vscode.Uri, imageUri: vscode.Uri, original: string): string {
@@ -85,7 +89,7 @@ function resolveReaderPaths(documentUri: vscode.Uri, href: string): vscode.Uri[]
         if (/^file:/i.test(href)) {
             return [vscode.Uri.parse(href).with({ query: '', fragment: '' })];
         }
-        const pathname = decodeURIComponent(href.split(/[?#]/, 1)[0]);
+        const pathname = safeDecodeURIComponent(href.split(/[?#]/, 1)[0]);
         if (pathname.startsWith('/') && !pathname.startsWith('//')) {
             const root = vscode.workspace.getWorkspaceFolder(documentUri)?.uri;
             return [documentUri.with({ path: pathname, query: '', fragment: '' }),
@@ -114,6 +118,7 @@ export class MarkdownImageMover {
 
         const documents: DocumentMove[] = [];
         const identities = new Map<string, Promise<string>>();
+        const realPaths = new Map<string, string>();
         const knownSources = new Map<string, string>();
         const sourceAliases = new Map<string, Set<string>>();
         const existingKey = (uri: vscode.Uri): Promise<string> => {
@@ -123,7 +128,11 @@ export class MarkdownImageMover {
                 // Resolve existing files only: this respects the actual volume's
                 // case sensitivity without conflating distinct case-sensitive files.
                 identity = uri.scheme === 'file'
-                    ? fs.realpath(uri.fsPath).then(value => key(vscode.Uri.file(value)))
+                    ? fs.realpath(uri.fsPath).then(value => {
+                        const canonicalKey = key(vscode.Uri.file(value));
+                        realPaths.set(canonicalKey, value);
+                        return canonicalKey;
+                    })
                     : Promise.resolve(lexicalKey);
                 identities.set(lexicalKey, identity);
             }
@@ -193,7 +202,7 @@ export class MarkdownImageMover {
                 if ((await vscode.workspace.fs.stat(resolved.uri)).type === vscode.FileType.File) {
                     const sourceKey = await existingKey(resolved.uri);
                     const sourcePath = resolved.uri.scheme === 'file'
-                        ? vscode.Uri.parse(sourceKey).fsPath : resolved.uri.path;
+                        ? (realPaths.get(sourceKey) ?? resolved.uri.fsPath) : resolved.uri.path;
                     const relative = resolved.uri.scheme === 'file'
                         ? path.relative(directoryPath, sourcePath).replace(/\\/g, '/')
                         : path.posix.relative(directoryPath, sourcePath);
@@ -341,7 +350,13 @@ export class MarkdownImageMover {
             return empty;
         }
         for (const [directoryKey, directory] of cleanupDirectories) {
+            this.cleanupDirectories.delete(directoryKey);
             this.cleanupDirectories.set(directoryKey, directory);
+        }
+        while (this.cleanupDirectories.size > 200) {
+            const oldestKey = this.cleanupDirectories.keys().next().value;
+            if (oldestKey === undefined) { break; }
+            this.cleanupDirectories.delete(oldestKey);
         }
         return edit;
     }
@@ -369,14 +384,14 @@ export class MarkdownImageMover {
      * Nonrecursive removal preserves files added after the move was planned. */
     public cleanupEmptyImageDirectories(affected: readonly vscode.Uri[]): Promise<void> {
         const directories = [...this.cleanupDirectories.values()].filter(directory => affected.some(uri =>
-            isUriLexicallyWithinDirectory(uri, directory.boundary) ||
-            isUriLexicallyWithinDirectory(directory.boundary, uri)))
+            isUriLexicallyWithinDirectory(uri, directory.uri) ||
+            isUriLexicallyWithinDirectory(directory.uri, uri)))
             .sort((a, b) => b.uri.path.split('/').length - a.uri.path.split('/').length);
         const cleanup = async (): Promise<void> => {
             for (const { uri } of directories) {
                 try {
                     const root = vscode.workspace.getWorkspaceFolder(uri)?.uri;
-                    if (!root || !await this.safePath(uri, root, false, true)) {
+                    if (!root || key(uri) === key(root) || !await this.safePath(uri, root, false, true)) {
                         continue;
                     }
                     if (uri.scheme === 'file') {

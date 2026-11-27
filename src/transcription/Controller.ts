@@ -117,8 +117,12 @@ export class TranscriptionController {
     }
     private snapshot(doc: string) {
         const live = this.active?.session.document === doc ? this.active : undefined;
+        const session = live?.session ?? this.selected.get(doc);
+        const ctx = this.docContext(doc);
+        const canAutoSave = this.autoSave && Boolean(ctx.docFsPath) && (!ctx.workspaceFsPath || this.workspaceTrusted);
+        const autoSave = canAutoSave && (!session || !session.completed || Boolean(session.transcriptFile));
         this.send(doc, { type: 'transcriptionState', phase: live?.phase || (this.setupDoc === doc ? 'preparing' : 'idle'),
-            busy: !!live?.busy, session: live?.session ?? this.selected.get(doc), model: this.model, autoSave: this.autoSave });
+            busy: !!live?.busy, session, model: this.model, autoSave });
     }
     refresh(docs: Iterable<string>) {
         for (const doc of docs) { this.snapshot(doc); }
@@ -192,9 +196,8 @@ export class TranscriptionController {
         if (session.document && session.document === ctx.doc) {
             return true;
         }
-        if (ctx.workspaceUri && session.documentPath && ctx.documentPath &&
-            normalizeRelativePath(session.documentPath) === normalizeRelativePath(ctx.documentPath)) {
-            return true;
+        if (ctx.workspaceUri && session.documentPath && ctx.documentPath) {
+            return normalizeRelativePath(session.documentPath) === normalizeRelativePath(ctx.documentPath);
         }
         if (session.transcriptFile && ctx.documentTranscriptDir &&
             normalizeNativePath(path.dirname(session.transcriptFile)) === normalizeNativePath(ctx.documentTranscriptDir)) {
@@ -248,11 +251,18 @@ export class TranscriptionController {
             }
         }
 
+        const activeSessionId = this.active?.session.id;
         const drafts = await this.store.history(doc, ctx.workspaceUri);
         for (const draft of drafts) {
+            if (activeSessionId && draft.id === activeSessionId) {
+                continue;
+            }
             if (!byId.has(draft.id)) {
                 byId.set(draft.id, draft);
             }
+        }
+        if (activeSessionId) {
+            byId.delete(activeSessionId);
         }
 
         const entries: HistoryEntry[] = [...byId.values()].map(session => {
@@ -596,7 +606,7 @@ export class TranscriptionController {
     dispose() {
         this.disposed = true;
         this.setup?.abort();
-        if (!this.finishing) { this.active?.dispose(); }
+        this.active?.dispose();
         clearInterval(this.timer);
         this.status?.dispose();
         this.decorationProvider.dispose();

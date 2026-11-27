@@ -5844,11 +5844,11 @@ export class CursorManager {
                 }
 
                 const newP = document.createElement('p');
+                newP.setAttribute('data-mdw-code-gap', 'true');
                 newP.appendChild(document.createElement('br'));
                 outerList.parentElement.insertBefore(newP, outerList);
 
                 this._placeCollapsedCaret(selection, newP, 0);
-                if (notifyCallback) notifyCallback();
                 return;
             }
         }
@@ -6509,6 +6509,7 @@ export class CursorManager {
 
             if (listBoundary && listBoundary.parentElement) {
                 const newP = document.createElement('p');
+                newP.setAttribute('data-mdw-code-gap', 'true');
                 newP.appendChild(document.createElement('br'));
                 if (listBoundary.nextSibling) {
                     listBoundary.parentElement.insertBefore(newP, listBoundary.nextSibling);
@@ -6516,7 +6517,6 @@ export class CursorManager {
                     listBoundary.parentElement.appendChild(newP);
                 }
                 this._placeCollapsedCaret(selection, newP, 0);
-                if (notifyCallback) notifyCallback();
                 return true;
             }
 
@@ -7797,6 +7797,7 @@ export class CursorManager {
                 }
 
                 const newP = document.createElement('p');
+                newP.setAttribute('data-mdw-code-gap', 'true');
                 newP.appendChild(document.createElement('br'));
                 if (outerList.nextSibling) {
                     outerList.parentElement.insertBefore(newP, outerList.nextSibling);
@@ -7805,7 +7806,6 @@ export class CursorManager {
                 }
 
                 this._placeCollapsedCaret(selection, newP, 0);
-                if (notifyCallback) notifyCallback();
                 return;
             }
         }
@@ -8157,7 +8157,7 @@ export class CursorManager {
                     let targetNode = this._getFirstDirectTextNode(nextListItem) ||
                         this._getLastDirectTextNode(nextListItem);
                     if (!targetNode) {
-                        const textNodeFallback = document.createTextNode('\u00A0');
+                        const textNodeFallback = document.createTextNode('');
                         this._insertTextNodeIntoListItem(nextListItem, textNodeFallback);
                         targetNode = textNodeFallback;
                     }

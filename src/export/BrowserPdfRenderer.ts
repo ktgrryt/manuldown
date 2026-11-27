@@ -82,9 +82,12 @@ export class ChromiumConnection {
 
 export async function findPdfBrowser(configuredPath = ''): Promise<string> {
     let configured = configuredPath.trim();
-    if (process.platform === 'darwin' && configured.endsWith('.app')) {
-        const name = path.basename(configured, '.app');
-        configured = path.join(configured, 'Contents', 'MacOS', name);
+    if (process.platform === 'darwin') {
+        configured = configured.replace(/\/+$/, '');
+        if (configured.endsWith('.app')) {
+            const name = path.basename(configured, '.app');
+            configured = path.join(configured, 'Contents', 'MacOS', name);
+        }
     }
     const candidates = configured ? [configured] : process.platform === 'darwin' ? [
         '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -130,12 +133,28 @@ export async function openPdfBrowser(executable: string): Promise<{ connection: 
         const child = connection.process;
         const exited = child.exitCode !== null || child.signalCode !== null;
         const exit = exited ? Promise.resolve() : new Promise<void>(resolve => child.once('exit', () => resolve()));
+        // Ask Chromium to close gracefully via CDP so renderer/GPU helper
+        // processes release locks inside --user-data-dir before termination.
+        if (!exited) {
+            await Promise.race([
+                connection.send('Browser.close').catch(() => {}),
+                new Promise<void>(resolve => setTimeout(resolve, 500)),
+            ]);
+        }
         connection.close();
         let timer: NodeJS.Timeout | undefined;
+        let forceKilled = false;
         await Promise.race([exit, new Promise<void>(resolve => {
-            timer = setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 1500);
+            timer = setTimeout(() => {
+                forceKilled = true;
+                try { child.kill('SIGKILL'); } catch { /* Already exited. */ }
+                resolve();
+            }, 1500);
         })]);
         clearTimeout(timer);
+        if (forceKilled && child.exitCode === null && child.signalCode === null) {
+            await Promise.race([exit, new Promise<void>(resolve => setTimeout(resolve, 500))]);
+        }
         await fs.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {});
     } };
 }
@@ -144,7 +163,15 @@ const pdfFontFamily = '-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans
 const assetCache = new Map<string, Promise<string>>();
 export function readExportAsset(root: string, relative: string): Promise<string> {
     const key = path.join(root, relative);
-    if (!assetCache.has(key)) { assetCache.set(key, fs.readFile(key, 'utf8')); }
+    if (!assetCache.has(key)) {
+        const pending = fs.readFile(key, 'utf8').catch(error => {
+            if (assetCache.get(key) === pending) {
+                assetCache.delete(key);
+            }
+            throw error;
+        });
+        assetCache.set(key, pending);
+    }
     return assetCache.get(key)!;
 }
 
@@ -155,8 +182,8 @@ async function buildExportPage(
     const fontSize = { small: 9.5, standard: 10.5, large: 12 }[layout.fontSize];
     const paper = layout.paper === 'Letter' ? [215.9, 279.4] : [210, 297];
     const [width, height] = layout.landscape ? [paper[1], paper[0]] : paper;
-    const hasMath = /data-mdw-math=|language-math/.test(html);
-    const hasMermaid = /language-mermaid/.test(html);
+    const hasMath = /data-mdw-math=|language-math/i.test(html);
+    const hasMermaid = /language-mermaid/i.test(html);
     const [css, script, prism, katex, mermaid] = await Promise.all([
         readExportAsset(mediaRoot, 'export.css'), readExportAsset(mediaRoot, 'export.js'),
         readExportAsset(mediaRoot, 'vendor/prism.bundle.js'),
@@ -170,13 +197,14 @@ async function buildExportPage(
         return [relative, `data:font/woff2;base64,${bytes.toString('base64')}`] as const;
     }));
     for (const [relative, data] of fonts) { mathCss = mathCss.split(`url(${relative})`).join(`url(${data})`); }
+    const nonce = getNonce();
     const config = JSON.stringify({ format, breaks, probePrefix, width: (width - margin * 2) * 96 / 25.4,
         height: (height - margin * 2) * 96 / 25.4 }).replace(/</g, '\\u003c');
     const scripts = [prism, katex, mermaid, `window.manulPdfConfig=${config};\n${script}`]
-        .filter(Boolean).map(source => `<script nonce="manul-pdf">${source.replace(/<\/script/gi, '<\\/script')}</script>`).join('');
+        .filter(Boolean).map(source => `<script nonce="${nonce}">${source.replace(/<\/script/gi, '<\\/script')}</script>`).join('');
     return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-manul-pdf'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
 <title>${escapePdfHtml(title)}</title><style>${css}\n${mathCss}
 @page { size: ${layout.paper} ${layout.landscape ? 'landscape' : 'portrait'}; margin: ${margin}mm; }
 :root { --pdf-width: ${width - 2 * margin}mm; --pdf-height: ${height - 2 * margin}mm; --pdf-font-size: ${fontSize}pt; --pdf-font-family: ${pdfFontFamily}; }

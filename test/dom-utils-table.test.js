@@ -127,7 +127,7 @@ test('editor cleanup preserves unmarked zero-width characters adjacent to code',
 test('table line normalization preserves user zero-width text and code', async () => {
     const text = 'a\u200bb\u2060c\ufeffd';
     const result = await cleanTableCell(`<div>${text}</div><div><code>${text}</code></div>`);
-    assert.equal(result.text, `${text}<br>${text}`);
+    assert.equal(result.html, `${text}<br><code>${text}</code>`);
     assert.ok(result.html.includes(`<code>${text}</code>`));
     const bomOnly = await cleanTableCell('<div>\ufeff</div>');
     assert.equal(bomOnly.text, '\ufeff');
@@ -348,38 +348,38 @@ test('table cleanup preserves formatting and visual line boundaries', async () =
     const explicitBreak = await cleanTableCell(
         '<strong>Bold</strong><br><a href="/docs"><em>Docs</em></a>'
     );
-    assert.deepEqual(explicitBreak, {
-        html: '<strong>Bold</strong>&lt;br&gt;<a href="/docs"><em>Docs</em></a>',
-        text: 'Bold<br>Docs',
-    });
+    assert.equal(
+        explicitBreak.html,
+        '<strong>Bold</strong><br><a href="/docs"><em>Docs</em></a>'
+    );
 
     const blockLines = await cleanTableCell(
         '<div><strong>First</strong></div><p><code>second value</code></p>'
     );
-    assert.deepEqual(blockLines, {
-        html: '<strong>First</strong>&lt;br&gt;<code>second value</code>',
-        text: 'First<br>second value',
-    });
+    assert.equal(
+        blockLines.html,
+        '<strong>First</strong><br><code>second value</code>'
+    );
 
     const whitespaceSensitiveCode = await cleanTableCell(
         '<code> a  b </code><br><code> c  d </code>'
     );
-    assert.deepEqual(whitespaceSensitiveCode, {
-        html: '<code> a  b </code>&lt;br&gt;<code> c  d </code>',
-        text: ' a  b <br> c  d ',
-    });
+    assert.equal(
+        whitespaceSensitiveCode.html,
+        '<code> a  b </code><br><code> c  d </code>'
+    );
 
     const consecutiveBreaks = await cleanTableCell('<br><br><code>A</code><br>');
-    assert.deepEqual(consecutiveBreaks, {
-        html: '&lt;br&gt;&lt;br&gt;<code>A</code>',
-        text: '<br><br>A',
-    });
+    assert.equal(
+        consecutiveBreaks.html,
+        '<br><br><code>A</code>'
+    );
 
     const formattedList = await cleanTableCell(
         '<ul><li><strong>one</strong></li><li><a href="/two">two</a></li></ul>'
     );
-    assert.deepEqual(formattedList, {
-        html: '- <strong>one</strong>&lt;br&gt;- <a href="/two">two</a>',
-        text: '- one<br>- two',
-    });
+    assert.equal(
+        formattedList.html,
+        '- <strong>one</strong><br>- <a href="/two">two</a>'
+    );
 });

@@ -130,6 +130,9 @@ marked.use({
                 const callout = parseCallout(source);
                 if (callout) {
                     const nesting = markdownNesting(this.lexer);
+                    if (callout.format === 'quote' && nesting.quotes >= MAX_QUOTE_DEPTH) {
+                        return { type: 'nestingSource', raw: callout.raw, kind: 'callout-source' };
+                    }
                     if (nesting.callouts >= MAX_CALLOUT_DEPTH) {
                         return { type: 'nestingSource', raw: callout.raw, kind: 'callout-source' };
                     }
@@ -205,7 +208,7 @@ marked.use({
             level: 'inline',
             start(source: string) { return source.indexOf('$'); },
             tokenizer(source: string) {
-                const match = /^\$\$[\s\S]+?\$\$/.exec(source) || /^\$(?![$\s])(?:\\.|[^$\r\n])+?\$(?!\d)/.exec(source);
+                const match = /^\$\$[\s\S]+?\$\$/.exec(source) || /^\$(?![$\s])(?:\\[^\r\n]|[^\\$\r\n])+?\$(?!\d)/.exec(source);
                 if (match && !/\s\$$/.test(match[0])) {
                     return { type: 'mathSource', raw: match[0] };
                 }
@@ -993,21 +996,48 @@ export class MarkdownDocument {
             .replace(/<span\b[^>]*data-mdw-list-indent-marker=(["'])\d+\1[^>]*>\s*<\/span>/gi, '');
     }
 
+    private static readonly containerHtmlTagNames = new Set([
+        'address', 'article', 'aside', 'blockquote', 'center', 'details', 'dialog',
+        'div', 'dl', 'fieldset', 'figcaption', 'figure', 'footer', 'form', 'header',
+        'main', 'nav', 'ol', 'pre', 'script', 'section', 'style', 'table', 'ul',
+    ]);
+
+    private matchRawHtmlOpeningTag(line: string): string | null {
+        if (/\/>[ \t]*$/.test(line)) {
+            return null;
+        }
+        const singleTag = line.match(/^ {0,3}<([A-Za-z][\w:-]*)\b[^>]*>[ \t]*$/);
+        if (singleTag) {
+            return singleTag[1].toLowerCase();
+        }
+        const multiTag = line.match(/^ {0,3}<([A-Za-z][\w:-]*)\b[^>]*>(?:<[^>]+>|[^<])*$/);
+        if (multiTag) {
+            const name = multiTag[1].toLowerCase();
+            if (
+                MarkdownDocument.containerHtmlTagNames.has(name) &&
+                !new RegExp(`<\\/${name}\\s*>`, 'i').test(line)
+            ) {
+                return name;
+            }
+        }
+        return null;
+    }
+
     /** Match line-oriented HTML tags without rescanning the remaining document. */
-    private findRawHtmlClosingLines(segments: string[]): Map<number, number> {
+    private findRawHtmlClosingLines(
+        segments: string[],
+        fencedLines: Array<{ kind: 'open' | 'body' | 'close'; offset: number; quoteDepth: number } | null>
+    ): Map<number, number> {
         type TagNode = {
             children?: Map<string, TagNode>;
             openLines?: number[];
         };
         const tags: TagNode = {};
         const closingLines = new Map<number, number>();
-        // Include tags inside code fences here: the existing raw HTML block
-        // search counts them too. Only the outer block selection skips fences.
         for (const [index, segment] of segments.entries()) {
             const line = segment.replace(/\r?\n$/, '');
-            const openingTag = line.match(/^ {0,3}<([A-Za-z][\w:-]*)\b[^>]*>[ \t]*$/);
-            if (openingTag) {
-                const name = openingTag[1].toLowerCase();
+            const name = this.matchRawHtmlOpeningTag(line);
+            if (name) {
                 let node = tags;
                 for (let offset = 0; offset < name.length; offset++) {
                     const character = name[offset];
@@ -1040,6 +1070,14 @@ export class MarkdownDocument {
                 node = node.children?.get(character);
                 if (!node) {
                     break;
+                }
+            }
+            // Never close an outer HTML tag with a closing tag inside a code fence,
+            // which would cut the fence in half and corrupt the rest of the document.
+            if (fencedLines[index]) {
+                const top = node?.openLines?.[node.openLines.length - 1];
+                if (top === undefined || top < 0 || !fencedLines[top]) {
+                    continue;
                 }
             }
             const openingIndex = node?.openLines?.pop();
@@ -1103,7 +1141,7 @@ export class MarkdownDocument {
         const rawHtmlSegments = protectedMarkdown.match(/[^\n]*\n|[^\n]+$/g) ?? [];
         const rawHtmlOutput: string[] = [];
         const rawHtmlFencedLines = this.getFencedCodeLines(protectedMarkdown);
-        const rawHtmlClosingLines = this.findRawHtmlClosingLines(rawHtmlSegments);
+        const rawHtmlClosingLines = this.findRawHtmlClosingLines(rawHtmlSegments, rawHtmlFencedLines);
         const voidHtmlTags = new Set([
             'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
             'link', 'meta', 'param', 'source', 'track', 'wbr',
@@ -1116,8 +1154,41 @@ export class MarkdownDocument {
                 continue;
             }
 
-            const openingTag = line.match(/^ {0,3}<([A-Za-z][\w:-]*)\b[^>]*>[ \t]*$/);
-            const tagName = openingTag?.[1]?.toLowerCase();
+            // Protect multi-line HTML comments (excluding live TOC markers) before
+            // pre-lexer passes can inject placeholders into their lines.
+            if (
+                /^ {0,3}<!--/.test(line) &&
+                !/^ {0,3}<!--\s*\/?manuldown:toc\b/i.test(line) &&
+                !line.slice(line.indexOf('<!--') + 4).includes('-->')
+            ) {
+                let commentEndIndex = -1;
+                for (let scan = index + 1; scan < rawHtmlSegments.length; scan++) {
+                    if (rawHtmlSegments[scan].includes('-->')) {
+                        commentEndIndex = scan;
+                        break;
+                    }
+                }
+                if (commentEndIndex !== -1) {
+                    let boundaryEndIndex = commentEndIndex;
+                    while (
+                        boundaryEndIndex + 1 < rawHtmlSegments.length &&
+                        rawHtmlSegments[boundaryEndIndex + 1].replace(/\r?\n$/, '').trim() === ''
+                    ) {
+                        boundaryEndIndex++;
+                    }
+                    const source = rawHtmlSegments.slice(index, boundaryEndIndex + 1).join('');
+                    const marker = addProtectedBlock(source, 'raw-html-block');
+                    const lineEnding = source.includes('\r\n') ? '\r\n' : '\n';
+                    if (!endsWithBlankLine(rawHtmlOutput[rawHtmlOutput.length - 1])) {
+                        rawHtmlOutput.push(lineEnding);
+                    }
+                    rawHtmlOutput.push(`${marker}${lineEnding}${lineEnding}`);
+                    index = boundaryEndIndex;
+                    continue;
+                }
+            }
+
+            const tagName = this.matchRawHtmlOpeningTag(line);
             if (!tagName || voidHtmlTags.has(tagName)) {
                 rawHtmlOutput.push(segment);
                 continue;
@@ -1175,7 +1246,7 @@ export class MarkdownDocument {
         // Extract definitions before Marked parses reference-style links. Their
         // bodies are rendered separately as editable Markdown at the same position.
         const footnoteDefinitionPattern = /^ {0,3}\[\^[^\[\]\s\\]+\]:/;
-        const footnoteInterruptingBlockPattern = /^ {0,3}(?:#{1,6}(?:[ \t]|$)|>|[*+-][ \t]|\d+[.)][ \t]|`{3,}|~{3,}|<)/;
+        const footnoteInterruptingBlockPattern = /^ {0,3}(?:#{1,6}(?:[ \t]|$)|>|[*+-][ \t]|\d+[.)][ \t]|`{3,}|~{3,}|<|\$\$[ \t]*$|:{3,}|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)/;
         const isBlankSegment = (segment: string): boolean => segment.replace(/\r?\n$/, '').trim() === '';
         const footnoteSegments = protectedMarkdown.match(/[^\n]*\n|[^\n]+$/g) ?? [];
         const footnoteOutput: string[] = [];
@@ -1254,15 +1325,29 @@ export class MarkdownDocument {
             output.push(`${marker}${sourceLineEnding}${sourceLineEnding}`);
             pendingReferenceDefinitions.length = 0;
         };
+        let awaitingReferenceDestination = false;
+        let lastReferenceLineWasBlank = false;
         for (const [index, segment] of segments.entries()) {
             const lineEnding = segment.endsWith('\r\n')
                 ? '\r\n'
                 : (segment.endsWith('\n') ? '\n' : '');
             const line = lineEnding ? segment.slice(0, -lineEnding.length) : segment;
             if (referenceFencedLines[index]) {
+                awaitingReferenceDestination = false;
+                lastReferenceLineWasBlank = false;
                 flushReferenceDefinitions();
                 output.push(segment);
                 continue;
+            }
+
+            if (awaitingReferenceDestination) {
+                awaitingReferenceDestination = false;
+                if (line.trim() !== '') {
+                    output.push(segment);
+                    pendingReferenceDefinitions.push(segment);
+                    lastReferenceLineWasBlank = false;
+                    continue;
+                }
             }
 
             if (
@@ -1270,21 +1355,36 @@ export class MarkdownDocument {
                 line.trim() === ''
             ) {
                 pendingReferenceDefinitions.push(segment);
+                lastReferenceLineWasBlank = true;
                 continue;
             }
             if (/^ {0,3}\[[^\]\r\n]+\]:[ \t]*\S/.test(line)) {
                 output.push(segment);
                 pendingReferenceDefinitions.push(segment);
+                lastReferenceLineWasBlank = false;
+                continue;
+            }
+            if (
+                /^ {0,3}\[[^\]\r\n]+\]:[ \t]*$/.test(line) &&
+                index + 1 < segments.length &&
+                segments[index + 1].replace(/\r?\n$/, '').trim() !== ''
+            ) {
+                output.push(segment);
+                pendingReferenceDefinitions.push(segment);
+                awaitingReferenceDestination = true;
+                lastReferenceLineWasBlank = false;
                 continue;
             }
             if (
                 pendingReferenceDefinitions.length > 0 &&
-                /^[ \t]+(?:["'(])/.test(line)
+                !lastReferenceLineWasBlank &&
+                /^[ \t]*(?:["'(])/.test(line)
             ) {
                 output.push(segment);
                 pendingReferenceDefinitions.push(segment);
                 continue;
             }
+            lastReferenceLineWasBlank = false;
             flushReferenceDefinitions();
             output.push(segment);
         }
@@ -1392,6 +1492,7 @@ export class MarkdownDocument {
     private getFencedCodeLines(markdown: string): Array<{ kind: 'open' | 'body' | 'close'; offset: number; quoteDepth: number } | null> {
         type Container = { kind: 'quote' } | { kind: 'list'; width: number };
         let fence: { marker: '`' | '~'; length: number; containers: Container[]; quoteDepth: number } | null = null;
+        let inDollarMath = false;
         let activeContainers: Container[] = [];
         const consumeContainers = (line: string, containers: Container[]) => {
             let offset = 0;
@@ -1457,7 +1558,18 @@ export class MarkdownDocument {
                 offset += indentedCode ? prefix.length : list[0].length;
             }
             activeContainers = containers;
-            const opening = this.parseFenceOpeningLine(line.slice(offset));
+            const contentLine = line.slice(offset);
+            if (inDollarMath) {
+                if (/^ {0,3}\$\$[ \t]*$/.test(contentLine) || contentLine.trim() === '') {
+                    inDollarMath = false;
+                }
+                return null;
+            }
+            if (/^ {0,3}\$\$[ \t]*$/.test(contentLine)) {
+                inDollarMath = true;
+                return null;
+            }
+            const opening = this.parseFenceOpeningLine(contentLine);
             if (!opening) {
                 return null;
             }
@@ -1830,7 +1942,13 @@ export class MarkdownDocument {
     }
 
     private escapeUnknownPlaceholderTagsInLine(line: string): string {
-        const angleTokens = line.match(/<[^<>\n]+>/g);
+        // Ignore angle brackets inside inline code spans or inline math so
+        // expressions like "$a < b$ and $c > d$" do not trigger escaping of
+        // unrelated custom HTML tags on the same line.
+        const masked = line
+            .replace(/`+[^`\n]*`+/g, match => ' '.repeat(match.length))
+            .replace(/\$(?![$\s])(?:\\[^\r\n]|[^\\$\r\n])+?\$(?!\d)/g, match => ' '.repeat(match.length));
+        const angleTokens = masked.match(/<[^<>\n]+>/g);
         if (!angleTokens || angleTokens.length < 2) {
             return line;
         }

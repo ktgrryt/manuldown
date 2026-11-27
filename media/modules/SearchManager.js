@@ -97,28 +97,39 @@ export class SearchManager {
     open() {
         const selection = window.getSelection();
 
-        // Save current selection for restore on close
-        if (selection && selection.rangeCount > 0) {
-            this.savedSelection = selection.getRangeAt(0).cloneRange();
+        // Save current editor selection for restore on close (only when opening
+        // fresh and the selection is actually inside the editor).
+        if (!this.isOpen && selection && selection.rangeCount > 0) {
+            const range = selection.getRangeAt(0);
+            if (this.editor.contains(range.startContainer)) {
+                this.savedSelection = range.cloneRange();
+            }
         }
 
+        const wasOpen = this.isOpen;
         this.isOpen = true;
         this.searchBar.style.display = 'flex';
         this._scheduleReservedSpaceUpdate();
 
-        // If there's a text selection, use it as the initial query
-        if (selection && !selection.isCollapsed) {
-            const selectedText = selection.toString().trim();
-            if (selectedText && selectedText.length < 200 && !selectedText.includes('\n')) {
-                this.searchInput.value = selectedText;
-                this.query = selectedText;
+        // If there's a text selection in the editor, use it as the query
+        const focusInSearch = this.searchBar.contains(document.activeElement);
+        let queryChanged = false;
+        if (!focusInSearch && selection && !selection.isCollapsed) {
+            const range = selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+            if (range && this.editor.contains(range.startContainer)) {
+                const selectedText = selection.toString().trim();
+                if (selectedText && selectedText.length < 200 && !selectedText.includes('\n')) {
+                    queryChanged = this.query !== selectedText || this.searchInput.value !== selectedText;
+                    this.searchInput.value = selectedText;
+                    this.query = selectedText;
+                }
             }
         }
 
         this.searchInput.focus();
         this.searchInput.select();
 
-        if (this.query) {
+        if (this.query && (!wasOpen || queryChanged)) {
             this._performSearch();
         }
     }
@@ -172,6 +183,9 @@ export class SearchManager {
     }
 
     goToNext() {
+        if (this._ensureSearchIsCurrent({ scrollOnQueryUpdate: true }) === 'query-updated') {
+            return;
+        }
         if (this.matches.length === 0) return;
         this.currentMatchIndex = (this.currentMatchIndex + 1) % this.matches.length;
         this._updateCurrentMatchHighlight();
@@ -180,6 +194,9 @@ export class SearchManager {
     }
 
     goToPrevious() {
+        if (this._ensureSearchIsCurrent({ scrollOnQueryUpdate: true }) === 'query-updated') {
+            return;
+        }
         if (this.matches.length === 0) return;
         this.currentMatchIndex = (this.currentMatchIndex - 1 + this.matches.length) % this.matches.length;
         this._updateCurrentMatchHighlight();
@@ -466,6 +483,7 @@ export class SearchManager {
             if (modKey && !e.altKey && !e.shiftKey && key === 'f') {
                 e.preventDefault();
                 e.stopPropagation();
+                this.searchInput.focus();
                 this.searchInput.select();
                 return;
             }
@@ -497,20 +515,37 @@ export class SearchManager {
         );
     }
 
-    _ensureSearchIsCurrent() {
-        if (this._inputDebounceTimer) {
-            clearTimeout(this._inputDebounceTimer);
-            this._inputDebounceTimer = null;
+    _ensureSearchIsCurrent(options = {}) {
+        const latestQuery = this.searchInput.value;
+        const hasPendingQuery = Boolean(this._inputDebounceTimer || latestQuery !== this.query);
+        if (hasPendingQuery) {
+            if (this._inputDebounceTimer) {
+                clearTimeout(this._inputDebounceTimer);
+                this._inputDebounceTimer = null;
+            }
+            if (this._refreshDebounceTimer) {
+                clearTimeout(this._refreshDebounceTimer);
+                this._refreshDebounceTimer = null;
+            }
+            this.query = latestQuery;
+            this._performSearch({
+                preserveCurrentMatch: false,
+                scrollToCurrentMatch: options.scrollOnQueryUpdate !== false
+            });
+            return 'query-updated';
         }
 
-        const latestQuery = this.searchInput.value;
-        if (latestQuery !== this.query) {
-            this.query = latestQuery;
+        if (this._refreshDebounceTimer) {
+            clearTimeout(this._refreshDebounceTimer);
+            this._refreshDebounceTimer = null;
+            this._performSearch({
+                preserveCurrentMatch: true,
+                scrollToCurrentMatch: false
+            });
+            return 'refreshed';
         }
-        this._performSearch({
-            preserveCurrentMatch: true,
-            scrollToCurrentMatch: false
-        });
+
+        return 'unchanged';
     }
 
     _replaceRange(range, replacementText) {

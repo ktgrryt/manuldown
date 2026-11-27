@@ -559,13 +559,13 @@ export class CodeBlockManager {
 
         const serializeNode = (node) => {
             if (!node) return '';
-            if (node.nodeType === Node.TEXT_NODE) return node.textContent || '';
-            if (node.nodeType !== Node.ELEMENT_NODE) return '';
+            if (node.nodeType === 3) return node.textContent || '';
+            if (node.nodeType !== 1) return '';
             if (node.tagName === 'BR') return '\n';
 
             let text = '';
             Array.from(node.childNodes || []).forEach((child) => {
-                const isLineContainer = child.nodeType === Node.ELEMENT_NODE &&
+                const isLineContainer = child.nodeType === 1 &&
                     (child.tagName === 'DIV' || child.tagName === 'P');
                 if (isLineContainer && text !== '' && !text.endsWith('\n')) {
                     text += '\n';
@@ -628,6 +628,9 @@ export class CodeBlockManager {
         }
         const handle = setTimeout(() => {
             this.mermaidRenderHandles.delete(pre);
+            if (!pre.isConnected || !this.editor.contains(pre)) {
+                return;
+            }
             this._renderMermaid(pre, codeBlock);
         }, 150);
         this.mermaidRenderHandles.set(pre, handle);
@@ -692,7 +695,7 @@ export class CodeBlockManager {
         }
 
         const applyResult = (svg, bindFunctions) => {
-            if (this.mermaidRenderTokens.get(pre) !== token) {
+            if (!pre.isConnected || !this.editor.contains(pre) || this.mermaidRenderTokens.get(pre) !== token) {
                 return;
             }
             const preview = this._ensureMermaidPreview(pre);
@@ -710,7 +713,7 @@ export class CodeBlockManager {
                 const svg = payload.svg || payload;
                 applyResult(svg, payload.bindFunctions);
             }).catch((error) => {
-                if (this.mermaidRenderTokens.get(pre) !== token) {
+                if (!pre.isConnected || !this.editor.contains(pre) || this.mermaidRenderTokens.get(pre) !== token) {
                     return;
                 }
                 const preview = this._ensureMermaidPreview(pre);
@@ -1921,7 +1924,7 @@ export class CodeBlockManager {
             };
 
             // ブラー（編集終了）を処理
-            finishEditing = (commit = true) => {
+            finishEditing = (commit = true, restoreFocus = true) => {
                 if (isFinishingLanguageEdit) {
                     return;
                 }
@@ -1951,7 +1954,9 @@ export class CodeBlockManager {
                 if (commit && newLang !== normalizeLanguageText(editingOriginalLanguage)) {
                     this.updateCodeBlockLanguage(pre, newLang);
                 }
-                moveCursorToCodeStart();
+                if (restoreFocus) {
+                    moveCursorToCodeStart();
+                }
             };
 
             // EnterとEscapeキーを処理
@@ -2029,7 +2034,7 @@ export class CodeBlockManager {
                 }
             };
 
-            handleBlur = () => finishEditing(true);
+            handleBlur = () => finishEditing(true, false);
 
             editingInput.addEventListener('beforeinput', handleBeforeInput);
             editingInput.addEventListener('input', handleInput);
@@ -2427,14 +2432,14 @@ export class CodeBlockManager {
             code.className = '';
         }
         
-        // コードブロックを再ハイライト
+        // Always clear stale Prism token spans even when switching to plaintext or mermaid.
+        const codeText = this._getCodeBlockText(code);
+        const trailingNewlines = this._getTrailingNewlineCount(codeText);
+        code.textContent = codeText;
         if (typeof Prism !== 'undefined' && newLang && newLang !== 'plaintext' && !isMermaid) {
-            const codeText = this._getCodeBlockText(code);
-            const trailingNewlines = this._getTrailingNewlineCount(codeText);
-            code.textContent = codeText;
             Prism.highlightElement(code);
-            this._ensureTrailingNewlines(code, trailingNewlines);
         }
+        this._ensureTrailingNewlines(code, trailingNewlines);
         
         // 新しい言語でツールバーを更新
         this.addCodeBlockControls(pre, newLang);

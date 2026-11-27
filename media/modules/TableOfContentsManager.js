@@ -121,9 +121,10 @@ export class TableOfContentsManager {
             return;
         }
 
-        const headings = this.editor.querySelectorAll('h1, h2, h3, h4, h5, h6');
+        const allHeadings = Array.from(this.editor.querySelectorAll('h1, h2, h3, h4, h5, h6'));
+        const nonEmptyHeadings = allHeadings.filter(heading => heading.textContent.trim().length > 0);
         
-        if (headings.length === 0) {
+        if (nonEmptyHeadings.length === 0) {
             this.tocContent.innerHTML = '<div id="toc-empty">No headings yet</div>';
             this.tocContainer.classList.add('no-headings');
             this.tocContainer.classList.add('hidden');
@@ -150,13 +151,11 @@ export class TableOfContentsManager {
         this.headings = [];
         this.tocItems = [];
         this.headingTops = [];
-        assignStableHeadingIds(headings);
+        assignStableHeadingIds(allHeadings);
         
-        headings.forEach((heading, index) => {
+        nonEmptyHeadings.forEach((heading) => {
             const level = parseInt(heading.tagName.substring(1));
             const text = heading.textContent.trim();
-            
-            if (!text) return;
 
             const tocItem = document.createElement('div');
             tocItem.className = `toc-item level-${level}`;
@@ -201,16 +200,29 @@ export class TableOfContentsManager {
         this.scrollEditorTo(targetScrollTop, this.scrollDuration);
         
         // スクロール先を示すために見出しをフラッシュ
-        const originalBackground = heading.style.backgroundColor;
+        if (!this._highlightStates) {
+            this._highlightStates = new WeakMap();
+        }
+        const existing = this._highlightStates.get(heading);
+        const originalBackground = existing ? existing.originalBackground : heading.style.backgroundColor;
+        if (existing) {
+            clearTimeout(existing.fadeTimer);
+            clearTimeout(existing.clearTimer);
+        }
         heading.style.backgroundColor = 'var(--vscode-editor-findMatchHighlightBackground)';
         heading.style.transition = 'background-color 0.3s';
         
-        setTimeout(() => {
+        const state = { originalBackground, fadeTimer: null, clearTimer: null };
+        state.fadeTimer = setTimeout(() => {
             heading.style.backgroundColor = originalBackground;
-            setTimeout(() => {
+            state.clearTimer = setTimeout(() => {
                 heading.style.transition = '';
+                if (this._highlightStates.get(heading) === state) {
+                    this._highlightStates.delete(heading);
+                }
             }, 300);
         }, 500);
+        this._highlightStates.set(heading, state);
     }
 
     refreshHeadingPositions() {

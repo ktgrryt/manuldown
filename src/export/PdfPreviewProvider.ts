@@ -261,9 +261,9 @@ export class PdfPreviewProvider implements vscode.Disposable {
             this.postState(entry);
             return;
         }
-        if (entry.reloading) { return; }
+        if (entry.reloading) { this.postState(entry); return; }
         if (message.type === 'export') { await this.save(entry, message.revision); return; }
-        if (session.stale || entry.saving) { return; }
+        if (session.stale || entry.saving) { this.postState(entry); return; }
         let changed = false;
         if (message.type === 'layout') {
             changed = session.setLayout(message.layout);
@@ -286,14 +286,22 @@ export class PdfPreviewProvider implements vscode.Disposable {
             const persisted = this.persistBreaks(entry);
             await this.generate(entry);
             await persisted;
+        } else if (['layout', 'break', 'resetBreaks', 'resetAll', 'undo', 'redo'].includes(String(message.type))) {
+            this.postState(entry);
         }
     }
 
     private async save(entry: Preview, revision: unknown): Promise<void> {
         const session = entry.session;
+        if (session && (entry.document.version !== entry.version || entry.document.getText() !== entry.source)) {
+            session.markStale();
+        }
         if (!session?.canExport || !session.pdf || revision !== session.revision ||
             entry.displayedRevision !== revision || entry.busy || entry.reloading || entry.saving ||
-            entry.document.version !== entry.version || entry.document.getText() !== entry.source) { return; }
+            entry.document.version !== entry.version || entry.document.getText() !== entry.source) {
+            this.postState(entry);
+            return;
+        }
         const bytes = session.pdf.bytes;
         entry.error = '';
         entry.saving = true;

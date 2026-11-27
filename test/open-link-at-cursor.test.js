@@ -166,9 +166,8 @@ test('the VS Code shortcut uses the custom editor context and executes navigatio
     const binding = packageJson.contributes.keybindings.find(entry => entry.command === 'manulDown.openLinkAtCursor');
     assert.deepEqual(binding, {
         command: 'manulDown.openLinkAtCursor', key: 'ctrl+enter', mac: 'cmd+enter',
-        // VS Code has no webviewFocus context key. Navigation itself checks the
-        // focused editor so toolbar/input focus cannot open a stale selection.
-        when: "activeCustomEditorId == 'manulDown.editor'"
+        // Exclude inputs, terminal and sidebar views so non-editor shortcuts are not hijacked.
+        when: "activeCustomEditorId == 'manulDown.editor' && !inputFocus && !terminalFocus && !focusedView"
     });
     assert.ok(packageJson.contributes.commands.some(entry => entry.command === binding.command));
     const f = await fixture('<p><a href="https://example.com">link</a></p>');

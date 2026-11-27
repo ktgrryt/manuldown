@@ -114,6 +114,29 @@ export class EmphasisBoundarySerializer {
             pair.active = false;
         };
 
+        // Adjacent sibling spans with the same delimiter (e.g. <em>a</em><em>b</em>
+        // -> *a**b*, or <strong>a</strong><strong>b</strong> -> **a****b**) create
+        // an interior delimiter run whose sum with the outer delimiter is a multiple
+        // of 3 (1+2=3, 2+4=6), violating CommonMark's rule 9/10. Merge touching
+        // same-delimiter spans so they reopen with identical formatting.
+        const openingPairByPiece = new Map<Piece, Pair>();
+        const closingPairByPiece = new Map<Piece, Pair>();
+        for (const pair of orderedPairs) {
+            openingPairByPiece.set(pair.opening, pair);
+            closingPairByPiece.set(pair.closing, pair);
+        }
+        for (let i = 0; i < pieces.length - 1; i++) {
+            const left = closingPairByPiece.get(pieces[i]);
+            const right = openingPairByPiece.get(pieces[i + 1]);
+            if (left && right && left.active && right.active && left.opening.value === right.opening.value) {
+                pieces.splice(i, 2);
+                left.closing = right.closing;
+                closingPairByPiece.set(left.closing, left);
+                right.active = false;
+                i = Math.max(-1, i - 2);
+            }
+        }
+
         // Children are registered before their parents. Moving their literal
         // brackets out first often also makes a nested parent easy to repair.
         // A later sibling can change a shared star run, so recheck until stable.

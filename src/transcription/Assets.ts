@@ -164,7 +164,20 @@ export class Assets {
             await fs.access(info(stage).capture);
             await fs.rm(archive);
             try { await fs.rename(stage, dir); }
-            catch (error) { if (!await exists(info(dir).executable)) { throw error; } }
+            catch (error) {
+                if (await exists(info(dir).executable) && await exists(info(dir).capture)) {
+                    return info(dir);
+                }
+                // Replace an incomplete previous runtime directory (e.g., missing capture binary).
+                await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+                try {
+                    await fs.rename(stage, dir);
+                } catch {
+                    if (!(await exists(info(dir).executable) && await exists(info(dir).capture))) {
+                        throw error;
+                    }
+                }
+            }
             return info(dir);
         } finally { await fs.rm(stage, { recursive: true, force: true }); }
     }

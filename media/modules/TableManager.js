@@ -294,6 +294,15 @@ export class TableManager {
         if (!selection || !selection.rangeCount) return;
 
         const range = selection.getRangeAt(0);
+        if (!this.editor.contains(range.startContainer) || !this.editor.contains(range.endContainer)) {
+            return;
+        }
+        const startElement = range.startContainer.nodeType === Node.ELEMENT_NODE
+            ? range.startContainer
+            : range.startContainer.parentElement;
+        if (startElement?.closest?.('pre, code, table, li, [contenteditable="false"]')) {
+            return;
+        }
         this.stateManager.saveState();
 
         const wrapper = this._createTableWrapper(rows, cols);
@@ -1385,6 +1394,13 @@ export class TableManager {
         if (edge && edge.dataset.tableEdge === 'left') {
             e.preventDefault();
 
+            if (!isBackwardDelete) {
+                this.stateManager.saveState();
+                this._deleteTableFromEdge(edge);
+                if (this.notifyChange) this.notifyChange();
+                return true;
+            }
+
             const wrapper = edge.closest('.md-table-wrapper');
             const previousNode = wrapper ? this._getPrevNavigableSiblingNode(wrapper) : null;
             const removableEmptyLine = this._isRemovableEmptyLineBeforeTableWrapper(previousNode);
@@ -1402,9 +1418,14 @@ export class TableManager {
 
         if (edge && edge.dataset.tableEdge === 'right') {
             e.preventDefault();
-            this.stateManager.saveState();
-            this._deleteTableFromEdge(edge);
-            if (this.notifyChange) this.notifyChange();
+            if (isBackwardDelete) {
+                this.stateManager.saveState();
+                this._deleteTableFromEdge(edge);
+                if (this.notifyChange) this.notifyChange();
+            } else {
+                // Keep caret anchored on the right edge and never mutate edge text content.
+                this._setCursorToEdge(edge, false);
+            }
             return true;
         }
 
@@ -2782,6 +2803,36 @@ export class TableManager {
 
     _splitTextByDetectedLinks(rawText) {
         const source = String(rawText || '').replace(/\r\n?/g, '\n');
+        const codeSpanRanges = [];
+        let pos = 0;
+        while (pos < source.length) {
+            if (source[pos] !== '`') {
+                pos++;
+                continue;
+            }
+            let runEnd = pos;
+            while (runEnd < source.length && source[runEnd] === '`') runEnd++;
+            const runLen = runEnd - pos;
+            let search = runEnd;
+            let closeStart = -1;
+            while (search < source.length) {
+                const next = source.indexOf('`', search);
+                if (next === -1) break;
+                let nextEnd = next;
+                while (nextEnd < source.length && source[nextEnd] === '`') nextEnd++;
+                if (nextEnd - next === runLen) {
+                    closeStart = next;
+                    break;
+                }
+                search = nextEnd;
+            }
+            if (closeStart > runEnd) {
+                codeSpanRanges.push({ start: pos, end: closeStart + runLen });
+                pos = closeStart + runLen;
+            } else {
+                pos = runEnd;
+            }
+        }
         const detectedLinkPattern = /https?:\/\/[^\s<>"'`]+|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
         const tokens = [];
         let lastIndex = 0;
@@ -2790,6 +2841,10 @@ export class TableManager {
         while ((match = detectedLinkPattern.exec(source)) !== null) {
             const index = match.index;
             const matchedText = match[0] || '';
+
+            if (codeSpanRanges.some((r) => index >= r.start && index + matchedText.length <= r.end)) {
+                continue;
+            }
 
             if (index > lastIndex) {
                 tokens.push({ type: 'text', value: source.slice(lastIndex, index) });
@@ -3590,16 +3645,42 @@ export class TableManager {
         const tempRange = document.createRange();
         tempRange.selectNodeContents(block);
         tempRange.setEnd(range.startContainer, range.startOffset);
-        const beforeText = tempRange.toString().replace(/[\u200B\u2060]/g, '');
-        return beforeText.length === 0;
+        const beforeText = tempRange.toString().replace(/[\u200B\u2060\uFEFF]/g, '');
+        if (beforeText.length > 0) return false;
+        if (typeof tempRange.cloneContents === 'function') {
+            const frag = tempRange.cloneContents();
+            if (frag?.querySelector?.('img, input, [data-mdw-math], [data-mdw-footnote-ref]')) {
+                return false;
+            }
+            if (frag?.querySelector?.('br')) {
+                const blockHasOtherContent =
+                    (block.textContent || '').replace(/[\u200B\u2060\uFEFF]/g, '').length > 0 ||
+                    block.querySelectorAll('br').length > 1 ||
+                    Boolean(block.querySelector('img, input, [data-mdw-math], [data-mdw-footnote-ref]'));
+                if (blockHasOtherContent) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     _isAtBlockEnd(range, block) {
         const tempRange = document.createRange();
         tempRange.selectNodeContents(block);
         tempRange.setStart(range.endContainer, range.endOffset);
-        const afterText = tempRange.toString().replace(/[\u200B\u2060]/g, '');
-        return afterText.length === 0;
+        const afterText = tempRange.toString().replace(/[\u200B\u2060\uFEFF]/g, '');
+        if (afterText.length > 0) return false;
+        if (typeof tempRange.cloneContents === 'function') {
+            const frag = tempRange.cloneContents();
+            if (frag?.querySelector?.('img, input, [data-mdw-math], [data-mdw-footnote-ref]')) {
+                return false;
+            }
+            if (frag?.querySelectorAll?.('br').length > 1) {
+                return false;
+            }
+        }
+        return true;
     }
 
     _createTemporaryBoundaryParagraph() {
@@ -4924,6 +5005,8 @@ export class TableManager {
             const newRow = document.createElement('tr');
             for (let i = 0; i < colCount; i++) {
                 const cell = document.createElement('td');
+                const align = table.rows[0]?.cells[i]?.getAttribute('align');
+                if (align) cell.setAttribute('align', align);
                 cell.contentEditable = 'true';
                 cell.appendChild(document.createElement('br'));
                 newRow.appendChild(cell);
@@ -4945,6 +5028,8 @@ export class TableManager {
         const newRow = document.createElement('tr');
         for (let i = 0; i < colCount; i++) {
             const cell = document.createElement('td');
+            const align = table.rows[0]?.cells[i]?.getAttribute('align');
+            if (align) cell.setAttribute('align', align);
             cell.contentEditable = 'true';
             cell.appendChild(document.createElement('br'));
             newRow.appendChild(cell);
@@ -4980,32 +5065,44 @@ export class TableManager {
             this.structureSelection = null;
             this._clearStructureSelectionVisuals();
         }
-        const next = wrapper.nextElementSibling;
-        const prev = wrapper.previousElementSibling;
+        const parent = wrapper.parentElement || this.editor;
+        const next = this._getNextNavigableSiblingNode(wrapper);
+        const prev = this._getPrevNavigableSiblingNode(wrapper);
         wrapper.remove();
 
         const selection = window.getSelection();
         if (!selection) return;
         const range = document.createRange();
+        const resolveEditableContainer = (element) => {
+            if (!element || element.nodeType !== Node.ELEMENT_NODE) return element;
+            if (element.tagName === 'PRE') return element.querySelector('code') || element;
+            if (element.getAttribute?.('data-mdw-callout') === 'true') {
+                return Array.from(element.children || []).find(c => c.classList?.contains('mdw-callout-content')) ||
+                    element.querySelector('.mdw-callout-content') || element;
+            }
+            return element;
+        };
 
         if (next) {
-            const firstNode = this.domUtils.getFirstTextNode(next);
+            const target = resolveEditableContainer(next);
+            const firstNode = this.domUtils.getFirstTextNode(target);
             if (firstNode) {
                 range.setStart(firstNode, 0);
             } else {
-                range.setStart(next, 0);
+                range.setStart(target, 0);
             }
         } else if (prev) {
-            const lastNode = this.domUtils.getLastTextNode(prev);
+            const target = resolveEditableContainer(prev);
+            const lastNode = this.domUtils.getLastTextNode(target);
             if (lastNode) {
                 range.setStart(lastNode, lastNode.textContent.length);
             } else {
-                range.setStart(prev, prev.childNodes.length);
+                range.setStart(target, target.childNodes.length);
             }
         } else {
             const p = document.createElement('p');
             p.appendChild(document.createElement('br'));
-            this.editor.appendChild(p);
+            parent.appendChild(p);
             range.setStart(p, 0);
         }
 
@@ -5197,7 +5294,15 @@ export class TableManager {
             return;
         }
         if (!hasBr) {
-            cell.appendChild(document.createElement('br'));
+            const br = document.createElement('br');
+            const firstHandle = Array.from(cell.children || []).find(
+                child => child.classList?.contains('md-table-structure-handle')
+            );
+            if (firstHandle) {
+                cell.insertBefore(br, firstHandle);
+            } else {
+                cell.appendChild(br);
+            }
         }
     }
 

@@ -193,7 +193,16 @@ export function isUriLexicallyWithinDirectory(
     if (candidate.scheme !== directory.scheme || candidate.authority !== directory.authority) {
         return false;
     }
-    const relativePath = path.posix.relative(directory.path, candidate.path);
+    const normalizePathForComparison = (value: string): string => {
+        if (candidate.scheme === 'file' && (process.platform === 'win32' || /^\/[A-Za-z]:(?:\/|$)/.test(value))) {
+            return value.toLowerCase();
+        }
+        return value;
+    };
+    const relativePath = path.posix.relative(
+        normalizePathForComparison(directory.path),
+        normalizePathForComparison(candidate.path)
+    );
     return relativePath === '' || (
         relativePath !== '..' &&
         !relativePath.startsWith('../') &&

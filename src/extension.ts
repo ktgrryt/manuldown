@@ -455,6 +455,12 @@ async function setOpenByDefaultSetting(value: boolean): Promise<void> {
 }
 
 function getEditorAssociations(): Record<string, string> {
+    const inspection = vscode.workspace
+        .getConfiguration('workbench')
+        .inspect<Record<string, string>>('editorAssociations');
+    if (inspection) {
+        return inspection.globalValue ?? {};
+    }
     return vscode.workspace.getConfiguration('workbench').get<Record<string, string>>('editorAssociations') ?? {};
 }
 

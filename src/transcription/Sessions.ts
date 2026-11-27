@@ -312,6 +312,21 @@ export async function saveWorkspaceTranscript(
     }
 }
 
+async function isTranscriptFileCandidate(filePath: string): Promise<boolean> {
+    let handle: fs.FileHandle | undefined;
+    try {
+        handle = await fs.open(filePath, 'r');
+        const buffer = Buffer.alloc(160);
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+        const head = buffer.subarray(0, bytesRead).toString('utf8');
+        return head.includes('manuldown-transcript');
+    } catch {
+        return false;
+    } finally {
+        await handle?.close().catch(() => {});
+    }
+}
+
 async function collectTranscriptFilesInDir(
     directory: string,
     boundary: string,
@@ -334,7 +349,7 @@ async function collectTranscriptFilesInDir(
             if (entry.name.startsWith('.') || SKIP_SCAN_DIRECTORIES.has(entry.name)) { continue; }
             await collectTranscriptFilesInDir(fullPath, boundary, files, counters);
         } else if (entry.isFile() && /\.md$/i.test(entry.name)) {
-            if (isNativePathWithinDirectory(fullPath, boundary)) {
+            if (isNativePathWithinDirectory(fullPath, boundary) && await isTranscriptFileCandidate(fullPath)) {
                 files.add(fullPath);
             }
         }

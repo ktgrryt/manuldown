@@ -1801,3 +1801,157 @@ test('empty-only blockquotes keep their exact line count across repeated convers
         }
     }
 });
+
+test('Phase 2 roundtrip regressions: raw HTML comments, details, math, ReDoS, tables, empty code, refs, blank lines, and inline edges', () => {
+    const provider = new MarkdownEditorProvider({});
+
+    // C-3: multi-line HTML comments, <details><summary>, and $$ blocks survive pre-lexer passes
+    for (const source of [
+        '<!--\n```js title="a.js"\nalert(1)\n```\n-->\n\nHello\n',
+        '<!--\n- item 1\n- item 2\n-->\n\nHello\n',
+        '<!--\n```go\n\tfmt.Println()\n```\n-->\n\nHello\n',
+        '<details><summary>Click</summary>\n- item 1\n</details>\n\nHello\n',
+        '$$\n```js title="a"\nx = 1\n$$\n\nHello\n',
+    ]) {
+        const doc = createTextDocument(source);
+        const html = new MarkdownDocument(doc).toHtml();
+        const saved = provider.htmlToMarkdown(html.replace('<p>Hello</p>', '<p>World</p>'), doc);
+        assert.equal(saved, source.replace('Hello', 'World'));
+    }
+
+    // C-2: ReDoS regression on repeated U+00A0 completes quickly
+    const nbspSource = `> [!NOTE]\n> ${'\u00A0'.repeat(40)}x\n`;
+    const nbspDoc = createTextDocument(nbspSource);
+    const nbspHtml = new MarkdownDocument(nbspDoc).toHtml();
+    const startMs = Date.now();
+    provider.htmlToMarkdown(nbspHtml.replace('x', 'y'), nbspDoc, { depth: 0, preserveSource: false });
+    assert.ok(Date.now() - startMs < 1000, 'htmlToMarkdown must remain linear on repeated U+00A0');
+
+    // H-6 & H-7: table cell <br>, escaped pipe, and checkbox-only cell
+    const emptyDoc = createTextDocument('');
+    assert.equal(
+        provider.htmlToMarkdown(
+            '<table><thead><tr><th>A</th></tr></thead><tbody><tr><td>line1<br>line2</td></tr></tbody></table>',
+            emptyDoc
+        ),
+        '| A |\n| --- |\n| line1<br>line2 |\n'
+    );
+    assert.equal(
+        provider.htmlToMarkdown(
+            '<table><thead><tr><th>A</th></tr></thead><tbody><tr><td>a <span data-mdw-escaped-character="true">|</span> b</td></tr></tbody></table>',
+            emptyDoc
+        ),
+        '| A |\n| --- |\n| a \\| b |\n'
+    );
+    assert.equal(
+        provider.htmlToMarkdown(
+            '<table><thead><tr><th>A</th></tr></thead><tbody><tr><td><input type="checkbox" checked=""></td></tr></tbody></table>',
+            emptyDoc
+        ),
+        '| A |\n| --- |\n| [x] |\n'
+    );
+
+    // H-8: empty c++ code block, blockquoted empty code block, and info string preservation
+    assert.equal(
+        provider.htmlToMarkdown('<pre><code class="language-c++"></code></pre>', emptyDoc),
+        '```c++\n\n```\n'
+    );
+    assert.equal(
+        provider.htmlToMarkdown('<blockquote><pre><code class="language-js"></code></pre></blockquote>', emptyDoc),
+        '> ```js\n> \n> ```\n'
+    );
+    assert.equal(
+        provider.htmlToMarkdown('<pre><code class="language-js" data-mdw-code-info="js title=&quot;a.js&quot;"></code></pre>', emptyDoc),
+        '```js title="a.js"\n\n```\n'
+    );
+
+    // H-9: closing HTML tag inside code fence must not split the code block and corrupt following text
+    const fenceSource = '<div>\nhello\n\n```html\n</div>\n```\n\nworld\n</div>\n\nAfter\n';
+    const fenceDoc = createTextDocument(fenceSource);
+    const fenceHtml = new MarkdownDocument(fenceDoc).toHtml();
+    assert.match(fenceHtml, /<p>After<\/p>/);
+    assert.doesNotMatch(fenceHtml, /<pre><code>[\s\S]*world/);
+    assert.equal(
+        provider.htmlToMarkdown(fenceHtml.replace('<p>After</p>', '<p>After edited</p>'), fenceDoc),
+        fenceSource.replace('After', 'After edited')
+    );
+
+    // H-10: multiline reference link definition survives edits
+    const refSource = '[foo]\n\n[foo]:\n  https://example.com\n\nHello\n';
+    const refDoc = createTextDocument(refSource);
+    const refHtml = new MarkdownDocument(refDoc).toHtml();
+    assert.equal(
+        provider.htmlToMarkdown(refHtml.replace('<p>Hello</p>', '<p>World</p>'), refDoc),
+        '[foo]\n\n[foo]:\n  https://example.com\n\nWorld\n'
+    );
+
+    // H-11: inserted blank lines between unchanged blocks and at start/end survive save
+    const twoParaDoc = createTextDocument('Paragraph 1\n\nParagraph 2\n');
+    assert.equal(
+        provider.htmlToMarkdown('<p>Paragraph 1</p><p><br></p><p>Paragraph 2</p>', twoParaDoc),
+        'Paragraph 1\n\n\nParagraph 2\n'
+    );
+    const oneParaDoc = createTextDocument('Paragraph 1\n');
+    assert.equal(
+        provider.htmlToMarkdown('<p><br></p><p>Paragraph 1</p><p><br></p>', oneParaDoc),
+        '\nParagraph 1\n\n'
+    );
+
+    // M-11: inline HTML inside an edited link stays raw HTML
+    const linkRawSource = '[Click <span>here</span>](https://example.com)\n';
+    const linkRawDoc = createTextDocument(linkRawSource);
+    const linkRawHtml = new MarkdownDocument(linkRawDoc).toHtml();
+    assert.equal(
+        provider.htmlToMarkdown(linkRawHtml.replace('Click ', 'Tap '), linkRawDoc),
+        '[Tap <span>here</span>](https://example.com)\n'
+    );
+
+    // M-12: literal text mentioning internal attribute names is preserved
+    assert.equal(
+        provider.htmlToMarkdown(
+            '<p>Use data-mdw-opaque-kind="foo" and data-mdw-code-whitespace="bar"</p>',
+            emptyDoc
+        ),
+        'Use data-mdw-opaque-kind="foo" and data-mdw-code-whitespace="bar"\n'
+    );
+
+    // M-14, M-15, M-16, M-17: underscore adjacent to code, adjacent emphasis, heading <br>, trailing backslash math
+    assert.equal(
+        provider.htmlToMarkdown('<p>hello _<code>x</code>_ world</p>', emptyDoc),
+        'hello \\_`x`\\_ world\n'
+    );
+    assert.equal(
+        provider.htmlToMarkdown('<p><em>a</em><em>b</em> and <strong>c</strong><strong>d</strong></p>', emptyDoc),
+        '*ab* and **cd**\n'
+    );
+    assert.equal(
+        provider.htmlToMarkdown('<h1>Title<br>Subtitle</h1>', emptyDoc),
+        '# Title<br>Subtitle\n'
+    );
+    const mathSaved = provider.htmlToMarkdown('<p><span class="mdw-math" data-mdw-math="inline">x\\</span> and $y$</p>', emptyDoc);
+    const mathReopened = new MarkdownDocument(createTextDocument(mathSaved)).toHtml();
+    assert.match(mathReopened, /and \$y\$/);
+
+    // M-18: footnote definition followed by --- does not swallow thematic break
+    const fnHrHtml = new MarkdownDocument(createTextDocument('Text[^1]\n\n[^1]: Note text\n---\nNext paragraph\n')).toHtml();
+    assert.match(fnHrHtml, /<hr>/);
+    assert.doesNotMatch(fnHrHtml, /data-mdw-heading-style="setext"/);
+
+    // Diff audit regressions: nested adjacent emphasis, underscore preservation in code/math,
+    // quote-aware private attr stripping, and linear inline math masking.
+    assert.equal(
+        provider.htmlToMarkdown('<p><strong><em>a</em></strong><strong><em>b</em></strong></p>', emptyDoc),
+        '***ab***\n'
+    );
+    assert.equal(
+        provider.htmlToMarkdown('<p><code>a \\_ b</code> and <span class="mdw-math" data-mdw-math="inline">a \\_ b</span> and _ alone</p>', emptyDoc),
+        '`a \\_ b` and $a \\_ b$ and _ alone\n'
+    );
+    assert.equal(
+        provider.htmlToMarkdown('<p><code title="a>b" data-mdw-code-whitespace="48656c6c6f">safe</code></p>', emptyDoc),
+        '`safe`\n'
+    );
+    const mathMaskStartMs = Date.now();
+    new MarkdownDocument(createTextDocument('$' + '\\\\'.repeat(30) + 'a <foo> <bar>\n')).toHtml();
+    assert.ok(Date.now() - mathMaskStartMs < 1000, 'inline math masking must not catastrophically backtrack');
+});

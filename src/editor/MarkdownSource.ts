@@ -121,6 +121,10 @@ function canReuseInlineSource(node: any, block: MarkdownSourceBlock): boolean {
     if (node.closest('td,th') && /[|\r\n]/.test(block.source)) {
         return false;
     }
+    // ATX headings cannot contain newlines; never substitute a multiline code span.
+    if (node.closest('h1,h2,h3,h4,h5,h6') && /[\r\n]/.test(block.source)) {
+        return false;
+    }
     const before = inlineNeighbor(node, true);
     const after = inlineNeighbor(node, false);
     // Leave these nodes visible to the serializer's boundary protection. Their
@@ -156,6 +160,17 @@ export function preserveMarkdownSource(html: string, source: string, originalHtm
     if (fingerprint(submitted) === fingerprint(baseline)) {
         return { html: '', restore: () => source };
     }
+    const isBlankParagraphElement = (node: any): boolean => !!(
+        node &&
+        node.nodeName === 'P' &&
+        (
+            node.getAttribute('data-mdw-blankline') === 'true' ||
+            (
+                /^[\s\u00A0]*$/.test(node.textContent || '') &&
+                !node.querySelector('img, input, hr, table, pre, code, span[data-mdw-math], sup[data-mdw-footnote-ref]')
+            )
+        )
+    );
     const leadingBlankRetained = baseline.firstElementChild?.getAttribute('data-mdw-blankline') !== 'true' ||
         fingerprint(baseline.firstElementChild) === fingerprint(submitted.firstElementChild);
     const trailingBlankRetained = baseline.lastElementChild?.getAttribute('data-mdw-blankline') !== 'true' ||
@@ -218,9 +233,20 @@ export function preserveMarkdownSource(html: string, source: string, originalHtm
             break;
         }
     }
+    const hasInsertedLeadingBlank = children.length > 0 &&
+        baseline.firstElementChild?.getAttribute('data-mdw-blankline') !== 'true' &&
+        !used.has(0) &&
+        isBlankParagraphElement(children[0]);
+    const hasInsertedTrailingBlank = children.length > 0 &&
+        baseline.lastElementChild?.getAttribute('data-mdw-blankline') !== 'true' &&
+        !used.has(children.length - 1) &&
+        isBlankParagraphElement(children[children.length - 1]);
     const inlineEntries: Array<{ source: string; marker: string }> = [];
     const inlineNodes = new Map<string, any[]>();
     for (const node of Array.from<any>(submitted.querySelectorAll('em,strong,code,a,img,del,s,sup,span[data-mdw-math]'))) {
+        if (node.nodeName === 'CODE' && node.parentNode?.nodeName === 'PRE') {
+            continue;
+        }
         if (!node.closest('[data-mdw-footnote-definition], [data-mdw-callout]')) {
             const signature = fingerprint(node);
             const candidates = inlineNodes.get(signature) || [];
@@ -246,36 +272,55 @@ export function preserveMarkdownSource(html: string, source: string, originalHtm
             let output = '';
             let cursor = 0;
             let previous: MarkdownSourceBlock | undefined;
-            const appendGenerated = (text: string): void => {
+            const appendGenerated = (text: string, isTrailing = false): void => {
                 if (/^\n*$/.test(text)) {
+                    if (output === '' && hasInsertedLeadingBlank && text.length > 0) {
+                        output += text;
+                    } else if (isTrailing && hasInsertedTrailingBlank && text.length > 0) {
+                        const existingTrailing = output.match(/\n*$/)?.[0].length ?? 0;
+                        const desiredTrailing = Math.max(2, text.length + 1);
+                        if (desiredTrailing > existingTrailing) {
+                            output += '\n'.repeat(desiredTrailing - existingTrailing);
+                        }
+                    } else if (!isTrailing && output !== '' && text.length > 2) {
+                        if (!output.endsWith('\n\n')) {
+                            output += output.endsWith('\n') ? '\n' : '\n\n';
+                        }
+                        output += '\n'.repeat(text.length - 2);
+                        previous = undefined;
+                    }
                     return;
                 }
                 if (output !== '' && !output.endsWith('\n\n')) {
                     output += output.endsWith('\n') ? '\n' : '\n\n';
                 }
-                output += text.replace(/^\n+/, '');
+                output += (output === '' && hasInsertedLeadingBlank) ? text : text.replace(/^\n+/, '');
                 previous = undefined;
             };
             for (const match of markdown.matchAll(pattern)) {
-                appendGenerated(markdown.slice(cursor, match.index));
+                appendGenerated(markdown.slice(cursor, match.index), false);
                 const entry = entries[Number(match[1])];
-                if (output !== '' && previous?.end !== entry.start && !output.endsWith('\n\n')) {
+                if (output !== '' && !/^\n+$/.test(output) && previous?.end !== entry.start && !output.endsWith('\n\n')) {
                     output += output.endsWith('\n') ? '\n' : '\n\n';
                 }
                 output += entry.source;
                 previous = entry;
                 cursor = match.index! + match[0].length;
             }
-            appendGenerated(markdown.slice(cursor));
+            appendGenerated(markdown.slice(cursor), true);
             let restored = entries.length ? output : markdown;
             for (const entry of inlineEntries) {
                 restored = restored.split(entry.marker).join(entry.source);
             }
             if (restored.trim() !== '' && source !== '') {
-                const leading = leadingBlankRetained ? source.match(/^(?:[ \t]*\n)+/)?.[0] || '' : '';
-                restored = leading + restored.replace(/^(?:[ \t]*\n)+/, '');
-                const trailing = trailingBlankRetained ? source.match(/\n(?:[ \t]*\n)*$/)?.[0] || '' : '\n';
-                restored = restored.replace(/\n*$/, '') + trailing;
+                if (!hasInsertedLeadingBlank) {
+                    const leading = leadingBlankRetained ? source.match(/^(?:[ \t]*\n)+/)?.[0] || '' : '';
+                    restored = leading + restored.replace(/^(?:[ \t]*\n)+/, '');
+                }
+                if (!hasInsertedTrailingBlank) {
+                    const trailing = trailingBlankRetained ? source.match(/\n(?:[ \t]*\n)*$/)?.[0] || '' : '\n';
+                    restored = restored.replace(/\n*$/, '') + trailing;
+                }
             }
             return restored;
         }

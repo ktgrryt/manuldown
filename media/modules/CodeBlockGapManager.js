@@ -14,7 +14,7 @@ export class CodeBlockGapManager {
 
     isEmpty(paragraph) {
         return (paragraph.textContent || '').replace(/[\u200B\u2060\uFEFF]/g, '') === '' &&
-            !paragraph.querySelector('img,hr,table,pre,ul,ol,input,blockquote');
+            !paragraph.querySelector('img,hr,table,pre,ul,ol,input,blockquote,[data-mdw-math],[data-mdw-footnote-ref],[data-mdw-opaque-source]');
     }
 
     isEditorUi(node) {
@@ -121,7 +121,12 @@ export class CodeBlockGapManager {
 
     placeCaret(paragraph, selection) {
         const range = document.createRange();
-        range.setStart(paragraph.firstChild || paragraph, paragraph.firstChild ? 1 : 0);
+        const firstChild = paragraph.firstChild;
+        if (firstChild && firstChild.nodeType === 3) {
+            range.setStart(firstChild, Math.min(1, firstChild.textContent?.length ?? 0));
+        } else {
+            range.setStart(paragraph, 0);
+        }
         range.collapse(true);
         selection.removeAllRanges();
         selection.addRange(range);

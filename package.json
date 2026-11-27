@@ -262,31 +262,31 @@
         "command": "manulDown.cursorUp",
         "key": "ctrl+p",
         "mac": "ctrl+p",
-        "when": "activeCustomEditorId == 'manulDown.editor'"
+        "when": "activeCustomEditorId == 'manulDown.editor' && !inputFocus && !terminalFocus && !focusedView"
       },
       {
         "command": "manulDown.findInEditor",
         "key": "ctrl+f",
         "mac": "cmd+f",
-        "when": "activeCustomEditorId == 'manulDown.editor'"
+        "when": "activeCustomEditorId == 'manulDown.editor' && !inputFocus && !terminalFocus && !focusedView"
       },
       {
         "command": "manulDown.insertWorkspaceLink",
         "key": "ctrl+k",
         "mac": "cmd+k",
-        "when": "activeCustomEditorId == 'manulDown.editor'"
+        "when": "activeCustomEditorId == 'manulDown.editor' && !inputFocus && !terminalFocus && !focusedView"
       },
       {
         "command": "manulDown.openInsertMenu",
         "key": "alt+/",
         "mac": "ctrl+/",
-        "when": "activeCustomEditorId == 'manulDown.editor' && !accessibleViewIsShown"
+        "when": "activeCustomEditorId == 'manulDown.editor' && !accessibleViewIsShown && !inputFocus && !terminalFocus && !focusedView"
       },
       {
         "command": "manulDown.openLinkAtCursor",
         "key": "ctrl+enter",
         "mac": "cmd+enter",
-        "when": "activeCustomEditorId == 'manulDown.editor'"
+        "when": "activeCustomEditorId == 'manulDown.editor' && !inputFocus && !terminalFocus && !focusedView"
       },
       {
         "command": "manulDown.copyAsMarkdown",
@@ -318,55 +318,55 @@
         "command": "manulDown.cursorRight",
         "key": "ctrl+f",
         "mac": "ctrl+f",
-        "when": "isMac && activeCustomEditorId == 'manulDown.editor'"
+        "when": "isMac && activeCustomEditorId == 'manulDown.editor' && !inputFocus && !terminalFocus && !focusedView"
       },
       {
         "command": "manulDown.table.insertRowAbove",
         "key": "ctrl+shift+alt+up",
         "mac": "cmd+ctrl+shift+up",
-        "when": "activeCustomEditorId == 'manulDown.editor'"
+        "when": "activeCustomEditorId == 'manulDown.editor' && !inputFocus && !terminalFocus && !focusedView"
       },
       {
         "command": "manulDown.table.insertRowBelow",
         "key": "ctrl+shift+alt+down",
         "mac": "cmd+ctrl+shift+down",
-        "when": "activeCustomEditorId == 'manulDown.editor'"
+        "when": "activeCustomEditorId == 'manulDown.editor' && !inputFocus && !terminalFocus && !focusedView"
       },
       {
         "command": "manulDown.table.insertColumnLeft",
         "key": "ctrl+shift+alt+left",
         "mac": "cmd+ctrl+shift+left",
-        "when": "activeCustomEditorId == 'manulDown.editor'"
+        "when": "activeCustomEditorId == 'manulDown.editor' && !inputFocus && !terminalFocus && !focusedView"
       },
       {
         "command": "manulDown.table.insertColumnRight",
         "key": "ctrl+shift+alt+right",
         "mac": "cmd+ctrl+shift+right",
-        "when": "activeCustomEditorId == 'manulDown.editor'"
+        "when": "activeCustomEditorId == 'manulDown.editor' && !inputFocus && !terminalFocus && !focusedView"
       },
       {
         "command": "manulDown.table.selectCurrentColumn",
         "key": "ctrl+alt+up",
         "mac": "ctrl+shift+alt+up",
-        "when": "activeCustomEditorId == 'manulDown.editor'"
+        "when": "activeCustomEditorId == 'manulDown.editor' && !inputFocus && !terminalFocus && !focusedView"
       },
       {
         "command": "manulDown.table.selectCurrentColumn",
         "key": "ctrl+alt+down",
         "mac": "ctrl+shift+alt+down",
-        "when": "activeCustomEditorId == 'manulDown.editor'"
+        "when": "activeCustomEditorId == 'manulDown.editor' && !inputFocus && !terminalFocus && !focusedView"
       },
       {
         "command": "manulDown.table.selectCurrentRow",
         "key": "ctrl+alt+left",
         "mac": "ctrl+shift+alt+left",
-        "when": "activeCustomEditorId == 'manulDown.editor'"
+        "when": "activeCustomEditorId == 'manulDown.editor' && !inputFocus && !terminalFocus && !focusedView"
       },
       {
         "command": "manulDown.table.selectCurrentRow",
         "key": "ctrl+alt+right",
         "mac": "ctrl+shift+alt+right",
-        "when": "activeCustomEditorId == 'manulDown.editor'"
+        "when": "activeCustomEditorId == 'manulDown.editor' && !inputFocus && !terminalFocus && !focusedView"
       }
     ],
     "configuration": {

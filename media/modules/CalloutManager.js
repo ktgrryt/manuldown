@@ -148,7 +148,7 @@ function containerHeader(line) {
         type = tail.trim() || 'message'; variant = type === 'alert' ? 'caution' : 'note';
         title = type;
     } else if (containerTypes.has(kind)) {
-        const customTitle = /^(?:[ \t]+([^\r\n]+)|\[([^\]\r\n]*)\])?[ \t]*$/.exec(tail);
+        const customTitle = /^(?:[ \t]+([^\r\n]+)|\[([^\r\n]*)\])?[ \t]*$/.exec(tail);
         if (!customTitle) return null;
         title = customTitle[1] ?? customTitle[2] ?? type;
     } else return null;

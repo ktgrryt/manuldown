@@ -56,32 +56,32 @@ export function parseDirectoryTemplate(
     }
 
     const usesDocumentName = body.includes('${documentName}');
-    const rawParts = body.split('/').filter(part => part.length > 0 && part !== '.');
-    const firstLiteral = rawParts[0] && !rawParts[0].includes('${') && rawParts[0] !== '..'
-        ? rawParts[0]
-        : undefined;
-
-    const expanded = body.replace(/\$\{documentName\}/g, documentName);
-    const segments: string[] = [];
-    for (const part of expanded.split('/')) {
+    const templateSegments: string[] = [];
+    for (const part of body.split('/')) {
         if (!part || part === '.') {
             continue;
         }
         if (part === '..') {
-            if (segments.length > 0 && segments[segments.length - 1] !== '..') {
-                segments.pop();
+            if (templateSegments.length > 0 && templateSegments[templateSegments.length - 1] !== '..') {
+                templateSegments.pop();
             } else if (workspaceRelative) {
                 throw new Error('The configured directory path cannot escape the workspace folder.');
             } else {
-                segments.push('..');
+                templateSegments.push('..');
             }
             continue;
         }
         if (SCHEME_OR_DRIVE_PATTERN.test(part)) {
             throw new Error('The configured directory path contains an invalid segment.');
         }
-        segments.push(part);
+        templateSegments.push(part);
     }
+    const firstLiteral = templateSegments[0] &&
+        !templateSegments[0].includes('${') &&
+        templateSegments[0] !== '..'
+        ? templateSegments[0]
+        : undefined;
+    const segments = templateSegments.map(part => part.replace(/\$\{documentName\}/g, documentName));
 
     return {
         raw: template,
@@ -89,6 +89,27 @@ export function parseDirectoryTemplate(
         usesDocumentName,
         segments,
         leadingFolder: firstLiteral,
+    };
+}
+
+function computeCleanupBoundarySegments(parsed: ParsedDirectoryTemplate): {
+    leadingParents: string[];
+    cleanupTail: string[];
+} | undefined {
+    let leadingCount = 0;
+    while (leadingCount < parsed.segments.length && parsed.segments[leadingCount] === '..') {
+        leadingCount++;
+    }
+    const tail = parsed.segments.slice(leadingCount);
+    if (tail.length === 0) {
+        return undefined;
+    }
+    const cleanupTail = parsed.workspaceRelative && parsed.usesDocumentName && tail.length >= 2
+        ? tail.slice(0, -1)
+        : [tail[0]];
+    return {
+        leadingParents: parsed.segments.slice(0, leadingCount),
+        cleanupTail,
     };
 }
 
@@ -125,11 +146,31 @@ export function resolveAssetDirectoryUri(
         throw new Error('The configured directory path is outside the allowed boundary.');
     }
 
-    const relativeFromBoundary = path.posix.relative(boundary.path, directory.path);
-    const firstRelativeSegment = relativeFromBoundary.split('/').filter(Boolean)[0];
-    const cleanupBoundary = firstRelativeSegment
-        ? boundary.with({ path: path.posix.join(boundary.path, firstRelativeSegment), query: '', fragment: '' })
-        : undefined;
+    const cleanupParts = computeCleanupBoundarySegments(parsed);
+    let cleanupBoundary: typeof boundary | undefined;
+    if (cleanupParts) {
+        const candidate = anchor.with({
+            path: path.posix.normalize(path.posix.join(anchor.path, ...cleanupParts.leadingParents, ...cleanupParts.cleanupTail)),
+            query: '',
+            fragment: '',
+        });
+        const normBoundary = path.posix.normalize(boundary.path).replace(/\/+$/, '') || '/';
+        const normCandidate = path.posix.normalize(candidate.path).replace(/\/+$/, '') || '/';
+        const normDirectory = path.posix.normalize(directory.path).replace(/\/+$/, '') || '/';
+        if (isUriLexicallyWithinDirectory(candidate, boundary) && normCandidate !== normBoundary) {
+            cleanupBoundary = candidate;
+        } else if (normDirectory !== normBoundary) {
+            const relFromBoundary = path.posix.relative(normBoundary, normDirectory);
+            const firstSeg = relFromBoundary.split('/').find(seg => seg !== '' && seg !== '.' && seg !== '..');
+            if (firstSeg) {
+                cleanupBoundary = boundary.with({
+                    path: path.posix.normalize(path.posix.join(boundary.path, firstSeg)),
+                    query: '',
+                    fragment: '',
+                });
+            }
+        }
+    }
 
     return {
         directory,
@@ -172,11 +213,21 @@ export function resolveAssetDirectoryNative(
         throw new Error('The configured directory path is outside the allowed boundary.');
     }
 
-    const relativeFromBoundary = path.relative(boundary, directory);
-    const firstRelativeSegment = relativeFromBoundary.split(path.sep).filter(Boolean)[0];
-    const cleanupBoundary = firstRelativeSegment
-        ? path.join(boundary, firstRelativeSegment)
-        : undefined;
+    const cleanupParts = computeCleanupBoundarySegments(parsed);
+    let cleanupBoundary: string | undefined;
+    if (cleanupParts) {
+        const candidate = path.resolve(anchor, ...cleanupParts.leadingParents, ...cleanupParts.cleanupTail);
+        const normBoundary = path.resolve(boundary);
+        if (isNativePathWithinDirectory(candidate, normBoundary) && path.relative(normBoundary, candidate) !== '') {
+            cleanupBoundary = candidate;
+        } else {
+            const relFromBoundary = path.relative(normBoundary, directory);
+            const firstSeg = relFromBoundary.split(/[\\/]+/).find(seg => seg !== '' && seg !== '.' && seg !== '..');
+            if (firstSeg) {
+                cleanupBoundary = path.resolve(normBoundary, firstSeg);
+            }
+        }
+    }
 
     return {
         directory,

@@ -137,12 +137,24 @@ export class ListManager {
 
     _restoreCursorInMovedListItem(listItem, cursorNode, cursorOffset, fallbackOffset = 0) {
         this.deferCaretPlacement(() => {
+            if (!listItem || !listItem.isConnected || !this.editor.contains(listItem)) return;
             this.editor.focus();
 
             const selection = window.getSelection();
             if (!selection) return;
 
-            let targetTextNode = this.domUtils.getFirstTextNode(listItem);
+            const findFirstDirectTextNode = (item) => {
+                for (const child of item.childNodes) {
+                    if (child.nodeType === Node.TEXT_NODE) return child;
+                    if (child.nodeType === Node.ELEMENT_NODE && child.tagName !== 'UL' && child.tagName !== 'OL') {
+                        const nested = this.domUtils.getFirstTextNode(child);
+                        if (nested) return nested;
+                    }
+                }
+                return null;
+            };
+
+            let targetTextNode = findFirstDirectTextNode(listItem);
             if (!targetTextNode) {
                 targetTextNode = document.createTextNode('');
                 const firstSublist = this._getDirectNestedLists(listItem)[0] || null;
@@ -333,11 +345,15 @@ export class ListManager {
             return;
         }
 
-        const parentList = listItem.parentElement;
+        const parentList = listItem?.parentElement;
+        if (!parentList) return;
         const grandParentItem = parentList.parentElement;
         
         if (grandParentItem && grandParentItem.tagName === 'LI') {
             const grandParentList = grandParentItem.parentElement;
+            if (!grandParentList || (grandParentList.tagName !== 'UL' && grandParentList.tagName !== 'OL')) {
+                return;
+            }
             const index = Array.from(grandParentList.children).indexOf(grandParentItem);
             
             // 移動前に現在の選択範囲を保存

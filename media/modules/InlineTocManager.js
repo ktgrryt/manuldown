@@ -200,11 +200,23 @@ export class InlineTocManager {
                 event.stopImmediatePropagation();
             }, true);
         }
+        const endPointerSelection = () => {
+            if (!this.pointerSelecting) return;
+            this.pointerSelecting = false;
+            if (!this.composing) this.normalizeSelection();
+            this.syncSelection();
+        };
         this.document.addEventListener('mouseup', () => {
             this.pointerSelecting = false;
             if (!this.composing) this.normalizeSelection();
             this.syncSelection();
         }, true);
+        this.document.addEventListener('pointercancel', endPointerSelection, true);
+        this.document.addEventListener('dragstart', endPointerSelection, true);
+        this.document.addEventListener('visibilitychange', () => {
+            if (this.document.visibilityState === 'hidden') endPointerSelection();
+        });
+        this.window.addEventListener?.('blur', endPointerSelection);
         this.editor.addEventListener('compositionstart', () => { this.composing = true; });
         this.editor.addEventListener('compositionend', () => { this.composing = false; });
         this.document.addEventListener('selectionchange', () => {

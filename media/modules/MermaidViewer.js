@@ -193,7 +193,10 @@ export class MermaidViewer {
         const replaceIds = text => text.replace(/#([\w-]+)/g, (match, id) => ids.has(id) ? `#${ids.get(id)}` : match);
         [clone, ...clone.querySelectorAll('*')].forEach(node => {
             for (const attribute of Array.from(node.attributes)) {
-                if (attribute.name === 'id') node.id = ids.get(attribute.value);
+                if (attribute.name === 'id') {
+                    const mapped = ids.get(attribute.value);
+                    if (mapped) node.id = mapped;
+                }
                 else if (attribute.value.includes('#')) node.setAttribute(attribute.name, replaceIds(attribute.value));
                 else if (attribute.name === 'aria-labelledby' || attribute.name === 'aria-describedby') {
                     node.setAttribute(attribute.name, attribute.value.split(/\s+/).map(id => ids.get(id) || id).join(' '));

@@ -487,3 +487,28 @@ test('KaTeX ignores inherited trust settings and its shipped bundle uses the ins
     assert.ok(shipped.startsWith(`/*! KaTeX ${version} |`));
     assert.equal(require.resolve('katex', { paths: [require.resolve('mermaid/package.json')] }), require.resolve('katex'));
 });
+
+test('resolveImageSrcForWebview blocks non-image workspace files, encoded schemes, and preserves SVG data URLs', async t => {
+    const f = await fixture(t);
+    await fs.writeFile(path.join(f.workspace, '.env'), 'API_SECRET=top-secret\n');
+    await fs.writeFile(path.join(f.workspace, 'spoofed.png'), 'not actually a png');
+    await fs.writeFile(path.join(f.workspace, 'valid.png'), imageBytes);
+
+    assert.equal(await f.provider.resolveImageSrcForWebview('.env', f.document, f.webview), null);
+    assert.equal(await f.provider.resolveImageSrcForWebview('spoofed.png', f.document, f.webview), null);
+    assert.equal(await f.provider.resolveImageSrcForWebview('%68ttps://example.com/pixel.png', f.document, f.webview), null);
+    assert.equal(await f.provider.resolveImageSrcForWebview('%64ata:text/html,<script>alert(1)</script>', f.document, f.webview), null);
+    assert.equal(await f.provider.resolveImageSrcForWebview('data:text/html,<script>alert(1)</script>', f.document, f.webview), null);
+    assert.equal(await f.provider.resolveImageSrcForWebview('https://example.com/pixel.png', f.document, f.webview), null);
+
+    f.state.settings['security.allowRemoteImages'] = true;
+    assert.equal(
+        await f.provider.resolveImageSrcForWebview('https://example.com/pixel.png', f.document, f.webview),
+        'https://example.com/pixel.png'
+    );
+    assert.equal(await f.provider.resolveImageSrcForWebview('%68ttps://example.com/pixel.png', f.document, f.webview), null);
+
+    const svgDataUrl = 'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3Crect%20fill%3D%22%23ff0000%22%2F%3E%3C%2Fsvg%3E';
+    assert.equal(await f.provider.resolveImageSrcForWebview(svgDataUrl, f.document, f.webview), svgDataUrl);
+    assert.equal(await f.provider.resolveImageSrcForWebview('./valid.png', f.document, f.webview), dataUrl);
+});

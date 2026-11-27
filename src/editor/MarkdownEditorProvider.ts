@@ -203,6 +203,12 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             replacement: (_content: string, node: any) => (node.checked ? '[x]' : '[ ]') + ' '
         });
 
+        this.turndownService.addRule('tableCellCheckbox', {
+            filter: (node: any) => node.nodeName === 'INPUT' && node.type === 'checkbox' &&
+                typeof node.closest === 'function' && !!node.closest('td, th'),
+            replacement: (_content: string, node: any) => (node.checked ? '[x]' : '[ ]')
+        });
+
         // Handle strikethrough tags produced by execCommand and markdown conversions
         this.turndownService.addRule('legacyStrikethrough', {
             filter: ['del', 's', 'strike'],
@@ -220,7 +226,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 .replace(/\$/g, '\\$')
                 .replace(/~/g, '\\~')
                 .replace(/(?<=[\p{L}\p{N}])\\_(?=[\p{L}\p{N}])/gu, '_')
-                .replace(/(?<=^|\s)\\_(?=$|\s)/gu, '_'));
+                .replace(/(?<=\s)\\_(?=\s)/gu, '_'));
         };
 
         // Override nested-list indentation width (updated dynamically on save).
@@ -229,6 +235,9 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         this.turndownService.addRule('lineBreak', {
             filter: 'br',
             replacement: function (_content: string, node: any) {
+                if (node && typeof node.closest === 'function' && node.closest('td, th')) {
+                    return '<br>';
+                }
                 const hasEncodedPrefix = !!(
                     node &&
                     typeof node.hasAttribute === 'function' &&
@@ -273,7 +282,10 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             },
             replacement: (content: string, node: any) => {
                 const prefix = '#'.repeat(Number(node.nodeName.slice(1)));
-                const headingContent = content.split(node.mdwHeadingNumberDotMarker).join('.');
+                const headingContent = content
+                    .split(node.mdwHeadingNumberDotMarker)
+                    .join('.')
+                    .replace(/[ \t]*\r?\n[ \t]*/g, '<br>');
                 return `\n\n${prefix} ${headingContent}\n\n`;
             }
         });
@@ -298,8 +310,12 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                     )
                     : 3;
                 const normalizedContent = content.trim();
-                if (!normalizedContent || normalizedContent.includes('\n')) {
-                    return `\n\n${'#'.repeat(level)} ${normalizedContent}\n\n`;
+                if (!normalizedContent) {
+                    return `\n\n${'#'.repeat(level)} \n\n`;
+                }
+                if (normalizedContent.includes('\n')) {
+                    const singleLineContent = normalizedContent.replace(/[ \t]*\r?\n[ \t]*/g, '<br>');
+                    return `\n\n${'#'.repeat(level)} ${singleLineContent}\n\n`;
                 }
                 return `\n\n${normalizedContent}\n${marker.repeat(markerLength)}\n\n`;
             }
@@ -786,6 +802,11 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         if (body === '') {
             return '';
         }
+        // A lone trailing backslash would escape the closing "$" on reload and
+        // swallow the rest of the line into the formula.
+        if (!display && /(?:^|[^\\])(?:\\\\)*\\$/.test(body)) {
+            body += ' {}';
+        }
         return display ? `$$${body}$$` : `$${body}$`;
     }
 
@@ -861,10 +882,11 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         }
 
         if (lines.length === 0) {
-            // A cell holding only an image (or an image link) has no text, but
-            // its Markdown must still be written.
-            const hasImage = typeof node?.querySelector === 'function' && !!node.querySelector('img');
-            if (!hasImage) {
+            // A cell holding only an image (or an image link) or checkbox has no
+            // text, but its Markdown must still be written.
+            const hasNonTextContent = typeof node?.querySelector === 'function' &&
+                !!node.querySelector('img, input[type="checkbox"]');
+            if (!hasNonTextContent) {
                 return '';
             }
         }
@@ -874,7 +896,9 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             .replace(/\n+/g, '<br>')
             .trim();
         if (normalizedContent !== '') {
-            return normalizedContent.replace(/\|/g, '\\|');
+            // Escape only unescaped pipes so previously escaped "\|" is not
+            // turned into "\\|" (which splits the table cell on reload).
+            return normalizedContent.replace(/(?<!\\)((?:\\\\)*)\|/g, '$1\\|');
         }
         return lines.map((line) => this.sanitizeTableCellText(line)).join('<br>');
     }
@@ -886,13 +910,6 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     ): Promise<void> {
         const wasExplicit = this.explicitlyRequested;
         this.explicitlyRequested = false;
-        if (!wasExplicit) {
-            const openByDefault = vscode.workspace.getConfiguration('manulDown').get<boolean>('openByDefault', true);
-            if (!openByDefault) {
-                void this.reopenWithDefaultEditorAndCloseResidualCustomTabs(document.uri);
-                return;
-            }
-        }
 
         // Setup webview options
         webviewPanel.webview.options = {
@@ -979,6 +996,22 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         let synchronizedProgrammaticSaveInProgress = false;
         let webviewLoadFailed = false;
         let activeWillSaveCount = 0;
+        let willSaveIdleResolvers: Array<() => void> = [];
+        const waitForActiveWillSaveToFinish = (): Promise<void> =>
+            activeWillSaveCount === 0
+                ? Promise.resolve()
+                : new Promise<void>((resolve) => {
+                    willSaveIdleResolvers.push(resolve);
+                });
+        const notifyWillSaveIdle = (): void => {
+            if (activeWillSaveCount === 0 && willSaveIdleResolvers.length > 0) {
+                const resolvers = willSaveIdleResolvers;
+                willSaveIdleResolvers = [];
+                for (const resolve of resolvers) {
+                    resolve();
+                }
+            }
+        };
         let lastSavedDocumentText: string | null = null;
         type PendingSaveSyncRetry = {
             detail: string;
@@ -1578,9 +1611,17 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
 
         const flushAllPendingWebviewUpdates = async (): Promise<boolean> => {
             while (pendingWebviewUpdate !== null && unresolvedExternalChangeId === 0 && isCurrentEditor()) {
+                if (activeWillSaveCount > 0) {
+                    await waitForActiveWillSaveToFinish();
+                    continue;
+                }
                 const succeeded = await flushPendingWebviewUpdate();
                 if (!succeeded && pendingWebviewUpdate === null) {
                     return false;
+                }
+                if (!succeeded && activeWillSaveCount > 0) {
+                    await waitForActiveWillSaveToFinish();
+                    continue;
                 }
                 // flushPendingWebviewUpdate may have returned an operation that was
                 // already resolving when a newer snapshot arrived. Its cleanup runs
@@ -1712,6 +1753,10 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         const prepareEditorSwitch = async (): Promise<{ selection: EditorTextSelection | null } | null> => {
             let result: { selection: EditorTextSelection | null } | null = null;
             await enqueueTerminalAction(async () => {
+                if (webviewLoadFailed && isCurrentEditor()) {
+                    result = { selection: null };
+                    return;
+                }
                 for (let attempt = 0; attempt < 3; attempt++) {
                     if (!isCurrentEditor() || unresolvedExternalChangeId !== 0) { return; }
                     const snapshot = await requestWebviewSyncSnapshot('editorSwitch', 15000);
@@ -1913,6 +1958,12 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                             webviewPanel.webview.postMessage({ type: 'loadError' });
                         } else {
                             webviewLoadFailed = false;
+                            lastAppliedWebviewRevision = 0;
+                            lastFailedApplyRevision = 0;
+                            applyFailureReported = false;
+                            conversionFailureReported = false;
+                            pendingWebviewUpdate = null;
+                            clearExpectedWillSaveUpdates();
                             lastObservedDocumentText = document.getText();
                             lastAppliedWebviewText = lastObservedDocumentText;
                             unresolvedExternalChangeId = 0;
@@ -2276,8 +2327,15 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                         }
                         break;
                     case 'openImage':
-                        // Open the image file in VSCode
-                        await this.openImageFile(message.src, document);
+                        if (
+                            typeof message.src === 'string' &&
+                            !editorDisposed &&
+                            this.webviewPanels.get(documentKey) === webviewPanel &&
+                            webviewPanel.active
+                        ) {
+                            // Open the image file in VSCode
+                            await this.openImageFile(message.src, document);
+                        }
                         break;
                     case 'requestImageFile':
                         await this.pickImageForInsertion(
@@ -2505,9 +2563,19 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 return;
             }
 
-            // Any other text change means the pre-save transaction was ignored
-            // or combined with a concurrent edit. Do not let a stale text-only
-            // marker misclassify a later external change.
+            // If another save participant (e.g. format-on-save) modified the
+            // text during the same save transaction, our pre-save revision was
+            // already incorporated. Acknowledge it before updating the Webview
+            // so it adopts the formatted document without a false conflict modal.
+            let incorporatedWillSaveRevision = 0;
+            for (const expectedUpdate of expectedWillSaveUpdates.values()) {
+                if (e.document.version >= expectedUpdate.expectedDocumentVersion) {
+                    incorporatedWillSaveRevision = Math.max(
+                        incorporatedWillSaveRevision,
+                        expectedUpdate.revision
+                    );
+                }
+            }
             clearExpectedWillSaveUpdates();
 
             if (
@@ -2515,6 +2583,16 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 observedText === lastAppliedWebviewText
             ) {
                 return;
+            }
+
+            if (incorporatedWillSaveRevision > 0 && pendingWebviewUpdate === null) {
+                markWebviewRevisionApplied(incorporatedWillSaveRevision);
+                saveSyncWarningShown = false;
+                cancelPendingSaveSyncRetry();
+                void webviewPanel.webview.postMessage({
+                    type: 'updateApplied',
+                    revision: incorporatedWillSaveRevision,
+                });
             }
 
             lastAppliedWebviewText = null;
@@ -2673,6 +2751,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                     return [vscode.TextEdit.replace(this.getFullDocumentRange(event.document), markdown)];
                 } finally {
                     activeWillSaveCount = Math.max(0, activeWillSaveCount - 1);
+                    notifyWillSaveIdle();
                     if (
                         activeWillSaveCount === 0 &&
                         pendingWebviewUpdate !== null &&
@@ -2707,11 +2786,16 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                         revision: expectedUpdate.revision,
                     });
                 } else if (expectedWillSaveUpdates.size > 0) {
+                    const incorporatedBySave = [...expectedWillSaveUpdates.values()].some(
+                        expected => savedDocument.version >= expected.expectedDocumentVersion
+                    );
                     clearExpectedWillSaveUpdates();
-                    scheduleDeferredSaveSyncRetry('the pre-save edit was not applied', {
-                        manual: true,
-                        immediate: true,
-                    });
+                    if (!incorporatedBySave) {
+                        scheduleDeferredSaveSyncRetry('the pre-save edit was not applied', {
+                            manual: true,
+                            immediate: true,
+                        });
+                    }
                 } else if (pendingSaveSyncRetry) {
                     const { detail, manual } = pendingSaveSyncRetry;
                     scheduleDeferredSaveSyncRetry(detail, { manual, immediate: true });
@@ -2724,6 +2808,8 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         // Cleanup
         webviewPanel.onDidDispose(() => {
             editorDisposed = true;
+            activeWillSaveCount = 0;
+            notifyWillSaveIdle();
             cancelPendingSaveSyncRetry();
             if (this.editorSwitchHandlers.get(documentKey) === prepareEditorSwitch) {
                 this.editorSwitchHandlers.delete(documentKey);
@@ -2827,6 +2913,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             if (this.pendingSourceSelections.get(key) === selection) { this.pendingSourceSelections.delete(key); }
             throw error;
         } finally {
+            this.explicitlyRequested = false;
             this.editorSwitchInProgress = false;
         }
     }
@@ -3006,6 +3093,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                     vscode.TextEditorRevealType.InCenterIfOutsideViewport);
             }
         } finally {
+            this.explicitlyRequested = false;
             this.editorSwitchInProgress = false;
         }
     }
@@ -3081,14 +3169,6 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         setTimeout(() => {
             void vscode.commands.executeCommand('workbench.action.keepEditor');
         }, 0);
-    }
-
-    private async reopenWithDefaultEditorAndCloseResidualCustomTabs(documentUri: vscode.Uri): Promise<void> {
-        try {
-            await vscode.commands.executeCommand('vscode.openWith', documentUri, 'default');
-        } finally {
-            await this.closeResidualCustomTabs(documentUri);
-        }
     }
 
     private async closeResidualCustomTabs(documentUri: vscode.Uri): Promise<void> {
@@ -3948,10 +4028,13 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             }
             return decoded;
         };
+        const stripPrivateAttributesFromOpeningTag = (elementHtml: string): string =>
+            elementHtml.replace(/^<([a-zA-Z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/, (_tag, name, attrs) =>
+                `<${name}${attrs.replace(privateAttributePattern, '')}>`);
         const preserve = (match: string, attributes: string, block: boolean): string => {
             const source = decodeTrustedSource(attributes);
             if (source === null) {
-                return match.replace(privateAttributePattern, '');
+                return stripPrivateAttributesFromOpeningTag(match);
             }
             const marker = `${placeholderNamespace}${block ? 'BLOCK' : 'INLINE'}${preservedSources.length}END`;
             preservedSources.push({ marker, source, block });
@@ -3963,12 +4046,14 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             /<pre\b([^>]*)>[\s\S]*?<\/pre>/gi,
             (match, attributes) => preserve(match, attributes, true)
         );
+        // Protect inner <code> opaque sources (e.g. raw inline HTML inside a link)
+        // before processing enclosing <a> elements.
         protectedHtml = protectedHtml.replace(
-            /<a\b([^>]*)>[\s\S]*?<\/a>/gi,
+            /<code\b([^>]*)>[\s\S]*?<\/code>/gi,
             (match, attributes) => preserve(match, attributes, false)
         );
         protectedHtml = protectedHtml.replace(
-            /<code\b([^>]*)>[\s\S]*?<\/code>/gi,
+            /<a\b([^>]*)>[\s\S]*?<\/a>/gi,
             (match, attributes) => preserve(match, attributes, false)
         );
         protectedHtml = protectedHtml.replace(
@@ -3977,8 +4062,12 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         );
 
         // Unknown elements cannot opt in to source restoration simply by using
-        // a private-looking attribute.
-        protectedHtml = protectedHtml.replace(privateAttributePattern, '');
+        // a private-looking attribute. Only strip inside opening HTML tags so
+        // literal text and code bodies mentioning these names stay intact.
+        protectedHtml = protectedHtml.replace(
+            /<[a-zA-Z](?:"[^"]*"|'[^']*'|[^'">])*>/g,
+            (tag) => tag.replace(privateAttributePattern, '')
+        );
 
         return {
             html: protectedHtml,
@@ -4374,7 +4463,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             );
 
             // Remove empty strikethrough tags (e.g. <del><br></del>) to avoid "~~" artifacts
-            html = html.replace(/<(del|s|strike)(\s[^>]*)?>\s*(?:<br[^>]*>|&nbsp;|\u00A0|\s)*<\/\1>/gi, '');
+            html = html.replace(/<(del|s|strike)(\s[^>]*)?>(?:\s|&nbsp;|<br[^>]*>)*<\/\1>/gi, '');
 
             // Remove class attributes from list items (they are for display only)
             html = html.replace(/<li\s+class="[^"]*"([^>]*)>/gi, '<li$1>');
@@ -4388,11 +4477,12 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             html = html.replace(/<div class="(row|col)-handle"[^>]*><\/div>/gi, '');
 
             // These attributes are private, per-conversion transport fields.
-            // Remove any same-named attributes originating in Markdown/HTML so
-            // document content cannot collide with the preservation mechanism.
+            // Remove any same-named attributes originating in Markdown/HTML only
+            // from opening HTML tags so literal text and code bodies stay intact.
+            const privateCodeTransportAttrPattern = /\sdata-mdw-(?:code-whitespace|code-leading|code-trailing|whitespace-code)="[^"]*"/gi;
             html = html.replace(
-                /\sdata-mdw-(?:code-whitespace|code-leading|code-trailing|whitespace-code)="[^"]*"/gi,
-                ''
+                /<[a-zA-Z](?:"[^"]*"|'[^']*'|[^'">])*>/g,
+                (tag) => tag.replace(privateCodeTransportAttrPattern, '')
             );
 
             // Turndown normalizes whitespace around inline CODE elements before
@@ -4445,6 +4535,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
 
             // Handle empty code blocks by adding a placeholder
             // Match: <pre><code class="language-xxx"></code></pre> (now that we've trimmed whitespace)
+            const emptyCodeLanguages: string[] = [];
             html = html.replace(/<pre([^>]*)>\s*<code([^>]*)><\/code>\s*<\/pre>/gi,
                 (match, preAttrs, codeAttrs) => {
                     if (/\sdata-mdw-front-matter\s*=\s*(["'])(?:yaml|toml)\1/i.test(preAttrs)) {
@@ -4459,9 +4550,10 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                         // "$$" block one line feed so the code rule writes "$$".
                         return `<pre><code${codeAttrs} data-mdw-whitespace-code="0a">MDW_WHITESPACE_CODE</code></pre>`;
                     }
-                    const markerLanguage = language || 'NOLANG';
-                    // Add a special marker that Turndown will preserve
-                    return `<pre><code${codeAttrs}>${emptyCodeMarkerPrefix}${markerLanguage}${emptyCodeMarkerSuffix}</code></pre>`;
+                    const index = emptyCodeLanguages.length;
+                    emptyCodeLanguages.push(language);
+                    // Add a numeric placeholder that supports any language name (e.g. c++, c#).
+                    return `<pre><code${codeAttrs}>${emptyCodeMarkerPrefix}${index}${emptyCodeMarkerSuffix}</code></pre>`;
                 });
 
             // Fix malformed list HTML
@@ -4528,14 +4620,14 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             // Remove placeholder <br> (possibly inside empty paragraphs) in empty
             // table cells to avoid broken GFM table output
             html = html.replace(
-                /<(td|th)([^>]*)>\s*(?:<p\b[^>]*>(?:<br\b[^>]*>|\u00A0|&nbsp;|\s)*<\/p>|<br\b[^>]*>|\u00A0|&nbsp;|\s)*<\/\1>/gi,
+                /<(td|th)([^>]*)>(?:\s|&nbsp;|<br\b[^>]*>|<p\b[^>]*>(?:\s|&nbsp;|<br\b[^>]*>)*<\/p>)*<\/\1>/gi,
                 '<$1$2></$1>'
             );
 
             // Pre-process HTML to handle empty paragraphs and list items with <br>
             // Replace empty paragraphs with a conversion-specific marker.
             html = html.replace(
-                /<p\b[^>]*>(?:\s|&nbsp;|\u00A0)*(?:<br\b[^>]*>)?(?:\s|&nbsp;|\u00A0)*<\/p>/gi,
+                /<p\b[^>]*>(?:\s|&nbsp;)*(?:<br\b[^>]*>(?:\s|&nbsp;)*)?<\/p>/gi,
                 `<p>${emptyLineMarker}</p>`
             );
 
@@ -4560,13 +4652,17 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
 
             // Resolve the temporary empty-code marker before protecting fenced
             // blocks from the remaining document-level post-processing.
-            const emptyCodeMarkerPattern = `${this.escapeRegExp(emptyCodeMarkerPrefix)}([A-Za-z0-9_-]+)${this.escapeRegExp(emptyCodeMarkerSuffix)}`;
-            markdown = markdown.replace(new RegExp(`\`\`\`([^\\n]*)\\n${emptyCodeMarkerPattern}\\n\`\`\``, 'g'), (_match, _lang1, lang2) => {
-                const language = lang2 === 'NOLANG' ? '' : lang2;
-                return '```' + language + '\n\n```';
-            });
-            markdown = markdown.replace(new RegExp(emptyCodeMarkerPattern, 'g'), (_match, lang) => {
-                const language = lang === 'NOLANG' ? '' : lang;
+            const emptyCodeMarkerPattern = `${this.escapeRegExp(emptyCodeMarkerPrefix)}(\\d+)${this.escapeRegExp(emptyCodeMarkerSuffix)}`;
+            markdown = markdown.replace(
+                new RegExp(`^([ \\t>]*)\`\`\`([^\\n]*)\\n\\1${emptyCodeMarkerPattern}\\n\\1\`\`\``, 'gm'),
+                (_match, prefix: string, info: string, indexStr: string) => {
+                    const fallbackLanguage = emptyCodeLanguages[Number(indexStr)] ?? '';
+                    const fenceInfo = info || fallbackLanguage;
+                    return `${prefix}\`\`\`${fenceInfo}\n${prefix}\n${prefix}\`\`\``;
+                }
+            );
+            markdown = markdown.replace(new RegExp(emptyCodeMarkerPattern, 'g'), (_match, indexStr: string) => {
+                const language = emptyCodeLanguages[Number(indexStr)] ?? '';
                 return '```' + language + '\n\n```';
             });
 
@@ -4680,6 +4776,10 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             // item "- <marker>", a table cell "| <marker> |", a quote inside a
             // list item) stands for an empty paragraph there: drop it in place.
             markdown = markdown.replace(new RegExp(this.escapeRegExp(emptyLineMarker), 'g'), '');
+
+            // Unescape standalone underscores only at true line/whitespace boundaries
+            // while leaving inline code spans and math spans untouched.
+            markdown = this.unescapeStandaloneUnderscores(markdown);
 
             // Remove temporary marker line while keeping preceding hard-break spaces.
             // The line may be indented when the image is inside a list item.
@@ -5175,9 +5275,12 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         }
     }
 
-    private getImageMimeTypeFromPath(pathLike: string): string {
+    private getStrictImageMimeTypeFromPath(pathLike: string): string | null {
         const normalized = (pathLike || '').split('#')[0].split('?')[0].toLowerCase();
 
+        if (normalized.endsWith('.png')) {
+            return 'image/png';
+        }
         if (normalized.endsWith('.jpg') || normalized.endsWith('.jpeg')) {
             return 'image/jpeg';
         }
@@ -5209,7 +5312,11 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             return 'image/tiff';
         }
 
-        return 'image/png';
+        return null;
+    }
+
+    private getImageMimeTypeFromPath(pathLike: string): string {
+        return this.getStrictImageMimeTypeFromPath(pathLike) ?? 'image/png';
     }
 
     private escapeMarkdownImageAltText(altText: string): string {
@@ -5230,7 +5337,14 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     private resolveImageSourceUri(sourceText: string, document: vscode.TextDocument): vscode.Uri {
         const normalized = sourceText.trim();
 
-        if (path.win32.isAbsolute(normalized) || path.posix.isAbsolute(normalized)) {
+        if (path.win32.isAbsolute(normalized) && !normalized.startsWith('/')) {
+            return vscode.Uri.file(normalized);
+        }
+
+        if (path.posix.isAbsolute(normalized)) {
+            if (document.uri.scheme !== 'file') {
+                return document.uri.with({ path: path.posix.normalize(normalized) });
+            }
             return vscode.Uri.file(normalized);
         }
 
@@ -5543,9 +5657,13 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
 
     private async openImageFile(imageSrc: string, document: vscode.TextDocument): Promise<void> {
         try {
+            const trimmedSrc = String(imageSrc || '').trim();
+            if (!trimmedSrc) {
+                return;
+            }
 
             // Skip data URIs
-            if (imageSrc.startsWith('data:')) {
+            if (/^data:/i.test(trimmedSrc)) {
                 vscode.window.showInformationMessage('Data URI images cannot be opened directly. Save the image as a file first.');
                 return;
             }
@@ -5553,24 +5671,33 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             let imageUri: vscode.Uri;
 
             // Check if it's a webview URI
-            if (imageSrc.includes('vscode-resource') || imageSrc.includes('vscode-webview-resource')) {
+            if (trimmedSrc.includes('vscode-resource') || trimmedSrc.includes('vscode-webview-resource')) {
                 // Webview resource URLs are display-only capabilities. Never infer a
                 // local filesystem path from URL text supplied by document content.
                 vscode.window.showErrorMessage('The original image path is unavailable. Reload the ManulDown editor and try again.');
                 return;
-            } else if (imageSrc.startsWith('http://') || imageSrc.startsWith('https://')) {
-                // External URL - open in browser
-                vscode.env.openExternal(vscode.Uri.parse(imageSrc));
+            } else if (/^https?:\/\//i.test(trimmedSrc)) {
+                const safeExternalHref = normalizeExternalLinkHref(trimmedSrc);
+                if (!safeExternalHref) {
+                    vscode.window.showErrorMessage('Opening unsafe external image links is blocked.');
+                    return;
+                }
+                await vscode.env.openExternal(vscode.Uri.parse(safeExternalHref));
                 return;
             } else {
                 // Markdown paths are URL-encoded, while Uri.joinPath expects
                 // filesystem text. URI schemes are already decoded by Uri.parse.
-                let imagePath = imageSrc;
-                if (!/^[a-z][a-z0-9+.-]*:/i.test(imagePath) || path.win32.isAbsolute(imagePath)) {
+                let imagePath = trimmedSrc;
+                const hadExplicitScheme = /^[a-z][a-z0-9+.-]*:/i.test(imagePath) && !path.win32.isAbsolute(imagePath);
+                if (!hadExplicitScheme) {
                     try {
                         imagePath = decodeURIComponent(imagePath);
                     } catch {
                         // Preserve literal percent signs in unencoded paths.
+                    }
+                    if (/^[a-z][a-z0-9+.-]*:/i.test(imagePath) && !path.win32.isAbsolute(imagePath)) {
+                        vscode.window.showErrorMessage('Opening images with encoded URI schemes is blocked.');
+                        return;
                     }
                 }
                 imageUri = this.resolveImageSourceUri(imagePath, document);
@@ -5578,17 +5705,19 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
 
             const allowFileLinks = this.getBooleanSetting('security.allowFileLinks', false);
             const workspaceFolder = vscode.workspace.getWorkspaceFolder(document.uri);
-            const isInsideWorkspace = !!workspaceFolder &&
-                await isUriSecurelyWithinDirectory(
-                    imageUri,
-                    workspaceFolder.uri,
-                    (componentUri) => vscode.workspace.fs.stat(componentUri)
-                );
-            if (!isInsideWorkspace && !allowFileLinks) {
-                vscode.window.showErrorMessage(
-                    'Opening images outside the current workspace folder is blocked.'
-                );
-                return;
+            const allowedRoot = workspaceFolder?.uri ?? this.getDocumentDirectoryUri(document);
+            const isInsideWorkspace = await isUriSecurelyWithinDirectory(
+                imageUri,
+                allowedRoot,
+                (componentUri) => vscode.workspace.fs.stat(componentUri)
+            );
+            if (!isInsideWorkspace) {
+                if (!allowFileLinks || imageUri.scheme !== 'file') {
+                    vscode.window.showErrorMessage(
+                        'Opening images outside the current workspace folder is blocked.'
+                    );
+                    return;
+                }
             }
 
             // Check if file exists
@@ -5676,23 +5805,36 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 return null;
             }
 
-            let decodedSrc = imageSrc.trim();
-            if (!decodedSrc) {
+            const rawSrc = imageSrc.trim();
+            if (!rawSrc) {
                 return null;
             }
 
+            // Preserve data:image/* URLs before percent-decoding (decoding would turn
+            // %23 into '#' and truncate percent-encoded inline SVGs). Reject non-image
+            // data: URLs.
+            if (/^data:/i.test(rawSrc)) {
+                return /^data:image\/[a-z0-9.+-]+[;,]/i.test(rawSrc) ? rawSrc : null;
+            }
+
+            if (/^https?:\/\//i.test(rawSrc)) {
+                return this.getBooleanSetting('security.allowRemoteImages', false) ? rawSrc : null;
+            }
+
+            let decodedSrc = rawSrc;
             try {
                 decodedSrc = decodeURIComponent(decodedSrc);
             } catch {
                 // Use the original value when decode fails.
             }
 
+            // Reject percent-encoded schemes (e.g. %68ttps://, %64ata:, file:) that
+            // did not have an explicit allowed scheme before decoding.
             if (
-                decodedSrc.startsWith('data:') ||
-                decodedSrc.startsWith('http://') ||
-                decodedSrc.startsWith('https://')
+                /^[a-z][a-z0-9+.-]*:/i.test(decodedSrc) &&
+                !(path.win32.isAbsolute(decodedSrc) && !decodedSrc.startsWith('/'))
             ) {
-                return decodedSrc;
+                return null;
             }
 
             let sourceUri = this.resolveImageSourceUri(decodedSrc, document);
@@ -5704,12 +5846,14 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 root = vscode.Uri.file(rootPath);
             }
             if (!await isUriSecurelyWithinDirectory(sourceUri, root, uri => vscode.workspace.fs.stat(uri))) {return null;}
+            const mime = this.getStrictImageMimeTypeFromPath(sourceUri.path);
+            if (!mime) {return null;}
             const stat = await vscode.workspace.fs.stat(sourceUri);
             if ((stat.type & vscode.FileType.Directory) !== 0) {return null;}
             this.assertImportedImageSize(stat.size);
             const bytes = await vscode.workspace.fs.readFile(sourceUri);
             this.assertImportedImageSize(bytes.byteLength);
-            const mime = this.getImageMimeTypeFromPath(sourceUri.path);
+            if (!imageMatchesMimeType(bytes, mime)) {return null;}
             return `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`;
         } catch (error) {
             console.error('[resolveImageSrcForWebview] Error resolving image src:', error);
@@ -6020,6 +6164,95 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     <script type="module" nonce="${nonce}" src="${scriptUri}"></script>
 </body>
 </html>`;
+    }
+
+    /**
+     * Unescape standalone `\_` at line/whitespace boundaries while preserving
+     * backslashes inside inline code spans (`...`) and TeX math (`$...$` / `$$...$$`).
+     */
+    private unescapeStandaloneUnderscores(markdown: string): string {
+        let out = '';
+        let i = 0;
+        const len = markdown.length;
+        while (i < len) {
+            const ch = markdown[i];
+            if (ch === '`') {
+                let runEnd = i;
+                while (runEnd < len && markdown[runEnd] === '`') {
+                    runEnd++;
+                }
+                const fenceLen = runEnd - i;
+                let search = runEnd;
+                let closeStart = -1;
+                while (search < len) {
+                    const nextTick = markdown.indexOf('`', search);
+                    if (nextTick === -1) { break; }
+                    let nextEnd = nextTick;
+                    while (nextEnd < len && markdown[nextEnd] === '`') {
+                        nextEnd++;
+                    }
+                    if (nextEnd - nextTick === fenceLen) {
+                        closeStart = nextTick;
+                        break;
+                    }
+                    search = nextEnd;
+                }
+                if (closeStart !== -1) {
+                    const spanEnd = closeStart + fenceLen;
+                    out += markdown.slice(i, spanEnd);
+                    i = spanEnd;
+                } else {
+                    out += markdown.slice(i, runEnd);
+                    i = runEnd;
+                }
+                continue;
+            }
+            if (ch === '$') {
+                const escaped = i > 0 && markdown[i - 1] === '\\';
+                if (!escaped && markdown[i + 1] === '$') {
+                    const close = markdown.indexOf('$$', i + 2);
+                    if (close !== -1) {
+                        out += markdown.slice(i, close + 2);
+                        i = close + 2;
+                        continue;
+                    }
+                } else if (!escaped && i + 1 < len && markdown[i + 1] !== '$' && !/\s/.test(markdown[i + 1])) {
+                    let j = i + 1;
+                    let closed = -1;
+                    while (j < len && markdown[j] !== '\n' && markdown[j] !== '\r') {
+                        if (markdown[j] === '\\') {
+                            j += 2;
+                            continue;
+                        }
+                        if (markdown[j] === '$') {
+                            if (j + 1 >= len || !/\d/.test(markdown[j + 1])) {
+                                closed = j;
+                            }
+                            break;
+                        }
+                        j++;
+                    }
+                    if (closed !== -1) {
+                        out += markdown.slice(i, closed + 1);
+                        i = closed + 1;
+                        continue;
+                    }
+                }
+            }
+            if (ch === '\\' && markdown[i + 1] === '_') {
+                const prev = i === 0 ? '\n' : markdown[i - 1];
+                const next = i + 2 >= len ? '\n' : markdown[i + 2];
+                if ((prev === '\n' || prev === ' ' || prev === '\t') &&
+                    (next === '\n' || next === '\r' || next === ' ' || next === '\t')) {
+                    out += '_';
+                    i += 2;
+                    continue;
+                }
+            }
+            out += ch;
+            i++;
+        }
+        return out;
     }
 }
 
