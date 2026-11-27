@@ -125,6 +125,8 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     private pdfPreviewProvider: PdfPreviewProvider | undefined;
     private transcription?: TranscriptionController;
     private pendingRecordingPanel?: string;
+    private saveSyncRetrySnapshotTimeoutMs = 3000;
+    private saveSyncRetryFallbackDelayMs = 150;
     public explicitlyRequested = false;
 
     public finishTranscription() { return this.transcription?.finish(); }
@@ -964,6 +966,15 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         let terminalActionQueue: Promise<void> = Promise.resolve();
         let saveSyncWarningShown = false;
         let synchronizedProgrammaticSaveInProgress = false;
+        let webviewLoadFailed = false;
+        let activeWillSaveCount = 0;
+        let lastSavedDocumentText: string | null = null;
+        type PendingSaveSyncRetry = {
+            detail: string;
+            manual: boolean;
+            fallbackTimer: NodeJS.Timeout | null;
+        };
+        let pendingSaveSyncRetry: PendingSaveSyncRetry | null = null;
         // The Webview bumps its revision for every edit. Once a revision is in
         // the TextDocument (or the Webview has loaded the document), content of
         // that revision or older has nothing left to write. Converting it again
@@ -1056,6 +1067,42 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 clearTimeout(expectedUpdate.timeout);
             }
             expectedWillSaveUpdates.clear();
+        };
+
+        const takeMatchingExpectedWillSaveUpdate = (
+            text: string,
+            documentVersion: number
+        ): ExpectedWillSaveUpdate | null => {
+            const exactMatch = expectedWillSaveUpdates.get(text);
+            if (exactMatch && documentVersion >= exactMatch.expectedDocumentVersion) {
+                clearExpectedWillSaveUpdates();
+                return exactMatch;
+            }
+            const normalizedText = this.normalizeSaveWhitespace(text);
+            let bestMatch: ExpectedWillSaveUpdate | null = null;
+            for (const [expectedMarkdown, expectedUpdate] of expectedWillSaveUpdates.entries()) {
+                if (
+                    documentVersion >= expectedUpdate.expectedDocumentVersion &&
+                    this.normalizeSaveWhitespace(expectedMarkdown) === normalizedText &&
+                    (!bestMatch || expectedUpdate.revision >= bestMatch.revision)
+                ) {
+                    bestMatch = expectedUpdate;
+                }
+            }
+            if (bestMatch) {
+                clearExpectedWillSaveUpdates();
+            }
+            return bestMatch;
+        };
+
+        const cancelPendingSaveSyncRetry = (): void => {
+            if (!pendingSaveSyncRetry) {
+                return;
+            }
+            if (pendingSaveSyncRetry.fallbackTimer) {
+                clearTimeout(pendingSaveSyncRetry.fallbackTimer);
+            }
+            pendingSaveSyncRetry = null;
         };
 
         const postWorkspaceLinkCancellation = (requestId: string): void => {
@@ -1283,6 +1330,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             if (content === null) {
                 return;
             }
+            webviewLoadFailed = false;
             void webviewPanel.webview.postMessage({
                 type: force ? 'refresh' : 'update',
                 content,
@@ -1356,7 +1404,12 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             const operation = (async (): Promise<boolean> => {
                 let currentUpdateRevision = 0;
                 try {
-                    while (pendingWebviewUpdate !== null && unresolvedExternalChangeId === 0 && isCurrentEditor()) {
+                    while (
+                        pendingWebviewUpdate !== null &&
+                        unresolvedExternalChangeId === 0 &&
+                        activeWillSaveCount === 0 &&
+                        isCurrentEditor()
+                    ) {
                         const updateToApply = pendingWebviewUpdate;
                         currentUpdateRevision = updateToApply.revision;
                         pendingWebviewUpdate = null;
@@ -1396,6 +1449,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                             // text is unchanged, yielding to newer Webview snapshots.
                             while (
                                 attempts < 3 &&
+                                activeWillSaveCount === 0 &&
                                 isCurrentEditor() &&
                                 unresolvedExternalChangeId === 0 &&
                                 updateToApply.revision > lastAppliedWebviewRevision &&
@@ -1415,6 +1469,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                                 }
                                 if (
                                     applied ||
+                                    activeWillSaveCount > 0 ||
                                     !isCurrentEditor() ||
                                     unresolvedExternalChangeId !== 0 ||
                                     hasNewerPendingUpdate(updateToApply.revision) ||
@@ -1459,6 +1514,11 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                             operationSucceeded = false;
                         } else if (unresolvedExternalChangeId !== 0) {
                             operationSucceeded = false;
+                        } else if (activeWillSaveCount > 0) {
+                            // An active will-save transaction owns syncing the latest
+                            // edit; keep the revision unacknowledged without alarming
+                            // the user over a save-induced WorkspaceEdit rejection.
+                            operationSucceeded = false;
                         } else if (!hasNewerPendingUpdate(updateToApply.revision)) {
                             operationSucceeded = false;
                             console.error('[webview update] VS Code could not apply the editor update:', {
@@ -1495,6 +1555,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 if (
                     pendingWebviewUpdate !== null &&
                     unresolvedExternalChangeId === 0 &&
+                    activeWillSaveCount === 0 &&
                     isCurrentEditor()
                 ) {
                     void flushPendingWebviewUpdate();
@@ -1516,6 +1577,125 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 await Promise.resolve();
             }
             return isCurrentEditor() && pendingWebviewUpdate === null && unresolvedExternalChangeId === 0;
+        };
+
+        const runDeferredSaveSyncRetry = (detail: string, manual: boolean): void => {
+            void enqueueTerminalAction(async () => {
+                if (!isCurrentEditor() || webviewLoadFailed) {
+                    return;
+                }
+                if (unresolvedExternalChangeId !== 0) {
+                    postExternalDocumentUpdate();
+                    reportSaveSyncFailure('an external edit conflict is unresolved', { manual });
+                    return;
+                }
+
+                const snapshot = await requestWebviewSyncSnapshot(
+                    'saveRetry',
+                    this.saveSyncRetrySnapshotTimeoutMs
+                );
+                if (!isCurrentEditor() || webviewLoadFailed) {
+                    return;
+                }
+                if (unresolvedExternalChangeId !== 0) {
+                    postExternalDocumentUpdate();
+                    reportSaveSyncFailure('an external edit conflict is unresolved', { manual });
+                    return;
+                }
+                if (!snapshot) {
+                    reportSaveSyncFailure(detail, { manual, retryDelayMs: 300 });
+                    return;
+                }
+
+                let documentUpdatedByFlush = false;
+                if (snapshot.revision > lastAppliedWebviewRevision) {
+                    const documentTextBeforeFlush = document.getText();
+                    const previousApplyFailureReported = applyFailureReported;
+                    queueWebviewUpdate(snapshot.content, snapshot.revision);
+                    const flushed = await flushAllPendingWebviewUpdates();
+                    if (!isCurrentEditor() || webviewLoadFailed) {
+                        return;
+                    }
+                    if (!flushed) {
+                        if (unresolvedExternalChangeId !== 0) {
+                            postExternalDocumentUpdate();
+                            reportSaveSyncFailure('an external edit conflict is unresolved', { manual });
+                        } else if (
+                            !conversionFailureReported &&
+                            !(applyFailureReported && !previousApplyFailureReported)
+                        ) {
+                            reportSaveSyncFailure(detail, { manual, retryDelayMs: 300 });
+                        }
+                        return;
+                    }
+                    documentUpdatedByFlush = document.getText() !== documentTextBeforeFlush;
+                }
+
+                const needsDiskSave =
+                    documentUpdatedByFlush ||
+                    document.isDirty === true ||
+                    (lastSavedDocumentText !== null && document.getText() !== lastSavedDocumentText);
+                if (!needsDiskSave) {
+                    saveSyncWarningShown = false;
+                    return;
+                }
+
+                if (document.isUntitled) {
+                    reportSaveSyncFailure(detail, { manual, retryDelayMs: 300 });
+                    return;
+                }
+
+                synchronizedProgrammaticSaveInProgress = true;
+                let saved = false;
+                try {
+                    saved = await document.save();
+                } finally {
+                    synchronizedProgrammaticSaveInProgress = false;
+                }
+                if (saved) {
+                    saveSyncWarningShown = false;
+                } else if (isCurrentEditor()) {
+                    reportSaveSyncFailure(detail, { manual, retryDelayMs: 300 });
+                }
+            });
+        };
+
+        const scheduleDeferredSaveSyncRetry = (
+            detail: string,
+            options: { manual?: boolean; immediate?: boolean } = {}
+        ): void => {
+            if (!isCurrentEditor() || webviewLoadFailed) {
+                return;
+            }
+            const manual = options.manual === true;
+            if (options.immediate) {
+                const mergedManual = manual || pendingSaveSyncRetry?.manual === true;
+                cancelPendingSaveSyncRetry();
+                setTimeout(() => {
+                    if (isCurrentEditor() && !webviewLoadFailed) {
+                        runDeferredSaveSyncRetry(detail, mergedManual);
+                    }
+                }, 0);
+                return;
+            }
+            if (pendingSaveSyncRetry) {
+                pendingSaveSyncRetry.detail = detail;
+                pendingSaveSyncRetry.manual = pendingSaveSyncRetry.manual || manual;
+                return;
+            }
+            const entry: PendingSaveSyncRetry = {
+                detail,
+                manual,
+                fallbackTimer: null,
+            };
+            entry.fallbackTimer = setTimeout(() => {
+                if (pendingSaveSyncRetry !== entry) {
+                    return;
+                }
+                pendingSaveSyncRetry = null;
+                runDeferredSaveSyncRetry(entry.detail, entry.manual);
+            }, this.saveSyncRetryFallbackDelayMs);
+            pendingSaveSyncRetry = entry;
         };
 
         const prepareEditorSwitch = async (): Promise<{ selection: EditorTextSelection | null } | null> => {
@@ -1636,7 +1816,9 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                             typeof message.content === 'string' ? message.content : '',
                             normalizeWebviewRevision(message.revision)
                         );
-                        void flushPendingWebviewUpdate();
+                        if (activeWillSaveCount === 0) {
+                            void flushPendingWebviewUpdate();
+                        }
                         break;
                     case 'saveDocument':
                         await enqueueTerminalAction(async () => {
@@ -1667,7 +1849,10 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                                 } finally {
                                     synchronizedProgrammaticSaveInProgress = false;
                                 }
-                                if (!saved) {
+                                if (saved) {
+                                    saveSyncWarningShown = false;
+                                    cancelPendingSaveSyncRetry();
+                                } else {
                                     void vscode.window.showErrorMessage(
                                         'ManulDown synchronized the edit, but VS Code could not save the Markdown file.'
                                     );
@@ -1695,8 +1880,13 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                         // Send initial content to webview
                         const initialHtml = renderDocumentHtml();
                         if (initialHtml === null) {
+                            webviewLoadFailed = true;
                             webviewPanel.webview.postMessage({ type: 'loadError' });
                         } else {
+                            webviewLoadFailed = false;
+                            lastObservedDocumentText = document.getText();
+                            lastAppliedWebviewText = lastObservedDocumentText;
+                            unresolvedExternalChangeId = 0;
                             webviewPanel.webview.postMessage({
                                 type: 'init',
                                 content: initialHtml,
@@ -2221,20 +2411,20 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             }
             lastObservedDocumentText = observedText;
 
-            const expectedWillSaveUpdate = expectedWillSaveUpdates.get(observedText);
+            const expectedWillSaveUpdate = takeMatchingExpectedWillSaveUpdate(
+                observedText,
+                e.document.version
+            );
             if (expectedWillSaveUpdate) {
-                expectedWillSaveUpdates.delete(observedText);
-                clearTimeout(expectedWillSaveUpdate.timeout);
-                if (e.document.version >= expectedWillSaveUpdate.expectedDocumentVersion) {
-                    clearExpectedWillSaveUpdates();
-                    lastAppliedWebviewText = observedText;
-                    markWebviewRevisionApplied(expectedWillSaveUpdate.revision);
-                    void webviewPanel.webview.postMessage({
-                        type: 'updateApplied',
-                        revision: expectedWillSaveUpdate.revision,
-                    });
-                    return;
-                }
+                lastAppliedWebviewText = observedText;
+                markWebviewRevisionApplied(expectedWillSaveUpdate.revision);
+                saveSyncWarningShown = false;
+                cancelPendingSaveSyncRetry();
+                void webviewPanel.webview.postMessage({
+                    type: 'updateApplied',
+                    revision: expectedWillSaveUpdate.revision,
+                });
+                return;
             }
 
             // Any other text change means the pre-save transaction was ignored
@@ -2267,6 +2457,8 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             if (
                 event.document.uri.toString() !== document.uri.toString() ||
                 editorDisposed ||
+                webviewLoadFailed ||
+                !this.initializedPanels.has(webviewPanel) ||
                 this.webviewPanels.get(documentKey) !== webviewPanel
             ) {
                 return;
@@ -2282,171 +2474,179 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             // Failures of a save the user asked for are always reported;
             // auto-save failures once per streak (see reportSaveSyncFailure).
             const manual = event.reason === vscode.TextDocumentSaveReason?.Manual;
-            // A deadline miss keeps the edit only in the Webview; resend it right
-            // after this save so the document becomes dirty again.
-            const deadlineFailure = { manual, retryDelayMs: 300 };
             event.waitUntil((async (): Promise<vscode.TextEdit[]> => {
-                // VS Code shares a short time budget among all will-save listeners.
-                // Fetch the Webview snapshot alongside any in-flight host update,
-                // and keep enough headroom for conversion and other extensions.
-                const syncDeadline = Date.now() + 750;
-                const conversionHeadroomMs = 250;
-                const timeoutMarker = Symbol('will-save-timeout');
-                const waitUntilDeadline = async <T>(promise: Promise<T>): Promise<T | typeof timeoutMarker> => {
-                    const remainingMs = syncDeadline - Date.now() - conversionHeadroomMs;
-                    if (remainingMs <= 0) {
-                        return timeoutMarker;
-                    }
-                    let timeout: NodeJS.Timeout | null = null;
-                    try {
-                        return await Promise.race([
-                            promise,
-                            new Promise<typeof timeoutMarker>((resolve) => {
-                                timeout = setTimeout(() => resolve(timeoutMarker), remainingMs);
-                            }),
-                        ]);
-                    } finally {
-                        if (timeout) {
-                            clearTimeout(timeout);
-                        }
-                    }
-                };
-
-                const snapshotTimeoutMs = Math.max(
-                    1,
-                    syncDeadline - Date.now() - conversionHeadroomMs
-                );
-                const pendingFlush = webviewUpdateFlushPromise ?? Promise.resolve(true);
-                const syncResult = await waitUntilDeadline(Promise.all([
-                    pendingFlush,
-                    requestWebviewSyncSnapshot('willSave', snapshotTimeoutMs),
-                ]));
-                if (syncResult === timeoutMarker) {
-                    console.warn('[save sync] Timed out while preparing the ManulDown save snapshot.');
-                    reportSaveSyncFailure('the Webview did not respond in time', deadlineFailure);
-                    return [];
-                }
-
-                const [flushSucceeded, snapshot] = syncResult;
-                if (snapshot && snapshot.revision <= lastAppliedWebviewRevision) {
-                    // No ManulDown edit is waiting to be written, so save the
-                    // document text as it is. This also keeps saves made from a
-                    // text editor (while this panel is open) from being rewritten.
-                    return [];
-                }
-                if (
-                    !flushSucceeded ||
-                    unresolvedExternalChangeId !== 0 ||
-                    editorDisposed ||
-                    this.webviewPanels.get(documentKey) !== webviewPanel
-                ) {
-                    if (
-                        !editorDisposed &&
-                        this.webviewPanels.get(documentKey) === webviewPanel
-                    ) {
-                        reportSaveSyncFailure(
-                            unresolvedExternalChangeId !== 0
-                                ? 'an external edit conflict is unresolved'
-                                : 'a pending editor update failed',
-                            { manual }
-                        );
-                    }
-                    return [];
-                }
-                if (
-                    !snapshot ||
-                    unresolvedExternalChangeId !== 0 ||
-                    editorDisposed ||
-                    this.webviewPanels.get(documentKey) !== webviewPanel
-                ) {
-                    if (
-                        !snapshot &&
-                        !editorDisposed &&
-                        this.webviewPanels.get(documentKey) === webviewPanel
-                    ) {
-                        console.warn('[save sync] Timed out waiting for the ManulDown Webview snapshot.');
-                        reportSaveSyncFailure('the Webview snapshot was unavailable', deadlineFailure);
-                    }
-                    return [];
-                }
-
-                let markdown: string;
+                activeWillSaveCount++;
                 try {
-                    markdown = this.normalizeLineEndingsForDocument(
-                        this.htmlToMarkdown(snapshot.content, event.document),
-                        event.document
+                    // VS Code shares a short time budget among all will-save listeners.
+                    // Fetch the Webview snapshot alongside any in-flight host update,
+                    // and keep enough headroom for conversion and other extensions.
+                    const syncDeadline = Date.now() + 750;
+                    const conversionHeadroomMs = 250;
+                    const timeoutMarker = Symbol('will-save-timeout');
+                    const waitUntilDeadline = async <T>(promise: Promise<T>): Promise<T | typeof timeoutMarker> => {
+                        const remainingMs = syncDeadline - Date.now() - conversionHeadroomMs;
+                        if (remainingMs <= 0) {
+                            return timeoutMarker;
+                        }
+                        let timeout: NodeJS.Timeout | null = null;
+                        try {
+                            return await Promise.race([
+                                promise,
+                                new Promise<typeof timeoutMarker>((resolve) => {
+                                    timeout = setTimeout(() => resolve(timeoutMarker), remainingMs);
+                                }),
+                            ]);
+                        } finally {
+                            if (timeout) {
+                                clearTimeout(timeout);
+                            }
+                        }
+                    };
+
+                    const snapshotTimeoutMs = Math.max(
+                        1,
+                        syncDeadline - Date.now() - conversionHeadroomMs
                     );
-                } catch (error) {
-                    console.error('[save sync] Failed to convert the latest Webview snapshot:', error);
-                    // Retrying the same snapshot would fail again; the Webview
-                    // keeps showing that its latest edit is not in the file.
-                    reportConversionFailure(snapshot.revision);
-                    return [];
-                }
-
-                if (
-                    Date.now() >= syncDeadline ||
-                    editorDisposed ||
-                    this.webviewPanels.get(documentKey) !== webviewPanel
-                ) {
-                    if (
-                        !editorDisposed &&
-                        this.webviewPanels.get(documentKey) === webviewPanel
-                    ) {
-                        reportSaveSyncFailure('snapshot conversion exceeded the save deadline', deadlineFailure);
+                    const pendingFlush = webviewUpdateFlushPromise ?? Promise.resolve(true);
+                    const syncResult = await waitUntilDeadline(Promise.all([
+                        pendingFlush,
+                        requestWebviewSyncSnapshot('willSave', snapshotTimeoutMs),
+                    ]));
+                    if (syncResult === timeoutMarker) {
+                        console.warn('[save sync] Timed out while preparing the ManulDown save snapshot.');
+                        scheduleDeferredSaveSyncRetry('the Webview did not respond in time', { manual });
+                        return [];
                     }
-                    return [];
+
+                    const [, snapshot] = syncResult;
+                    if (snapshot && snapshot.revision <= lastAppliedWebviewRevision) {
+                        // No ManulDown edit is waiting to be written, so save the
+                        // document text as it is. This also keeps saves made from a
+                        // text editor (while this panel is open) from being rewritten.
+                        cancelPendingSaveSyncRetry();
+                        return [];
+                    }
+                    if (
+                        unresolvedExternalChangeId !== 0 ||
+                        editorDisposed ||
+                        this.webviewPanels.get(documentKey) !== webviewPanel
+                    ) {
+                        if (
+                            unresolvedExternalChangeId !== 0 &&
+                            !editorDisposed &&
+                            this.webviewPanels.get(documentKey) === webviewPanel
+                        ) {
+                            reportSaveSyncFailure('an external edit conflict is unresolved', { manual });
+                        }
+                        return [];
+                    }
+                    if (!snapshot) {
+                        console.warn('[save sync] Timed out waiting for the ManulDown Webview snapshot.');
+                        scheduleDeferredSaveSyncRetry('the Webview snapshot was unavailable', { manual });
+                        return [];
+                    }
+
+                    let markdown: string;
+                    try {
+                        markdown = this.normalizeLineEndingsForDocument(
+                            this.htmlToMarkdown(snapshot.content, event.document),
+                            event.document
+                        );
+                    } catch (error) {
+                        console.error('[save sync] Failed to convert the latest Webview snapshot:', error);
+                        // Retrying the same snapshot would fail again; the Webview
+                        // keeps showing that its latest edit is not in the file.
+                        reportConversionFailure(snapshot.revision);
+                        return [];
+                    }
+
+                    if (
+                        Date.now() >= syncDeadline ||
+                        editorDisposed ||
+                        this.webviewPanels.get(documentKey) !== webviewPanel
+                    ) {
+                        if (
+                            !editorDisposed &&
+                            this.webviewPanels.get(documentKey) === webviewPanel
+                        ) {
+                            scheduleDeferredSaveSyncRetry('snapshot conversion exceeded the save deadline', { manual });
+                        }
+                        return [];
+                    }
+
+                    cancelPendingSaveSyncRetry();
+                    saveSyncWarningShown = false;
+                    conversionFailureReported = false;
+
+                    if (markdown === event.document.getText()) {
+                        markWebviewRevisionApplied(snapshot.revision);
+                        void webviewPanel.webview.postMessage({
+                            type: 'updateApplied',
+                            revision: snapshot.revision,
+                        });
+                        return [];
+                    }
+
+                    registerExpectedWillSaveUpdate(
+                        markdown,
+                        snapshot.revision,
+                        event.document.version + 1
+                    );
+                    return [vscode.TextEdit.replace(this.getFullDocumentRange(event.document), markdown)];
+                } finally {
+                    activeWillSaveCount = Math.max(0, activeWillSaveCount - 1);
+                    if (
+                        activeWillSaveCount === 0 &&
+                        pendingWebviewUpdate !== null &&
+                        unresolvedExternalChangeId === 0 &&
+                        isCurrentEditor()
+                    ) {
+                        void flushPendingWebviewUpdate();
+                    }
                 }
-
-                saveSyncWarningShown = false;
-                conversionFailureReported = false;
-
-                if (markdown === event.document.getText()) {
-                    markWebviewRevisionApplied(snapshot.revision);
-                    void webviewPanel.webview.postMessage({
-                        type: 'updateApplied',
-                        revision: snapshot.revision,
-                    });
-                    return [];
-                }
-
-                registerExpectedWillSaveUpdate(
-                    markdown,
-                    snapshot.revision,
-                    event.document.version + 1
-                );
-                return [vscode.TextEdit.replace(this.getFullDocumentRange(event.document), markdown)];
             })());
         });
 
         const didSaveDocumentSubscription = vscode.workspace.onDidSaveTextDocument((savedDocument) => {
             if (savedDocument.uri.toString() === document.uri.toString()) {
                 const savedText = savedDocument.getText();
-                const expectedUpdate = expectedWillSaveUpdates.get(savedText);
-                if (
-                    expectedUpdate &&
-                    savedDocument.version >= expectedUpdate.expectedDocumentVersion
-                ) {
+                lastSavedDocumentText = savedText;
+                const expectedUpdate = takeMatchingExpectedWillSaveUpdate(
+                    savedText,
+                    savedDocument.version
+                );
+                if (expectedUpdate) {
                     // onDidSave can arrive before the corresponding document-change
                     // notification. Confirm the completed transaction from the saved
                     // text/version so that the delayed event is not reported as external.
                     lastObservedDocumentText = savedText;
                     lastAppliedWebviewText = savedText;
                     markWebviewRevisionApplied(expectedUpdate.revision);
+                    saveSyncWarningShown = false;
+                    cancelPendingSaveSyncRetry();
                     void webviewPanel.webview.postMessage({
                         type: 'updateApplied',
                         revision: expectedUpdate.revision,
                     });
                 } else if (expectedWillSaveUpdates.size > 0) {
-                    reportSaveSyncFailure('the pre-save edit was not applied', { manual: true });
+                    clearExpectedWillSaveUpdates();
+                    scheduleDeferredSaveSyncRetry('the pre-save edit was not applied', {
+                        manual: true,
+                        immediate: true,
+                    });
+                } else if (pendingSaveSyncRetry) {
+                    const { detail, manual } = pendingSaveSyncRetry;
+                    scheduleDeferredSaveSyncRetry(detail, { manual, immediate: true });
+                } else {
+                    saveSyncWarningShown = false;
                 }
-                clearExpectedWillSaveUpdates();
             }
         });
 
         // Cleanup
         webviewPanel.onDidDispose(() => {
             editorDisposed = true;
+            cancelPendingSaveSyncRetry();
             if (this.editorSwitchHandlers.get(documentKey) === prepareEditorSwitch) {
                 this.editorSwitchHandlers.delete(documentKey);
             }
@@ -2843,6 +3043,13 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 commands: []
             });
         }
+    }
+
+    private normalizeSaveWhitespace(text: string): string {
+        return text
+            .replace(/\r\n?/g, '\n')
+            .replace(/[ \t]+$/gm, '')
+            .replace(/\n+$/, '');
     }
 
     private getFullDocumentRange(document: vscode.TextDocument): vscode.Range {

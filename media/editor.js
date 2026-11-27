@@ -25432,6 +25432,9 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             editorLoadFailed &&
             !['init', 'update', 'refresh', 'loadError', 'settings', 'customSlashCommands'].includes(message.type)
         ) {
+            if (message.type === 'prepareSyncSnapshot' && typeof message.requestId === 'string') {
+                vscode.postMessage({ type: 'syncSnapshotFailed', requestId: message.requestId });
+            }
             return;
         }
 
@@ -25959,14 +25962,21 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                     }
                     // A will-save handshake must not cancel the normal update
                     // retry path in case the host cannot use this snapshot.
-                    const snapshot = createSyncSnapshot({ preservePendingUpdate: true });
-                    vscode.postMessage({
-                        type: 'syncSnapshot',
-                        requestId: typeof message.requestId === 'string' ? message.requestId : '',
-                        reason: typeof message.reason === 'string' ? message.reason : '',
-                        content: snapshot.content,
-                        revision: snapshot.revision
-                    });
+                    try {
+                        const snapshot = createSyncSnapshot({ preservePendingUpdate: true });
+                        vscode.postMessage({
+                            type: 'syncSnapshot',
+                            requestId: typeof message.requestId === 'string' ? message.requestId : '',
+                            reason: typeof message.reason === 'string' ? message.reason : '',
+                            content: snapshot.content,
+                            revision: snapshot.revision
+                        });
+                    } catch (error) {
+                        console.error('Failed to prepare sync snapshot:', error);
+                        if (typeof message.requestId === 'string') {
+                            vscode.postMessage({ type: 'syncSnapshotFailed', requestId: message.requestId });
+                        }
+                    }
                 }
                 break;
             case 'retryPendingUpdate':

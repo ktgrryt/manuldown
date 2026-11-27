@@ -143,6 +143,11 @@ function loadExtensionModules() {
             Undo: 1,
             Redo: 2,
         },
+        TextDocumentSaveReason: {
+            Manual: 1,
+            AfterDelay: 2,
+            FocusOut: 3,
+        },
         CancellationTokenSource: class CancellationTokenSource {
             constructor() {
                 this.token = { isCancellationRequested: false };
@@ -311,10 +316,11 @@ function fireDidSaveDocument(document) {
     }
 }
 
-async function fireWillSaveDocument(document) {
+async function fireWillSaveDocument(document, reason = 1) {
     const pendingEdits = [];
     const event = {
         document,
+        reason,
         waitUntil: (thenable) => {
             pendingEdits.push(Promise.resolve(thenable));
         },
@@ -701,6 +707,17 @@ async function waitFor(condition, message) {
             return;
         }
         await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.fail(message);
+}
+
+async function waitForTimeout(condition, message, timeoutMs = 1000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        if (condition()) {
+            return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
     }
     assert.fail(message);
 }
@@ -2166,6 +2183,7 @@ test('will-save that cannot convert the snapshot keeps the file and tells the We
     };
 
     try {
+        await webview.sendMessage({ type: 'ready' });
         const willSave = fireWillSaveDocument(document);
         await waitFor(
             () => webview.postedMessages.some((message) => message.type === 'prepareSyncSnapshot'),
@@ -2193,13 +2211,15 @@ test('will-save that cannot convert the snapshot keeps the file and tells the We
     }
 });
 
-async function answerWillSaveSnapshot(webview, content, revision) {
-    await waitFor(
-        () => webview.postedMessages.some((message) => message.type === 'prepareSyncSnapshot'),
+async function answerWillSaveSnapshot(webview, content, revision, reason) {
+    await waitForTimeout(
+        () => webview.postedMessages.some((message) =>
+            message.type === 'prepareSyncSnapshot' && (!reason || message.reason === reason)
+        ),
         'The Webview snapshot was not requested before save'
     );
-    const request = webview.postedMessages.filter(
-        (message) => message.type === 'prepareSyncSnapshot'
+    const request = webview.postedMessages.filter((message) =>
+        message.type === 'prepareSyncSnapshot' && (!reason || message.reason === reason)
     ).pop();
     await webview.sendMessage({
         type: 'syncSnapshot',
@@ -2218,6 +2238,7 @@ test('saving without ManulDown edits keeps the document text as it is', async ()
     };
 
     try {
+        await webview.sendMessage({ type: 'ready' });
         // Revision 0: the Webview has only loaded the document.
         const willSave = fireWillSaveDocument(document);
         await answerWillSaveSnapshot(webview, '<p>original <em>text</em></p>', 0);
@@ -2247,6 +2268,7 @@ test('saving after an applied edit does not convert the same revision again', as
     };
 
     try {
+        await webview.sendMessage({ type: 'ready' });
         await webview.sendMessage({ type: 'update', content: 'after', revision: 1 });
         await waitFor(
             () => webview.postedMessages.some(
@@ -2282,6 +2304,7 @@ test('a save made after the Webview loaded an external change keeps that text', 
     };
 
     try {
+        await webview.sendMessage({ type: 'ready' });
         // For example, typing in a text editor while this panel is open.
         document.setText('typed in a text editor');
         fireDocumentChange(document);
@@ -2306,16 +2329,26 @@ test('a save made after the Webview loaded an external change keeps that text', 
     }
 });
 
-test('a save that misses its deadline is reported every time and resent soon', async (t) => {
+test('a save that misses its deadline and fails follow-up retry is reported every time and resent soon', async (t) => {
     t.mock.method(console, 'warn', () => {});
-    const { document, webview } = await createEditorSyncHarness('old text');
+    const { provider, document, webview } = await createEditorSyncHarness('old text');
+    provider.saveSyncRetrySnapshotTimeoutMs = 50;
+    provider.saveSyncRetryFallbackDelayMs = 20;
 
     try {
-        // The Webview never answers, so both saves miss the will-save deadline.
+        await webview.sendMessage({ type: 'ready' });
+        // The Webview never answers either the will-save request or the follow-up retry.
         assert.deepEqual(await fireWillSaveDocument(document), []);
+        await waitForTimeout(
+            () => vscodeMockState.errors.length === 1,
+            'First unresponsive save retry did not report an error'
+        );
         assert.deepEqual(await fireWillSaveDocument(document), []);
+        await waitForTimeout(
+            () => vscodeMockState.errors.length === 2,
+            'Second unresponsive save retry did not report an error'
+        );
 
-        assert.equal(vscodeMockState.errors.length, 2);
         const retries = webview.postedMessages.filter((message) => message.type === 'retryPendingUpdate');
         assert.equal(retries.length, 2);
         assert.ok(retries.every((message) => message.delayMs === 300));
@@ -2329,6 +2362,7 @@ test('will-save requests and applies the latest Webview snapshot', async () => {
     const { document, webview } = await createEditorSyncHarness('old text');
 
     try {
+        await webview.sendMessage({ type: 'ready' });
         const willSave = fireWillSaveDocument(document);
         await waitFor(
             () => webview.postedMessages.some((message) => message.type === 'prepareSyncSnapshot'),
@@ -2369,6 +2403,7 @@ test('will-save keeps CRLF snapshots inside the expected edit transaction', asyn
     const { document, webview } = await createEditorSyncHarness('old\r\ntext\r\n');
 
     try {
+        await webview.sendMessage({ type: 'ready' });
         const willSave = fireWillSaveDocument(document);
         await waitFor(
             () => webview.postedMessages.some((message) => message.type === 'prepareSyncSnapshot'),
@@ -2409,6 +2444,7 @@ test('did-save acknowledges an expected edit before its delayed change event', a
     const { document, webview } = await createEditorSyncHarness('old text');
 
     try {
+        await webview.sendMessage({ type: 'ready' });
         const willSave = fireWillSaveDocument(document);
         await waitFor(
             () => webview.postedMessages.some((message) => message.type === 'prepareSyncSnapshot'),
@@ -2449,19 +2485,23 @@ test('did-save acknowledges an expected edit before its delayed change event', a
     }
 });
 
-test('will-save snapshot waiting stays below the VS Code listener budget', async () => {
-    const { document, webview } = await createEditorSyncHarness('old text');
+test('will-save snapshot waiting stays below the VS Code listener budget', async (t) => {
+    t.mock.method(console, 'warn', () => {});
+    const { provider, document, webview } = await createEditorSyncHarness('old text');
+    provider.saveSyncRetrySnapshotTimeoutMs = 50;
+    provider.saveSyncRetryFallbackDelayMs = 20;
 
     try {
+        await webview.sendMessage({ type: 'ready' });
         const startedAt = Date.now();
         const edits = await fireWillSaveDocument(document);
         const elapsedMs = Date.now() - startedAt;
 
         assert.deepEqual(edits, []);
         assert.ok(elapsedMs < 1400, `will-save synchronization took ${elapsedMs}ms`);
-        assert.ok(
-            vscodeMockState.errors.some((message) => message.includes('could not synchronize')),
-            'A failed save synchronization must be visible to the user'
+        await waitForTimeout(
+            () => vscodeMockState.errors.some((message) => message.includes('could not synchronize')),
+            'A failed save synchronization must be visible to the user when follow-up retry also fails'
         );
         assert.ok(
             webview.postedMessages.some((message) => message.type === 'retryPendingUpdate'),
@@ -2473,9 +2513,12 @@ test('will-save snapshot waiting stays below the VS Code listener budget', async
 });
 
 test('an ignored will-save edit cannot acknowledge a later external change by text alone', async () => {
-    const { document, webview } = await createEditorSyncHarness('old text');
+    const { provider, document, webview } = await createEditorSyncHarness('old text');
+    provider.saveSyncRetrySnapshotTimeoutMs = 50;
+    provider.saveSyncRetryFallbackDelayMs = 20;
 
     try {
+        await webview.sendMessage({ type: 'ready' });
         const willSave = fireWillSaveDocument(document);
         await waitFor(
             () => webview.postedMessages.some((message) => message.type === 'prepareSyncSnapshot'),
@@ -2496,9 +2539,9 @@ test('an ignored will-save edit cannot acknowledge a later external change by te
         // Simulate VS Code ignoring the pre-save edit because another writer won
         // the version race, then saving the unchanged document.
         fireDidSaveDocument(document);
-        assert.ok(
-            vscodeMockState.errors.some((message) => message.includes('pre-save edit was not applied')),
-            'An ignored pre-save edit must not result in a silent stale save'
+        await waitForTimeout(
+            () => vscodeMockState.errors.some((message) => message.includes('pre-save edit was not applied')),
+            'An ignored pre-save edit must not result in a silent stale save when retry cannot respond'
         );
         document.setText('same text later supplied externally');
         fireDocumentChange(document);
@@ -2513,6 +2556,202 @@ test('an ignored will-save edit cannot acknowledge a later external change by te
             webview.postedMessages.filter((message) => message.external === true).length,
             1
         );
+    } finally {
+        webview.dispose();
+    }
+});
+
+test('an uninitialized panel skips will-save synchronization without reporting an error', async () => {
+    const { document, webview } = await createEditorSyncHarness('old text');
+
+    try {
+        const edits = await fireWillSaveDocument(document);
+        assert.deepEqual(edits, []);
+        assert.deepEqual(
+            webview.postedMessages.filter((message) => message.type === 'prepareSyncSnapshot'),
+            []
+        );
+        assert.deepEqual(vscodeMockState.errors, []);
+    } finally {
+        webview.dispose();
+    }
+});
+
+test('a will-save deadline miss that succeeds on follow-up sync and save reports no error', async (t) => {
+    t.mock.method(console, 'warn', () => {});
+    const { provider, document, webview } = await createEditorSyncHarness('old text');
+    provider.updateTextDocument = async (_document, markdown) => {
+        document.setText(markdown);
+        fireDocumentChange(document);
+        return true;
+    };
+
+    try {
+        await webview.sendMessage({ type: 'ready' });
+        // Do not answer the initial willSave snapshot so it misses the short budget.
+        assert.deepEqual(await fireWillSaveDocument(document), []);
+        document.savedTexts.push(document.getText());
+        fireDidSaveDocument(document);
+
+        // Answer the automatic post-save catch-up request.
+        await answerWillSaveSnapshot(webview, 'latest recovered edit', 4, 'saveRetry');
+        await waitForTimeout(
+            () => document.savedTexts.includes('latest recovered edit'),
+            'Follow-up catch-up did not persist the latest edit to disk'
+        );
+
+        assert.equal(document.getText(), 'latest recovered edit');
+        assert.deepEqual(vscodeMockState.errors, []);
+        assert.ok(
+            webview.postedMessages.some((message) => message.type === 'updateApplied' && message.revision === 4)
+        );
+    } finally {
+        webview.dispose();
+    }
+});
+
+test('a will-save deadline miss with no unsaved edits finishes silently without an extra save', async (t) => {
+    t.mock.method(console, 'warn', () => {});
+    const { document, webview } = await createEditorSyncHarness('old text');
+
+    try {
+        await webview.sendMessage({ type: 'ready' });
+        assert.deepEqual(await fireWillSaveDocument(document), []);
+        document.savedTexts.push(document.getText());
+        fireDidSaveDocument(document);
+
+        await answerWillSaveSnapshot(webview, 'old text', 0, 'saveRetry');
+        await new Promise((resolve) => setTimeout(resolve, 40));
+
+        assert.deepEqual(document.savedTexts, ['old text']);
+        assert.deepEqual(vscodeMockState.errors, []);
+    } finally {
+        webview.dispose();
+    }
+});
+
+test('a save-induced applyEdit rejection yields to will-save without reporting an error', async () => {
+    const { document, webview } = await createEditorSyncHarness('old text');
+    let releaseApplyEdit;
+    let markApplyEditStarted;
+    const applyEditStarted = new Promise((resolve) => {
+        markApplyEditStarted = resolve;
+    });
+    const applyEditMayFinish = new Promise((resolve) => {
+        releaseApplyEdit = resolve;
+    });
+    vscodeMockState.applyEditHandler = async () => {
+        markApplyEditStarted();
+        await applyEditMayFinish;
+        return false;
+    };
+
+    try {
+        await webview.sendMessage({ type: 'ready' });
+        await webview.sendMessage({ type: 'update', content: 'latest edit', revision: 2 });
+        await applyEditStarted;
+
+        const willSave = fireWillSaveDocument(document);
+        await answerWillSaveSnapshot(webview, 'latest edit', 2, 'willSave');
+        releaseApplyEdit();
+
+        const edits = await willSave;
+        assert.equal(edits.length, 1);
+        assert.equal(edits[0].newText, 'latest edit');
+        document.setText(edits[0].newText);
+        fireDocumentChange(document);
+        fireDidSaveDocument(document);
+
+        assert.deepEqual(vscodeMockState.errors, []);
+        assert.equal(
+            webview.postedMessages.some((message) => message.type === 'updateFailed'),
+            false
+        );
+        assert.ok(
+            webview.postedMessages.some((message) => message.type === 'updateApplied' && message.revision === 2)
+        );
+    } finally {
+        webview.dispose();
+    }
+});
+
+test('a pre-save edit trimmed by whitespace or newline save settings is acknowledged without error', async () => {
+    const { document, webview } = await createEditorSyncHarness('old text\n');
+
+    try {
+        await webview.sendMessage({ type: 'ready' });
+        const willSave = fireWillSaveDocument(document);
+        await answerWillSaveSnapshot(webview, 'new line   \n\n', 3, 'willSave');
+
+        const edits = await willSave;
+        assert.equal(edits.length, 1);
+        // Simulate VS Code applying the pre-save edit together with trimTrailingWhitespace / trimFinalNewlines.
+        document.setText('new line\n');
+        fireDidSaveDocument(document);
+        fireDocumentChange(document);
+
+        assert.deepEqual(vscodeMockState.errors, []);
+        assert.deepEqual(
+            webview.postedMessages.filter((message) => message.external === true),
+            []
+        );
+        assert.ok(
+            webview.postedMessages.some((message) => message.type === 'updateApplied' && message.revision === 3)
+        );
+    } finally {
+        webview.dispose();
+    }
+});
+
+test('an ignored pre-save edit that recovers on follow-up sync and save reports no error', async () => {
+    const { provider, document, webview } = await createEditorSyncHarness('old text');
+    provider.updateTextDocument = async (_document, markdown) => {
+        document.setText(markdown);
+        fireDocumentChange(document);
+        return true;
+    };
+
+    try {
+        await webview.sendMessage({ type: 'ready' });
+        const willSave = fireWillSaveDocument(document);
+        await answerWillSaveSnapshot(webview, 'latest edit', 5, 'willSave');
+        assert.equal((await willSave).length, 1);
+
+        // Simulate VS Code ignoring the pre-save edit and saving old text.
+        document.savedTexts.push(document.getText());
+        fireDidSaveDocument(document);
+
+        await answerWillSaveSnapshot(webview, 'latest edit', 5, 'saveRetry');
+        await waitForTimeout(
+            () => document.savedTexts.includes('latest edit'),
+            'Follow-up save did not recover from an ignored pre-save edit'
+        );
+
+        assert.equal(document.getText(), 'latest edit');
+        assert.deepEqual(vscodeMockState.errors, []);
+    } finally {
+        webview.dispose();
+    }
+});
+
+test('an external change before ready does not leave a stale conflict after init', async () => {
+    const { provider, document, webview } = await createEditorSyncHarness('initial');
+    provider.updateTextDocument = async (_document, markdown) => {
+        document.setText(markdown);
+        fireDocumentChange(document);
+        return true;
+    };
+
+    try {
+        document.setText('changed before webview ready');
+        fireDocumentChange(document);
+
+        await webview.sendMessage({ type: 'ready' });
+        await webview.sendMessage({ type: 'saveDocument', content: 'edited after ready', revision: 1 });
+
+        assert.equal(document.getText(), 'edited after ready');
+        assert.deepEqual(document.savedTexts, ['edited after ready']);
+        assert.deepEqual(vscodeMockState.errors, []);
     } finally {
         webview.dispose();
     }
