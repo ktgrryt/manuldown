@@ -922,6 +922,7 @@ export class DOMUtils {
         removeTransientClass('table.md-table', 'md-table');
         removeTransientClass('table.md-table-whole-selected', 'md-table-whole-selected');
         removeTransientClass('.md-block-whole-selected', 'md-block-whole-selected');
+        removeTransientClass('.md-opaque-selected', 'md-opaque-selected');
         removeTransientClass('.mdw-callout-title.nav-selected', 'nav-selected');
         clone.querySelectorAll('.mdw-callout-title').forEach(title => title.setAttribute('aria-expanded', 'false'));
 
@@ -1098,7 +1099,7 @@ export class DOMUtils {
     /** Clear consumed insertion flags and code shells left by native edits. */
     normalizeInlineCodeAfterInput() {
         const selection = window.getSelection();
-        this.editor.querySelectorAll('code:not(pre code)').forEach(code => {
+        this.editor.querySelectorAll('code:not(pre code):not(.mdw-opaque-source):not([contenteditable="false"])').forEach(code => {
             if (this.getTextWithoutCaretAnchors(code) !== '') {
                 code.removeAttribute('data-is-new');
                 return;
@@ -1120,7 +1121,7 @@ export class DOMUtils {
 
     /** インラインコード要素のゼロ幅スペースを整理 */
     ensureInlineCodeSpaces() {
-        const inlineCodes = this.editor.querySelectorAll('code:not(pre code)');
+        const inlineCodes = this.editor.querySelectorAll('code:not(pre code):not(.mdw-opaque-source):not([contenteditable="false"])');
         const selection = window.getSelection();
         let activeCode = null;
         let activeOffset = null;

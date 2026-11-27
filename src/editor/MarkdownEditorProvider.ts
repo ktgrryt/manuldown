@@ -113,6 +113,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     private lastCalloutService?: CalloutService;
     private currentEmptyListItemMarker: string | null = null;
     private currentMathBlockFenceInfo: string | null = null;
+    private currentFrontMatterFenceInfo: string | null = null;
     // Text of the document being converted by htmlToMarkdown (see escapeHtmlLikeText).
     private currentConversionDocumentText: string | null = null;
     private currentEmphasisSerializer: EmphasisBoundarySerializer | null = null;
@@ -708,6 +709,20 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 const fence = storedInfo.includes('`')
                     ? '~'.repeat(Math.max(3, longestTildeRun + 1))
                     : '`'.repeat(Math.max(3, longestBacktickRun + 1));
+                const frontMatterInfo = provider.currentFrontMatterFenceInfo;
+                const frontMatterFormat = typeof node.getAttribute === 'function'
+                    ? node.getAttribute('data-mdw-front-matter')
+                    : null;
+                if (
+                    frontMatterInfo &&
+                    (frontMatterFormat === 'yaml' || frontMatterFormat === 'toml') &&
+                    provider.canWriteFrontMatterBlock(frontMatterFormat, code)
+                ) {
+                    const closeStyle = node.getAttribute('data-mdw-front-matter-close') === '...' ? 'DOTS' : 'DASH';
+                    const variant = frontMatterFormat === 'toml' ? 'TOML_PLUS' : `YAML_${closeStyle}`;
+                    const body = code === '' || code === '\n' ? '' : codeContent;
+                    return '\n\n' + fence + frontMatterInfo + '_' + variant + '\n' + body + fence + '\n\n';
+                }
                 const mathBlockInfo = provider.currentMathBlockFenceInfo;
                 if (
                     mathBlockInfo &&
@@ -777,6 +792,36 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             `${openingPrefix}$$\n${body === undefined ? '' : `${body}\n`}${closingPrefix}$$`)
             // A fence that no longer has its closing line stays a "```math" fence.
             .split(info).join('math');
+    }
+
+    /** Whether front matter delimiters can hold this body without closing early. */
+    private canWriteFrontMatterBlock(format: 'yaml' | 'toml', code: string): boolean {
+        const body = code.replace(/\n$/, '');
+        if (format === 'toml') {
+            return !/^\+\+\+[ \t]*$/m.test(body);
+        }
+        return !/^(?:---|\.\.\.)[ \t]*$/m.test(body);
+    }
+
+    private restoreFrontMatterBlocks(markdown: string, info: string): string {
+        const escapedInfo = this.escapeRegExp(info);
+        const leadingPattern = new RegExp(
+            `^(\`{3,}|~{3,})${escapedInfo}_(YAML_DASH|YAML_DOTS|TOML_PLUS)\\n(?:([\\s\\S]*?)\\n)?\\1[ \\t]*(?=\\n|$)`
+        );
+        const replaced = markdown.replace(
+            leadingPattern,
+            (_match, _fence: string, variant: string, body: string | undefined) => {
+                const open = variant === 'TOML_PLUS' ? '+++' : '---';
+                const close = variant === 'TOML_PLUS' ? '+++' : variant === 'YAML_DOTS' ? '...' : '---';
+                return `${open}\n${body === undefined ? '' : `${body}\n`}${close}`;
+            }
+        );
+        // Front matter is only valid at the start of a Markdown document.
+        // If content was inserted above it, keep it safely as a YAML/TOML fence.
+        return replaced
+            .split(`${info}_YAML_DASH`).join('yaml')
+            .split(`${info}_YAML_DOTS`).join('yaml')
+            .split(`${info}_TOML_PLUS`).join('toml');
     }
 
     private sanitizeTableCellText(value: string): string {
@@ -3775,10 +3820,12 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         const emptyCodeMarkerPrefix = `${placeholderNamespace}EMPTYCODE`;
         const emptyCodeMarkerSuffix = 'END';
         const mathBlockFenceInfo = `${placeholderNamespace}DOLLARMATH`;
+        const frontMatterFenceInfo = `${placeholderNamespace}FRONTMATTER`;
         const protectedTocs = protectMarkdownTocs(html, placeholderNamespace);
         html = protectedTocs.html;
         const previousEmptyListItemMarker = this.currentEmptyListItemMarker;
         const previousMathBlockFenceInfo = this.currentMathBlockFenceInfo;
+        const previousFrontMatterFenceInfo = this.currentFrontMatterFenceInfo;
         const previousConversionDocumentText = this.currentConversionDocumentText;
         const previousEmphasisSerializer = this.currentEmphasisSerializer;
         const emphasisSerializer = new EmphasisBoundarySerializer(`${placeholderNamespace}EMPHASIS`);
@@ -3787,6 +3834,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         const documentText = document.getText();
         this.currentEmptyListItemMarker = emptyListItemMarker;
         this.currentMathBlockFenceInfo = mathBlockFenceInfo;
+        this.currentFrontMatterFenceInfo = frontMatterFenceInfo;
         this.currentConversionDocumentText = documentText;
         this.currentEmphasisSerializer = emphasisSerializer;
         try {
@@ -3958,8 +4006,11 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
 
             // Handle empty code blocks by adding a placeholder
             // Match: <pre><code class="language-xxx"></code></pre> (now that we've trimmed whitespace)
-            html = html.replace(/<pre[^>]*>\s*<code([^>]*)><\/code>\s*<\/pre>/gi,
-                (match, codeAttrs) => {
+            html = html.replace(/<pre([^>]*)>\s*<code([^>]*)><\/code>\s*<\/pre>/gi,
+                (match, preAttrs, codeAttrs) => {
+                    if (/\sdata-mdw-front-matter\s*=\s*(["'])(?:yaml|toml)\1/i.test(preAttrs)) {
+                        return `<pre${preAttrs}><code${codeAttrs} data-mdw-whitespace-code="0a">MDW_WHITESPACE_CODE</code></pre>`;
+                    }
                     const classMatch = codeAttrs.match(/class="([^"]*)"/i);
                     const className = classMatch ? classMatch[1] : '';
                     const languageMatch = className.match(/(?:^|\s)language-([^\s]+)/i);
@@ -4271,9 +4322,9 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             }
             const restore = (value: string): string => {
                 const restoredContent = preservedSource.restore(protectedCallouts.restore(protectedFootnotes.restore(
-                    protectedOpaqueSources.restore(this.restoreDollarMathBlocks(
+                    protectedOpaqueSources.restore(this.restoreFrontMatterBlocks(this.restoreDollarMathBlocks(
                         protectedFencedMarkdown.restore(value), mathBlockFenceInfo
-                    ))
+                    ), frontMatterFenceInfo))
                 )));
                 return protectedTocs.restore(emphasisSerializer.restore(protectedInlineSyntax.restore(restoredContent.replace(
                     new RegExp(`${this.escapeRegExp(zeroWidthNamespace)}(200b|2060|feff)END`, 'g'),
@@ -4295,6 +4346,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         } finally {
             this.currentEmptyListItemMarker = previousEmptyListItemMarker;
             this.currentMathBlockFenceInfo = previousMathBlockFenceInfo;
+            this.currentFrontMatterFenceInfo = previousFrontMatterFenceInfo;
             this.currentConversionDocumentText = previousConversionDocumentText;
             this.currentEmphasisSerializer = previousEmphasisSerializer;
         }

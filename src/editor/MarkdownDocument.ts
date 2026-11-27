@@ -30,6 +30,36 @@ function renderOpaqueSource(value: string, kind: string, block: boolean): string
     return `<code class="mdw-opaque-source" contenteditable="false" title="Preserved Markdown source (read-only)" data-mdw-opaque-kind="${kind}" data-mdw-opaque-source="${encodedSource}">${escapedSource}</code>`;
 }
 
+function parseFrontMatter(source: string): {
+    format: 'yaml' | 'toml';
+    close: '---' | '...' | '+++';
+    body: string;
+} | null {
+    const normalized = source.replace(/\r\n?/g, '\n');
+    const match =
+        normalized.match(/^\uFEFF?(---)[ \t]*\n([\s\S]*?\n)?(---|\.\.\.)[ \t]*(?:\n|$)/) ??
+        normalized.match(/^\uFEFF?(\+\+\+)[ \t]*\n([\s\S]*?\n)?(\+\+\+)[ \t]*(?:\n|$)/);
+    if (!match) { return null; }
+    const open = match[1];
+    const close = match[3] as '---' | '...' | '+++';
+    return {
+        format: open === '+++' ? 'toml' : 'yaml',
+        close,
+        body: match[2] ?? '',
+    };
+}
+
+function renderFrontMatter(source: string): string {
+    const parsed = parseFrontMatter(source);
+    if (!parsed) {
+        return renderOpaqueSource(source, 'front-matter', true);
+    }
+    const language = parsed.format;
+    const closeAttr = parsed.close === '...' ? ' data-mdw-front-matter-close="..."' : '';
+    const code = parsed.body === '' ? '\n' : parsed.body;
+    return `<pre class="mdw-front-matter" data-mdw-front-matter="${language}"${closeAttr}><code class="language-${language}">${escapeOpaqueSourceForHtml(code)}</code></pre>\n`;
+}
+
 function referenceLabel(raw: string): string | undefined {
     if (!/^!?\[/.test(raw) || !raw.endsWith(']') || raw.includes('](')) { return; }
     const opening = raw.indexOf('[');
@@ -1043,10 +1073,14 @@ export class MarkdownDocument {
             value === undefined || value.trim() === '' || /\r?\n[ \t]*\r?\n$/.test(value);
 
         // Marked interprets YAML front matter as a horizontal rule followed by a
-        // Setext heading. Keep it as source instead of exposing a lossy DOM form.
-        const frontMatterMatch = protectedMarkdown.match(
-            /^(?:\uFEFF)?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/
-        );
+        // Setext heading, and TOML front matter as a plain paragraph. Render
+        // document-level front matter as an editable metadata block instead.
+        const isTopLevelDocument = !this.footnoteContext ||
+            (this.footnoteContext.depth === 0 && !this.footnoteContext.calloutDepth);
+        const frontMatterMatch = isTopLevelDocument
+            ? (protectedMarkdown.match(/^(?:\uFEFF)?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/) ??
+                protectedMarkdown.match(/^(?:\uFEFF)?\+\+\+[ \t]*\r?\n(?:[\s\S]*?\r?\n)?\+\+\+[ \t]*(?:\r?\n|$)/))
+            : null;
         if (frontMatterMatch) {
             let source = frontMatterMatch[0];
             let remainingMarkdown = protectedMarkdown.slice(source.length);
@@ -1267,6 +1301,7 @@ export class MarkdownDocument {
                     const opaqueHtml = block.kind === 'toc' ? emptyMarkdownTocHtml() : block.kind === 'footnote-definition'
                         ? this.renderFootnoteDefinition(block.source)
                         : block.kind === 'callout' ? this.renderCalloutBlock(block.source)
+                        : block.kind === 'front-matter' ? renderFrontMatter(block.source)
                         : renderOpaqueSource(block.source, block.kind, true);
                     const standaloneMarkerPattern = new RegExp(`<p>\\s*${escapedMarker}\\s*<\\/p>\\s*`, 'i');
                     if (standaloneMarkerPattern.test(restoredHtml)) {

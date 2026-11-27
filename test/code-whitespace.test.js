@@ -2859,7 +2859,8 @@ test('front matter, comments, raw HTML, and reference links survive the first ed
     const html = new MarkdownDocument(document).toHtml();
     const markdown = new MarkdownEditorProvider({}).htmlToMarkdown(html, document);
 
-    assert.match(html, /data-mdw-opaque-kind="front-matter"/);
+    assert.match(html, /data-mdw-front-matter="yaml"/);
+    assert.doesNotMatch(html, /data-mdw-front-matter="yaml"[^>]*contenteditable="false"/);
     assert.match(html, /data-mdw-opaque-kind="raw-html-block"/);
     assert.match(html, /data-mdw-opaque-kind="reference-link"/);
     assert.match(html, /data-mdw-opaque-kind="reference-definition"/);
@@ -2869,7 +2870,7 @@ test('front matter, comments, raw HTML, and reference links survive the first ed
     assert.equal(markdown, source);
 });
 
-test('opaque block boundaries round-trip without requiring separating blank lines', () => {
+test('opaque and front matter block boundaries round-trip without requiring separating blank lines', () => {
     const sources = [
         '---\n---\n\n# Heading\n',
         '---\n# comment-like YAML value\n---\ntext\n',
@@ -2884,7 +2885,7 @@ test('opaque block boundaries round-trip without requiring separating blank line
         const markdown = new MarkdownEditorProvider({}).htmlToMarkdown(html, document);
 
         assert.doesNotMatch(html, /MDW_OPAQUE/);
-        assert.match(html, /data-mdw-opaque-source=/);
+        assert.match(html, /data-mdw-(?:opaque-source|front-matter)=/);
         assert.equal(markdown, source);
     }
 });

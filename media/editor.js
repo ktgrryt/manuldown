@@ -55,6 +55,7 @@ const {
     getMarkdownHeadingLinkSuggestions
 } = await import(`./modules/MarkdownHeadingSlug.js${new URL(import.meta.url).search}`);
 const { InlineTocManager } = await import(`./modules/InlineTocManager.js${new URL(import.meta.url).search}`);
+const { OpaqueSourceManager } = await import(`./modules/OpaqueSourceManager.js${new URL(import.meta.url).search}`);
 const { FootnoteManager } = await import(`./modules/FootnoteManager.js${new URL(import.meta.url).search}`);
 const { CalloutManager, resolveCalloutService } = await import(`./vendor/callout-manager.bundle.js${new URL(import.meta.url).search}`);
 const { MathManager } = await import(`./modules/MathManager.js${new URL(import.meta.url).search}`);
@@ -1706,6 +1707,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         revealMathSource: (pre) => codeBlockManager.revealMathSource(pre),
         moveAcrossFootnoteReference: (selection, direction) =>
             inlineTocManager.moveAcross(selection, direction) ||
+            opaqueSourceManager.moveAcross(selection, direction) ||
             footnoteManager.moveAcrossBackref(selection, direction) ||
             footnoteManager.moveAcrossReference(selection, direction) ||
             mathManager.moveAcrossFormula(selection, direction)
@@ -1714,7 +1716,10 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     const markdownConverter = new MarkdownConverter(editor, domUtils, {
         applyImageSourcePolicy
     });
-    const codeBlockManager = new CodeBlockManager(editor, cursorManager, vscode);
+    const codeBlockManager = new CodeBlockManager(editor, cursorManager, vscode, {
+        shouldSuppressKeydownNav: (direction) => shouldSuppressKeydownNav(direction),
+        recordCtrlNavHandled: (direction, fromCommand) => recordCtrlNavHandled(direction, fromCommand)
+    });
     new MermaidViewer(editor);
     const tocManager = new TableOfContentsManager(editor, tocContainer, tocContent, tocEmpty, {
         enabled: settingsState.tocEnabled,
@@ -1806,6 +1811,54 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 if (selection) placeCollapsedCaret(selection, heading, 0);
                 tocManager.scrollToHeading(heading);
             }
+        }
+    });
+    const opaqueSourceManager = new OpaqueSourceManager(editor, {
+        isMac,
+        getCaretRect: range => cursorManager._getCaretRect(range),
+        beforeChange: () => { typingUndoGroup.break(); stateManager.saveState(); },
+        onChange: () => { notifyChange(); stateManager.commitStateAfterChange(); },
+        moveToBlockGap: (block, direction, selection, allowLabelSelection) =>
+            codeBlockGapManager.moveToGap(block, direction, selection, allowLabelSelection),
+        placeBesideBlock: (block, direction, selection) => {
+            const before = direction === 'up' || direction === 'backward';
+            let sibling = before ? getPreviousElementSibling(block) : getNextElementSibling(block);
+            if (!sibling) return false;
+            if (sibling.matches('[data-mdw-callout="true"]') || sibling.querySelector('[data-mdw-callout="true"]')) {
+                sibling = cursorManager._getCalloutBoundaryBlock(sibling, before ? 'up' : 'down');
+            }
+            if (sibling.tagName === 'HR') {
+                const range = document.createRange();
+                range.selectNode(sibling);
+                selection.removeAllRanges();
+                selection.addRange(range);
+                return true;
+            }
+            focusEditorWithoutScroll();
+            if (before) {
+                if (sibling.tagName === 'PRE' && moveCursorToCodeBlockLastContentLineEnd(sibling, selection)) {
+                    return true;
+                }
+                const placed = direction === 'up'
+                    ? cursorManager.placeCursorAtLastVisualLineStart(sibling, selection)
+                    : !sibling.classList.contains('md-table-wrapper') &&
+                        cursorManager.placeCursorAtBlockEnd(sibling, selection);
+                if (placed) return true;
+                return placeCursorAtElementBoundary(sibling, direction === 'up' ? 'start' : 'end');
+            }
+            if (sibling.tagName === 'PRE' && enterCodeBlockFromAbove(sibling, selection, direction)) {
+                return true;
+            }
+            if (sibling.tagName === 'P' && placeCaretInEmptyParagraph(sibling, selection)) {
+                return true;
+            }
+            if (cursorManager.placeCursorAtLeadingImageLine(sibling, selection)) {
+                return true;
+            }
+            if (cursorManager._placeCursorBeforeLeadingInlineCode(sibling, selection)) {
+                return true;
+            }
+            return placeCursorAtElementBoundary(sibling, 'start');
         }
     });
     const tableManager = new TableManager(editor, domUtils, stateManager, {
@@ -10782,7 +10835,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             return false;
         }
         if (direction === 'down') {
-            return selectCodeBlockLanguageLabel(nextElement);
+            return enterCodeBlockFromAbove(nextElement, selection, 'down');
         }
         const prevElement = getPreviousElementSibling(block);
         if (!prevElement) return false;
@@ -11577,6 +11630,10 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
 
     function startEditingCodeBlockLanguageLabel(label) {
         if (!label || label.classList.contains('editing')) return false;
+        if (label.getAttribute?.('data-front-matter-label') === 'true' ||
+            label.closest?.('pre')?.hasAttribute('data-mdw-front-matter')) {
+            return false;
+        }
         setCodeBlockLanguageNavSelection(null);
         if (typeof label.__startEditing === 'function') {
             label.__startEditing();
@@ -11615,7 +11672,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     }
 
     function selectCodeBlockLanguageLabel(pre) {
-        if (!pre || pre.tagName !== 'PRE') return false;
+        if (!pre || pre.tagName !== 'PRE' || pre.hasAttribute('data-mdw-front-matter')) return false;
         const label = pre.querySelector('.code-block-language');
         const code = pre.querySelector('code');
         if (!label || !code || label.classList.contains('editing')) return false;
@@ -11765,6 +11822,10 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             selection.addRange(newRange);
             editor.focus();
             return true;
+        }
+
+        if (pre.hasAttribute('data-mdw-front-matter')) {
+            return moveCursorIntoCodeBlockFromLabel(label);
         }
 
         return false;
@@ -11972,6 +12033,16 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     function createCollapsedRangeAtElementBoundary(element, boundary = 'start') {
         if (!element || element.nodeType !== Node.ELEMENT_NODE) {
             return null;
+        }
+        if (element.getAttribute?.('contenteditable') === 'false' && element.parentNode) {
+            const range = document.createRange();
+            if (boundary === 'end') {
+                range.setStartAfter(element);
+            } else {
+                range.setStartBefore(element);
+            }
+            range.collapse(true);
+            return range;
         }
         if (element.matches('[data-mdw-callout="true"]') || element.querySelector('[data-mdw-callout="true"]')) {
             element = cursorManager._getCalloutBoundaryBlock(element, boundary === 'end' ? 'up' : 'down');
@@ -12854,6 +12925,9 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         if (!node || node.nodeType !== Node.ELEMENT_NODE || node.tagName !== 'CODE') {
             return false;
         }
+        if (node.classList?.contains('mdw-opaque-source') || node.getAttribute?.('contenteditable') === 'false') {
+            return false;
+        }
         return !domUtils.getParentElement(node, 'PRE');
     }
 
@@ -13617,7 +13691,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         if (!isEmptyBlock && !isCaretOnBlockEdgeLine(range, currentBlock, 'bottom')) return false;
         const nextElement = getNextElementSibling(currentBlock);
         if (nextElement && nextElement.tagName === 'PRE' && nextElement.querySelector('code')) {
-            return selectCodeBlockLanguageLabel(nextElement);
+            return enterCodeBlockFromAbove(nextElement, window.getSelection(), 'down');
         }
         return false;
     }
@@ -13792,7 +13866,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             return true;
         }
         if (nextElement.tagName === 'PRE' && nextElement.querySelector('code')) {
-            return selectCodeBlockLanguageLabel(nextElement);
+            return enterCodeBlockFromAbove(nextElement, selection, 'down');
         }
         if (cursorManager &&
             typeof cursorManager._placeCursorBeforeLeadingInlineCode === 'function' &&
@@ -13866,7 +13940,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         }
         if (nextNode && nextNode.nodeType === Node.ELEMENT_NODE &&
             nextNode.tagName === 'PRE' && nextNode.querySelector('code')) {
-            return selectCodeBlockLanguageLabel(nextNode);
+            return enterCodeBlockFromAbove(nextNode, selection, 'down');
         }
         if (nextNode && nextNode.nodeType === Node.TEXT_NODE) {
             const text = nextNode.textContent || '';
@@ -14308,6 +14382,15 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             cursorManager.getCodeBlockLineInfo(text, cursorOffset);
         if (currentLineIndex <= 0) {
             cursorManager.resetCodeVerticalNavigation();
+            if (preBlock.hasAttribute('data-mdw-front-matter')) {
+                const label = preBlock.querySelector('.code-block-language');
+                if (label && moveCursorAboveCodeBlockFromLabel(label)) {
+                    return { handled: true, moved: true };
+                }
+                if (codeBlockGapManager.moveToGap(preBlock, 'up', selection, true)) {
+                    return { handled: true, moved: true };
+                }
+            }
             if (selectCodeBlockLanguageLabel(preBlock)) {
                 return { handled: true, moved: true };
             }
@@ -14347,6 +14430,14 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         const text = cursorManager.getCodeBlockText(codeBlock);
         const normalizedText = text.replace(/[\u200B\u2060\u00A0\s]/g, '');
         if (normalizedText === '') {
+            if (preBlock.hasAttribute('data-mdw-front-matter')) {
+                const label = preBlock.querySelector('.code-block-language');
+                if ((label && moveCursorAboveCodeBlockFromLabelToLineEnd(label)) ||
+                    codeBlockGapManager.moveToGap(preBlock, 'up', selection, true)) {
+                    return { handled: true, moved: true };
+                }
+                return { handled: true, moved: false };
+            }
             if (selectCodeBlockLanguageLabel(preBlock)) {
                 return { handled: true, moved: true };
             }
@@ -14369,6 +14460,14 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             beforeCursor.replace(/[\u200B\u2060\u00A0]/g, '') === '';
         if (!atLineStart) return null;
 
+        if (preBlock.hasAttribute('data-mdw-front-matter')) {
+            const label = preBlock.querySelector('.code-block-language');
+            if ((label && moveCursorAboveCodeBlockFromLabelToLineEnd(label)) ||
+                codeBlockGapManager.moveToGap(preBlock, 'up', selection, true)) {
+                return { handled: true, moved: true };
+            }
+            return { handled: true, moved: false };
+        }
         if (selectCodeBlockLanguageLabel(preBlock)) {
             return { handled: true, moved: true };
         }
@@ -14409,8 +14508,8 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     // 上のブロックからコードブロックへ入るときの移動先。段落から移動するときと同じく、
     // ↓は言語ラベルを選択し、→はコードの先頭に置く。
     function enterCodeBlockFromAbove(pre, selection, direction) {
-        if (direction === 'down') {
-            return selectCodeBlockLanguageLabel(pre);
+        if (direction === 'down' && selectCodeBlockLanguageLabel(pre)) {
+            return true;
         }
         const code = pre.querySelector('code');
         return !!code && cursorManager.setCodeBlockCursorOffset(code, selection, 0);
@@ -15117,7 +15216,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                                     return true;
                                 }
                                 if (nextElement.tagName === 'PRE' && nextElement.querySelector('code')) {
-                                    if (selectCodeBlockLanguageLabel(nextElement)) {
+                                    if (enterCodeBlockFromAbove(nextElement, selection, 'down')) {
                                         return true;
                                     }
                                 }
@@ -16122,7 +16221,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         }
 
         if (nextElement.tagName === 'PRE' && nextElement.querySelector('code')) {
-            return selectCodeBlockLanguageLabel(nextElement);
+            return enterCodeBlockFromAbove(nextElement, selection, 'down');
         }
 
         if (cursorManager &&
@@ -17516,7 +17615,9 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             return true;
         }
 
-        if (navDirection && (inlineTocManager.handleKeyDown(e) || footnoteManager.handleKeydown(e, isMac))) {
+        if (navDirection && (inlineTocManager.handleKeyDown(e) ||
+            (typeof opaqueSourceManager !== 'undefined' && opaqueSourceManager.handleKeyDown(e)) ||
+            footnoteManager.handleKeydown(e, isMac))) {
             recordCtrlNavHandled(navDirection, fromCommand);
             return true;
         }
@@ -18324,7 +18425,9 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             return;
         }
 
-        if (inlineTocManager.handleKeyDown(e) || footnoteManager.handleKeydown(e, isMac)) {
+        if (inlineTocManager.handleKeyDown(e) ||
+            (typeof opaqueSourceManager !== 'undefined' && opaqueSourceManager.handleKeyDown(e)) ||
+            footnoteManager.handleKeydown(e, isMac)) {
             if (ctrlNavDirection) {
                 recordCtrlNavHandled(ctrlNavDirection, false);
             }
@@ -18447,6 +18550,8 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         }
         const selectedLabel = getSelectedCodeBlockLanguageLabel();
         if (selectedLabel) {
+            const isFrontMatterLabel = selectedLabel.getAttribute?.('data-front-matter-label') === 'true' ||
+                selectedLabel.closest?.('pre')?.hasAttribute('data-mdw-front-matter');
             const key = e.key.toLowerCase();
             const isCtrlK = isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && key === 'k';
             const isBackspace = e.key === 'Backspace' || e.key === 'Delete' ||
@@ -18458,6 +18563,29 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                     return;
                 }
                 return;
+            }
+            if (isFrontMatterLabel) {
+                if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    moveCursorIntoCodeBlockFromLabel(selectedLabel);
+                    return;
+                }
+                if (isBackspace) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const pre = selectedLabel.closest('pre');
+                    if (pre) {
+                        deleteCodeBlock(pre, selection);
+                    }
+                    return;
+                }
+                const isPrintable = e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey;
+                if (isPrintable && !e.isComposing) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return;
+                }
             }
             if (isBackspace) {
                 e.preventDefault();
@@ -19191,6 +19319,12 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         // Caret moves, shortcuts, clicks and IME input end the current typing
         // run, so the next keystroke starts its own undo step.
         editor.addEventListener('keydown', (e) => {
+            const key = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+            const isCtrlNavKey = isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
+                ['p', 'n', 'b', 'f'].includes(key);
+            if (!isCtrlNavKey && !['Control', 'Shift', 'Alt', 'Meta'].includes(e.key || '')) {
+                lastCtrlNavDirection = null;
+            }
             if (
                 e.metaKey ||
                 e.ctrlKey ||
@@ -19276,7 +19410,8 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 return;
             }
 
-            if (calloutManager.handleBeforeInput(e) || inlineTocManager.handleBeforeInput(e) || footnoteManager.handleBeforeInput(e)) {
+            if (calloutManager.handleBeforeInput(e) || inlineTocManager.handleBeforeInput(e) ||
+                opaqueSourceManager.handleBeforeInput(e) || footnoteManager.handleBeforeInput(e)) {
                 return;
             }
 
@@ -22744,6 +22879,9 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             if (!isImeInteractionKeydown(e)) {
                 footnoteManager.normalizeCaret();
                 mathManager.normalizeCaret();
+                if (typeof opaqueSourceManager !== 'undefined') {
+                    opaqueSourceManager.normalizeCaret();
+                }
             }
             codeBlockGapManager.reconcile(window.getSelection(), isComposing || compositionUpdateGate.composing);
             // selectionchange is queued by the browser; update before it can
@@ -24785,6 +24923,12 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         editor.addEventListener('click', (e) => {
             const label = e.target && e.target.closest ? e.target.closest('.code-block-language') : null;
             if (label && editor.contains(label) && !label.classList.contains('editing')) {
+                if (label.getAttribute?.('data-front-matter-label') === 'true' ||
+                    label.closest?.('pre')?.hasAttribute('data-mdw-front-matter')) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return;
+                }
                 e.preventDefault();
                 e.stopPropagation();
                 if (typeof label.__startEditing === 'function') {
@@ -24993,6 +25137,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 calloutManager.normalizeCaret();
                 footnoteManager.normalizeCaret();
                 mathManager.normalizeCaret();
+                opaqueSourceManager.normalizeCaret();
                 normalizeCaretInHiddenSourceCodeBlock();
             }
             if (!isUpdating) {
@@ -25191,6 +25336,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         footnoteManager.setup();
         mathManager.setup();
         inlineTocManager.setup();
+        opaqueSourceManager.setup();
         blockObjectSelection.setup();
         toolbarManager.setup();
         tableManager.setup({ notifyChange });
@@ -25776,37 +25922,34 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 if (insertCommandMenu.handleCursorMove(message.direction)) break;
                 if (transcriptPanel.handleCursorMove(message.direction)) break;
                 lastCaretIntentSource = 'keyboard';
+                if (shouldSuppressCommandNav(message.direction)) {
+                    break;
+                }
+                if (codeBlockManager.handleCursorMove?.(message.direction) === 'handled') {
+                    recordCtrlNavHandled(message.direction, true);
+                    break;
+                }
                 if (message.direction === 'up') {
-                    if (shouldSuppressCommandNav('up')) {
-                        break;
-                    }
                     if (moveSlashCommandSelection(-1)) {
                         recordCtrlNavHandled('up', true);
                         break;
                     }
-                    if (!shouldSuppressCommandNav('up')) {
-                        handleVerticalNavigation(() => handleEmacsNavKeydown(createCommandNavEvent('up')), 'up');
-                        deferCaretPlacement(correctCheckboxCursorPosition);
-                    }
+                    handleVerticalNavigation(() => handleEmacsNavKeydown(createCommandNavEvent('up')), 'up');
+                    deferCaretPlacement(correctCheckboxCursorPosition);
                 }
                 if (message.direction === 'right') {
-                    if (shouldSuppressCommandNav('right')) {
-                        break;
-                    }
                     handleEmacsNavKeydown(createCommandNavEvent('right'));
                 }
                 if (message.direction === 'down') {
-                    if (shouldSuppressCommandNav('down')) {
-                        break;
-                    }
                     if (moveSlashCommandSelection(1)) {
                         recordCtrlNavHandled('down', true);
                         break;
                     }
-                    if (!shouldSuppressCommandNav('down')) {
-                        handleVerticalNavigation(() => handleEmacsNavKeydown(createCommandNavEvent('down')), 'down');
-                        deferCaretPlacement(correctCheckboxCursorPosition);
-                    }
+                    handleVerticalNavigation(() => handleEmacsNavKeydown(createCommandNavEvent('down')), 'down');
+                    deferCaretPlacement(correctCheckboxCursorPosition);
+                }
+                if (message.direction === 'left') {
+                    handleEmacsNavKeydown(createCommandNavEvent('left'));
                 }
                 if (searchCloseSelection) {
                     revealCaretAfterKeyboardNavigation();

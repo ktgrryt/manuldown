@@ -15,7 +15,7 @@ function sourceSignature(node: any): string {
     for (const key of ['data-mdw-toc', 'data-mdw-footnote-definition', 'data-mdw-footnote-ref']) {
         if (node.hasAttribute(key)) { return `${key}:${node.getAttribute(key)}`; }
     }
-    const attributes = ['src', 'href', 'alt', 'data-mdw-math', 'data-mdw-opaque-kind'];
+    const attributes = ['src', 'href', 'alt', 'data-mdw-math', 'data-mdw-opaque-kind', 'data-mdw-front-matter'];
     return `${node.tagName}(${attributes.map(key => node.getAttribute(key) || '').join('|')})[${Array.from(node.childNodes, sourceSignature).join('')}]`;
 }
 

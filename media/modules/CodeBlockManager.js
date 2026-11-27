@@ -18,10 +18,16 @@ function codeBlockToolbarIcon(name) {
 }
 
 export class CodeBlockManager {
-    constructor(editor, cursorManager = null, vscodeApi = null) {
+    constructor(editor, cursorManager = null, vscodeApi = null, options = {}) {
         this.editor = editor;
         this.cursorManager = cursorManager;
         this.vscode = vscodeApi;
+        this.shouldSuppressKeydownNav = typeof options.shouldSuppressKeydownNav === 'function'
+            ? options.shouldSuppressKeydownNav
+            : null;
+        this.recordCtrlNavHandled = typeof options.recordCtrlNavHandled === 'function'
+            ? options.recordCtrlNavHandled
+            : null;
         this.SUPPORTED_LANGUAGES = [
             'javascript', 'typescript', 'python', 'java', 'c', 'cpp', 'csharp',
             'php', 'ruby', 'go', 'rust', 'swift', 'kotlin', 'scala',
@@ -796,7 +802,12 @@ export class CodeBlockManager {
     _setCopyButtonLabel(button, label) {
         const icon = label === 'Copied!' ? 'success' : label === 'Failed' ? 'error' : label === 'Copying...' ? 'busy' : 'copy';
         const description = label === 'Copy' ? 'Copy source' : label === 'Failed' ? 'Copy failed' : label;
-        button.innerHTML = codeBlockToolbarIcon(icon);
+        const iconEl = button.querySelector?.('.code-block-toolbar-icon');
+        if (iconEl && iconEl.parentElement === button) {
+            iconEl.className = `code-block-toolbar-icon md-icon md-icon--${CODE_BLOCK_TOOLBAR_ICONS[icon]}`;
+        } else {
+            button.innerHTML = codeBlockToolbarIcon(icon);
+        }
         button.setAttribute('aria-label', description);
         button.title = description;
     }
@@ -1479,6 +1490,179 @@ export class CodeBlockManager {
         }
     }
 
+    _isMacPlatform() {
+        if (typeof navigator !== 'undefined' && typeof navigator.platform === 'string') {
+            return navigator.platform.toUpperCase().indexOf('MAC') >= 0;
+        }
+        return !!this._isMac;
+    }
+
+    _getToolbarNavDirection(e) {
+        if (!e || e.isComposing || e.shiftKey || e.metaKey || e.altKey) {
+            return null;
+        }
+        if (!e.ctrlKey) {
+            if (e.key === 'ArrowUp') return { direction: 'up', isCtrlNav: false };
+            if (e.key === 'ArrowDown') return { direction: 'down', isCtrlNav: false };
+            if (e.key === 'ArrowLeft') return { direction: 'left', isCtrlNav: false };
+            if (e.key === 'ArrowRight') return { direction: 'right', isCtrlNav: false };
+            return null;
+        }
+        if (!this._isMacPlatform()) {
+            return null;
+        }
+        const key = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+        const code = typeof e.code === 'string' ? e.code.toLowerCase() : '';
+        const keyCode = typeof e.keyCode === 'number'
+            ? e.keyCode
+            : (typeof e.which === 'number' ? e.which : null);
+        if (key === 'p' || code === 'keyp' || keyCode === 80) return { direction: 'up', isCtrlNav: true };
+        if (key === 'n' || code === 'keyn' || keyCode === 78) return { direction: 'down', isCtrlNav: true };
+        if (key === 'b' || code === 'keyb' || keyCode === 66) return { direction: 'left', isCtrlNav: true };
+        if (key === 'f' || code === 'keyf' || keyCode === 70) return { direction: 'right', isCtrlNav: true };
+        return null;
+    }
+
+    _placeCaretAtCodeStart(pre) {
+        const code = pre?.querySelector?.('code');
+        const selection = typeof window !== 'undefined' && typeof window.getSelection === 'function'
+            ? window.getSelection()
+            : null;
+        if (!code || !selection) return false;
+        if (typeof this.editor.focus === 'function') {
+            try {
+                this.editor.focus({ preventScroll: true });
+            } catch (_focusError) {
+                this.editor.focus();
+            }
+        }
+        this.editor.querySelectorAll('.code-block-language.nav-selected').forEach(label => {
+            label.classList.remove('nav-selected');
+        });
+        if (this.cursorManager && typeof this.cursorManager.setCodeBlockCursorOffset === 'function' &&
+            this.cursorManager.setCodeBlockCursorOffset(code, selection, 0)) {
+            return true;
+        }
+        const showText = typeof NodeFilter !== 'undefined' ? NodeFilter.SHOW_TEXT : 4;
+        const firstText = typeof document !== 'undefined' && typeof document.createTreeWalker === 'function'
+            ? document.createTreeWalker(code, showText, null).nextNode()
+            : null;
+        const range = document.createRange();
+        range.setStart(firstText || code, 0);
+        range.collapse(true);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        return true;
+    }
+
+    _selectLanguageLabelForToolbar(langLabel) {
+        const selection = typeof window !== 'undefined' && typeof window.getSelection === 'function'
+            ? window.getSelection()
+            : null;
+        if (!langLabel || !selection) return false;
+        if (typeof this.editor.focus === 'function') {
+            try {
+                this.editor.focus({ preventScroll: true });
+            } catch (_focusError) {
+                this.editor.focus();
+            }
+        }
+        const range = document.createRange();
+        range.selectNode(langLabel);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        langLabel.classList.add('nav-selected');
+        return true;
+    }
+
+    _navigateToolbarAction(pre, toolbar, button, direction) {
+        if (!pre || !toolbar || !button) return null;
+        const langLabel = toolbar.querySelector('.code-block-language');
+        const actionGroup = toolbar.querySelector('.code-block-actions');
+        const isFrontMatter = pre.hasAttribute('data-mdw-front-matter');
+        const menu = button.closest?.('[role="menu"]');
+
+        if (menu && !menu.hidden) {
+            if (direction === 'up' || direction === 'down') {
+                const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
+                if (!items.length) return 'handled';
+                const index = items.indexOf(document.activeElement);
+                const base = index < 0 ? 0 : index;
+                const next = (base + (direction === 'down' ? 1 : -1) + items.length) % items.length;
+                items[next].focus({ preventScroll: true });
+                return 'handled';
+            }
+            if (direction === 'left' || direction === 'right') {
+                const toggle = this.mermaidExportMenu?.toggle || toolbar.querySelector('.code-block-download-btn');
+                this._closeMermaidExportMenu(false);
+                if (!toggle || !actionGroup) return 'handled';
+                return this._navigateToolbarAction(pre, toolbar, toggle, direction);
+            }
+            return null;
+        }
+
+        if (direction === 'up' || direction === 'down') {
+            if (this.mermaidExportMenu?.pre === pre) {
+                this._closeMermaidExportMenu(false);
+            }
+            if (langLabel && this._selectLanguageLabelForToolbar(langLabel)) {
+                return 'vertical';
+            }
+            return null;
+        }
+
+        if (direction === 'left' || direction === 'right') {
+            if (!actionGroup) return null;
+            const buttons = Array.from(actionGroup.querySelectorAll('button:not([role="menuitem"])'))
+                .filter(action => !action.disabled);
+            const index = buttons.indexOf(button);
+            if (index < 0) return null;
+            if (direction === 'left' && index === 0) {
+                if (isFrontMatter) {
+                    this._placeCaretAtCodeStart(pre);
+                } else {
+                    this._selectLanguageLabelForToolbar(langLabel);
+                }
+                return 'handled';
+            }
+            const next = buttons[index + (direction === 'right' ? 1 : -1)];
+            if (next) {
+                this.focusCodeBlockAction(pre, next);
+            }
+            return 'handled';
+        }
+
+        return null;
+    }
+
+    handleCursorMove(direction) {
+        if (!this.editor || typeof document === 'undefined') return null;
+        const active = document.activeElement;
+        if (!active || !this.editor.contains(active)) return null;
+        const toolbar = active.closest?.('.code-block-toolbar');
+        if (!toolbar) return null;
+        const pre = toolbar.closest?.('pre');
+        if (!pre) return null;
+
+        const button = active.closest?.('button');
+        if (button) {
+            return this._navigateToolbarAction(pre, toolbar, button, direction);
+        }
+
+        const langLabel = active.closest?.('.code-block-language');
+        if (langLabel && !langLabel.classList.contains('editing') && !pre.hasAttribute('data-mdw-front-matter')) {
+            if (direction === 'right') {
+                if (this.focusCodeBlockAction(pre)) return 'handled';
+            }
+            if (direction === 'up' || direction === 'down' || direction === 'left') {
+                if (this._selectLanguageLabelForToolbar(langLabel)) {
+                    return direction === 'left' ? 'bubble' : 'vertical';
+                }
+            }
+        }
+        return null;
+    }
+
     focusCodeBlockAction(pre, button = pre?.querySelector('.code-block-actions button')) {
         if (!button || button.disabled || !this.editor.contains(button)) return false;
         button.focus({ preventScroll: true });
@@ -1496,14 +1680,29 @@ export class CodeBlockManager {
      * @param {string} language - 言語名
      */
     addCodeBlockControls(pre, language) {
-        const isMermaid = this._isMermaidLanguage(language);
-        const isMath = this._isMathLanguage(language);
-        const isHtml = this._isHtmlLanguage(language);
+        const frontMatterFormat = pre.getAttribute('data-mdw-front-matter');
+        const isFrontMatter = frontMatterFormat === 'yaml' || frontMatterFormat === 'toml';
+        const isMermaid = !isFrontMatter && this._isMermaidLanguage(language);
+        const isMath = !isFrontMatter && this._isMathLanguage(language);
+        const isHtml = !isFrontMatter && this._isHtmlLanguage(language);
         if (this.mermaidExportMenu?.pre === pre) this._closeMermaidExportMenu();
 
         // 既存のコントロールを削除
         const existingToolbar = pre.querySelector('.code-block-toolbar');
+        let focusedActionSelector = null;
         if (existingToolbar) {
+            const activeElement = typeof document !== 'undefined' ? document.activeElement : null;
+            if (activeElement && existingToolbar.contains(activeElement)) {
+                const focusedButton = activeElement.closest?.('button');
+                if (focusedButton) {
+                    for (const cls of ['code-block-preview-toggle', 'code-block-copy-btn', 'code-block-download-btn', 'code-block-expand-btn']) {
+                        if (focusedButton.classList?.contains(cls)) {
+                            focusedActionSelector = `.${cls}`;
+                            break;
+                        }
+                    }
+                }
+            }
             const parent = existingToolbar.parentNode;
             if (parent) {
                 parent.removeChild(existingToolbar);
@@ -1533,9 +1732,17 @@ export class CodeBlockManager {
         // 言語ラベルを追加（常に作成、空でも）
         const langLabel = document.createElement('span');
         langLabel.className = 'code-block-language';
-        langLabel.textContent = language || 'plaintext';
-        langLabel.title = 'Click to change language';
-        langLabel.tabIndex = 0;
+        if (isFrontMatter) {
+            langLabel.textContent = frontMatterFormat === 'toml' ? 'Front Matter (TOML)' : 'Front Matter (YAML)';
+            langLabel.setAttribute('data-front-matter-label', 'true');
+            langLabel.addEventListener('mousedown', (e) => {
+                e.preventDefault();
+            });
+        } else {
+            langLabel.textContent = language || 'plaintext';
+            langLabel.title = 'Click to change language';
+            langLabel.tabIndex = 0;
+        }
         
         // サジェストドロップダウンを作成
         const suggestionBox = document.createElement('div');
@@ -1707,17 +1914,7 @@ export class CodeBlockManager {
             };
 
             const moveCursorToCodeStart = () => {
-                const codeBlock = pre.querySelector('code');
-                if (!codeBlock) return;
-                const selection = window.getSelection();
-                if (!selection) return;
-                const textNode = document.createTreeWalker(codeBlock, NodeFilter.SHOW_TEXT, null).nextNode();
-                const targetNode = textNode || codeBlock;
-                const range = document.createRange();
-                range.setStart(targetNode, 0);
-                range.collapse(true);
-                selection.removeAllRanges();
-                selection.addRange(range);
+                this._placeCaretAtCodeStart(pre);
             };
 
             // ブラー（編集終了）を処理
@@ -1845,18 +2042,37 @@ export class CodeBlockManager {
             return editingInput;
         };
 
-        langLabel.__startEditing = beginEditing;
-        langLabel.__setEditingText = (text) => setEditingInputValue(text);
+        if (!isFrontMatter) {
+            langLabel.__startEditing = beginEditing;
+            langLabel.__setEditingText = (text) => setEditingInputValue(text);
+        }
 
         langLabel.addEventListener('keydown', (e) => {
             if (langLabel.classList.contains('editing')) {
                 return;
             }
 
-            if (e.key === 'ArrowRight' && !e.isComposing &&
-                !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && this.focusCodeBlockAction(pre)) {
-                e.preventDefault();
-                e.stopPropagation();
+            const nav = this._getToolbarNavDirection(e);
+            if (nav) {
+                if (nav.isCtrlNav && this.shouldSuppressKeydownNav?.(nav.direction)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return;
+                }
+                if (nav.direction === 'right' && this.focusCodeBlockAction(pre)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (nav.isCtrlNav) this.recordCtrlNavHandled?.('right', false);
+                    return;
+                }
+                if ((nav.direction === 'up' || nav.direction === 'down' || nav.direction === 'left') &&
+                    !isFrontMatter && this._selectLanguageLabelForToolbar(langLabel)) {
+                    // Restore editor focus + label selection and let the editor handle navigation.
+                    return;
+                }
+            }
+
+            if (isFrontMatter) {
                 return;
             }
 
@@ -1877,6 +2093,9 @@ export class CodeBlockManager {
         });
 
         langLabel.addEventListener('click', (e) => {
+            if (isFrontMatter) {
+                return;
+            }
             beginEditing(e);
         });
         
@@ -1969,6 +2188,7 @@ export class CodeBlockManager {
                 return;
             }
 
+            const wasFocused = typeof document !== 'undefined' && document.activeElement === copyBtn;
             try {
                 setCopyButtonLabel('Copying...');
                 await this._writeTextToClipboard(this._getCodeBlockText(code));
@@ -1976,6 +2196,11 @@ export class CodeBlockManager {
             } catch (error) {
                 console.error('Failed to copy:', error);
                 setCopyButtonLabel('Failed', 2000);
+            } finally {
+                if (wasFocused && this.editor.contains(copyBtn) &&
+                    (!document.activeElement || document.activeElement === document.body)) {
+                    this.focusCodeBlockAction(pre, copyBtn);
+                }
             }
         });
         actionGroup.appendChild(copyBtn);
@@ -2039,15 +2264,26 @@ export class CodeBlockManager {
                     event.preventDefault();
                     event.stopPropagation();
                     this._closeMermaidExportMenu(true);
-                } else if (!menu.hidden && menu.contains(event.target) &&
-                    ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
-                    const index = items.indexOf(document.activeElement);
-                    const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 :
-                        (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-                    items[next].focus({ preventScroll: true });
+                } else if (!menu.hidden && menu.contains(event.target)) {
+                    const nav = this._getToolbarNavDirection(event);
+                    const isMenuMove = ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) ||
+                        (nav && (nav.direction === 'up' || nav.direction === 'down'));
+                    if (isMenuMove) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (nav?.isCtrlNav && this.shouldSuppressKeydownNav?.(nav.direction)) {
+                            return;
+                        }
+                        const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
+                        const index = items.indexOf(document.activeElement);
+                        const base = index < 0 ? 0 : index;
+                        const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 :
+                            (base + ((event.key === 'ArrowDown' || nav?.direction === 'down') ? 1 : -1) + items.length) % items.length;
+                        items[next].focus({ preventScroll: true });
+                        if (nav?.isCtrlNav) {
+                            this.recordCtrlNavHandled?.(nav.direction, false);
+                        }
+                    }
                 }
             });
             download.appendChild(downloadBtn);
@@ -2070,45 +2306,51 @@ export class CodeBlockManager {
 
         toolbar.appendChild(actionGroup);
 
-        const selectLanguageLabel = () => {
-            const selection = window.getSelection();
-            if (!selection) return false;
-            this.editor.focus({ preventScroll: true });
-            const range = document.createRange();
-            range.selectNode(langLabel);
-            selection.removeAllRanges();
-            selection.addRange(range);
-            langLabel.classList.add('nav-selected');
-            return true;
-        };
-
         toolbar.addEventListener('keydown', (e) => {
-            const button = e.target.closest?.('button');
+            const button = e.target.closest?.('button') ||
+                (typeof document !== 'undefined' && toolbar.contains(document.activeElement)
+                    ? document.activeElement.closest?.('button')
+                    : null);
             if (!button) return;
-            if (!e.isComposing && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey &&
-                (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
-                !button.closest('[role="menu"]') && selectLanguageLabel()) {
-                // Continue through the editor's existing vertical navigation,
-                // which also restores caret focus and reveals its destination.
+
+            if (e.key === 'Escape' && !e.isComposing && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey &&
+                !button.closest('[role="menu"]')) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (isFrontMatter) {
+                    this._placeCaretAtCodeStart(pre);
+                } else {
+                    this._selectLanguageLabelForToolbar(langLabel);
+                }
                 return;
             }
+
+            const nav = this._getToolbarNavDirection(e);
+            if (nav) {
+                if (nav.isCtrlNav && this.shouldSuppressKeydownNav?.(nav.direction)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return;
+                }
+                const result = this._navigateToolbarAction(pre, toolbar, button, nav.direction);
+                if (result === 'vertical') {
+                    // Continue through the editor's existing vertical navigation,
+                    // which also restores caret focus and reveals its destination.
+                    return;
+                }
+                if (result === 'handled') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (nav.isCtrlNav) {
+                        this.recordCtrlNavHandled?.(nav.direction, false);
+                    }
+                    return;
+                }
+            }
+
             // Preserve native Enter/Space activation and Tab focus movement,
             // while keeping toolbar keys out of the editor's text handlers.
             e.stopPropagation();
-            if (e.isComposing || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey ||
-                (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
-
-            const buttons = Array.from(actionGroup.querySelectorAll('button:not([role="menuitem"])'))
-                .filter(action => !action.disabled);
-            const index = buttons.indexOf(button);
-            if (index < 0) return;
-            e.preventDefault();
-            if (e.key === 'ArrowLeft' && index === 0) {
-                selectLanguageLabel();
-            } else {
-                const next = buttons[index + (e.key === 'ArrowRight' ? 1 : -1)];
-                if (next) this.focusCodeBlockAction(pre, next);
-            }
         });
         
         // ツールバーをpreの先頭に挿入
@@ -2133,6 +2375,13 @@ export class CodeBlockManager {
             this._setHtmlView(pre, this._getHtmlView(pre));
             const code = pre.querySelector('code');
             if (code) this._renderHtmlPreview(pre, code);
+        }
+
+        if (focusedActionSelector) {
+            const replacement = toolbar.querySelector(focusedActionSelector);
+            if (replacement) {
+                this.focusCodeBlockAction(pre, replacement);
+            }
         }
     }
 

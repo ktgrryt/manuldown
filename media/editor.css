@@ -932,6 +932,16 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
     position: relative;
 }
 
+/* Non-editable header label for document metadata (YAML / TOML front matter). */
+#editor pre.mdw-front-matter .code-block-language[data-front-matter-label="true"] {
+    cursor: default;
+    user-select: none;
+}
+
+#editor pre.mdw-front-matter .code-block-language[data-front-matter-label="true"]:hover {
+    background: transparent;
+}
+
 /* Source forms that cannot be edited losslessly by the WYSIWYG DOM stay
    visible and copyable, but are intentionally read-only. */
 #editor pre.mdw-opaque-source {
@@ -942,6 +952,15 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
 
 #editor code.mdw-opaque-source {
     cursor: default;
+}
+
+#editor code.mdw-opaque-source.md-opaque-selected,
+#editor a[data-mdw-opaque-kind].md-opaque-selected,
+#editor a[data-mdw-reference-label].md-opaque-selected {
+    outline: 1px solid var(--vscode-focusBorder, #007fd4);
+    outline-offset: 1px;
+    border-radius: 2px;
+    background-color: var(--vscode-editor-selectionBackground, #add6ff);
 }
 
 /* One header layout for code, formulas and diagrams, including narrow panes. */

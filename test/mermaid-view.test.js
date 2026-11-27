@@ -654,3 +654,101 @@ test('restoring a source selection reveals HTML without leaving it hidden behind
     assert.equal(f.pre.querySelector('.code-block-preview-toggle').getAttribute('aria-checked'), 'false');
     assert.ok(!f.pre.querySelector('iframe'));
 });
+
+test('Mac Ctrl navigation, host cursorMove, and Escape exit focused code/Mermaid toolbar buttons after Enter', async t => {
+    const f = await fixture(t);
+    const label = f.pre.querySelector('.code-block-language');
+    const toggle = f.pre.querySelector('.code-block-preview-toggle');
+    const copy = f.pre.querySelector('.code-block-copy-btn');
+    const download = f.pre.querySelector('.code-block-download-btn');
+    const expand = f.pre.querySelector('.code-block-expand-btn');
+    const menu = f.pre.querySelector('.code-block-export-menu');
+    f.document.createRange = () => ({
+        selectNode(node) { this.selectedNode = node; },
+        setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
+        collapse() {},
+    });
+    const writes = [];
+    f.manager._writeTextToClipboard = async text => writes.push(text);
+    const recorded = [];
+    f.manager.recordCtrlNavHandled = (direction, fromCommand) => recorded.push({ direction, fromCommand });
+
+    // Move across Mermaid actions using Mac Ctrl+F / Ctrl+B and host cursorMove.
+    f.dispatch(label, 'keydown', { key: 'f', ctrlKey: true });
+    assert.equal(f.focused, toggle);
+    assert.equal(f.manager.handleCursorMove('right'), 'handled');
+    assert.equal(f.focused, copy);
+
+    // Activate copy button with Enter + click; button stays focused and icon updates in place.
+    const iconSpanBefore = copy.querySelector('.code-block-toolbar-icon');
+    assert.equal(f.dispatch(copy, 'keydown', { key: 'Enter' }).defaultPrevented, false);
+    f.dispatch(copy, 'click');
+    await Promise.resolve();
+    assert.deepEqual(writes, ['graph TD\nA-->B']);
+    assert.equal(copy.querySelector('.code-block-toolbar-icon'), iconSpanBefore);
+    assert.equal(f.focused, copy);
+
+    // Ctrl+P / Ctrl+N select the language label and bubble to editor vertical navigation.
+    const bubbled = [];
+    f.editor.addEventListener('keydown', event => bubbled.push(event.key));
+    const ctrlN = f.dispatch(copy, 'keydown', { key: 'n', ctrlKey: true });
+    assert.equal(ctrlN.defaultPrevented, false);
+    assert.equal(f.focused, f.editor);
+    assert.equal(f.range.selectedNode, label);
+    assert.equal(bubbled.at(-1), 'n');
+
+    // Host cursorMove up/down also restores label selection and signals vertical navigation.
+    f.manager.focusCodeBlockAction(f.pre, copy);
+    assert.equal(f.manager.handleCursorMove('up'), 'vertical');
+    assert.equal(f.focused, f.editor);
+    assert.equal(f.range.selectedNode, label);
+
+    // Open Download menu with Enter, navigate items with Ctrl+N, and exit horizontally with ArrowRight.
+    f.manager.focusCodeBlockAction(f.pre, download);
+    f.dispatch(download, 'click');
+    assert.equal(menu.hidden, false);
+    assert.equal(f.focused.getAttribute('data-format'), 'png');
+    f.dispatch(f.focused, 'keydown', { key: 'n', ctrlKey: true });
+    assert.equal(f.focused.getAttribute('data-format'), 'svg');
+    f.dispatch(f.focused, 'keydown', { key: 'ArrowRight' });
+    assert.equal(menu.hidden, true);
+    assert.equal(f.focused, expand);
+
+    // Escape exits toolbar back to the language label.
+    const esc = f.dispatch(expand, 'keydown', { key: 'Escape' });
+    assert.equal(esc.defaultPrevented, true);
+    assert.equal(f.focused, f.editor);
+    assert.equal(f.range.selectedNode, label);
+    assert.ok(recorded.some(entry => entry.direction === 'right' && entry.fromCommand === false));
+});
+
+test('Front Matter copy button exits into code without selecting the non-editable label, and toolbar rebuild preserves button focus', async t => {
+    const f = await fixture(t, '<pre class="mdw-front-matter" data-mdw-front-matter="yaml"><code class="language-yaml">title: Test\n</code></pre>');
+    const label = f.pre.querySelector('.code-block-language');
+    const copy = f.pre.querySelector('.code-block-copy-btn');
+    f.document.createRange = () => ({
+        selectNode(node) { this.selectedNode = node; },
+        setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
+        collapse() {},
+    });
+    f.manager.focusCodeBlockAction(f.pre, copy);
+
+    // Rebuilding controls while copy button is focused preserves focus on the replacement copy button.
+    f.manager.addCodeBlockControls(f.pre, 'yaml');
+    const rebuiltCopy = f.pre.querySelector('.code-block-copy-btn');
+    assert.notEqual(rebuiltCopy, copy);
+    assert.equal(f.focused, rebuiltCopy);
+
+    // ArrowLeft and Escape exit into YAML code without adding nav-selected to the Front Matter label.
+    f.dispatch(rebuiltCopy, 'keydown', { key: 'ArrowLeft' });
+    assert.equal(f.focused, f.editor);
+    assert.equal(f.pre.querySelector('.code-block-language').classList.contains('nav-selected'), false);
+    assert.equal(f.pre.querySelector('code').contains(f.range.startContainer), true);
+
+    f.manager.focusCodeBlockAction(f.pre, rebuiltCopy);
+    f.dispatch(rebuiltCopy, 'keydown', { key: 'Escape' });
+    assert.equal(f.focused, f.editor);
+    assert.equal(f.pre.querySelector('.code-block-language').classList.contains('nav-selected'), false);
+    assert.equal(f.pre.querySelector('code').contains(f.range.startContainer), true);
+    assert.equal(label.getAttribute('data-front-matter-label'), 'true');
+});

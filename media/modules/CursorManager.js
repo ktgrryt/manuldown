@@ -618,7 +618,7 @@ export class CursorManager {
     }
 
     _selectCodeBlockLanguageLabel(pre, selection) {
-        if (!pre || pre.tagName !== 'PRE') {
+        if (!pre || pre.tagName !== 'PRE' || pre.hasAttribute('data-mdw-front-matter')) {
             return false;
         }
         const label = pre.querySelector('.code-block-language');
@@ -673,7 +673,9 @@ export class CursorManager {
         if (!block || block.nodeType !== Node.ELEMENT_NODE) {
             return null;
         }
-        if (block.tagName === 'CODE') return this.domUtils.getParentElement(block, 'PRE') ? null : block;
+        if (block.tagName === 'CODE') {
+            return this._isNavigationExcludedElement(block) || this.domUtils.getParentElement(block, 'PRE') ? null : block;
+        }
         if (!this.domUtils.isBlockElement(block) && !INLINE_CODE_WRAPPER_TAGS.has(block.tagName)) return null;
         const children = Array.from(block.childNodes || []);
         for (const child of children) {
@@ -781,7 +783,9 @@ export class CursorManager {
         if (!block || block.nodeType !== Node.ELEMENT_NODE) {
             return null;
         }
-        if (block.tagName === 'CODE') return this.domUtils.getParentElement(block, 'PRE') ? null : block;
+        if (block.tagName === 'CODE') {
+            return this._isNavigationExcludedElement(block) || this.domUtils.getParentElement(block, 'PRE') ? null : block;
+        }
         if (!this.domUtils.isBlockElement(block) && !INLINE_CODE_WRAPPER_TAGS.has(block.tagName)) return null;
         const children = Array.from(block.childNodes || []);
         for (let i = children.length - 1; i >= 0; i--) {
@@ -877,7 +881,7 @@ export class CursorManager {
         const insideCode = this.domUtils.getParentElement(node, 'CODE');
         const previous = node.childNodes[range.startOffset - 1];
         const code = insideCode || (previous?.tagName === 'CODE' ? previous : null);
-        if (!code || this.domUtils.getParentElement(code, 'PRE')) return;
+        if (!code || this._isNavigationExcludedElement(code) || this.domUtils.getParentElement(code, 'PRE')) return;
 
         if (insideCode) {
             const position = this._getInlineCodeCursorInfo(range, code);
@@ -9407,7 +9411,7 @@ export class CursorManager {
             ? caret.startContainer : caret.startContainer.parentElement;
         const block = element?.closest('p, div, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, pre');
         if (!block || block === this.editor || !this.editor.contains(block) || block.tagName === 'PRE' ||
-            !block.querySelector('span[data-mdw-math]')) return false;
+            !block.querySelector('span[data-mdw-math], .mdw-opaque-source, [data-mdw-opaque-kind], [data-mdw-reference-label]')) return false;
 
         const boundary = (node, before) => {
             const result = document.createRange();
