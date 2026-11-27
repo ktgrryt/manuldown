@@ -6,6 +6,23 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-11-27
+
+### Added
+- Local audio transcription for microphone and system audio with side-panel transcript UI, workspace transcript storage, configurable directories, recording badges, and keyboard workflows (`/record`).
+- Unused image cleanup with an in-editor review popup and configurable image/transcript directories and date formats (`manulDown.dateFormat`).
+- Editable YAML/TOML front matter blocks, smooth cursor navigation across opaque raw HTML, and keyboard navigation for code block / Mermaid / Front Matter toolbars.
+
+### Changed
+- Limit quotations to a single level and merge split blockquotes automatically.
+- Improve PDF preview refresh synchronization, add a layout reset control, and simplify the toolbar UI.
+
+### Fixed
+- Prevent save-sync livelocks and false sync errors, harden image MIME/scheme/nonce security, isolate global editor associations, and scope keybindings away from inputs and terminals.
+- Fix Markdown roundtrip fidelity and eliminate ReDoS risks across inline math, multi-line HTML comments, reference definitions, table cell line breaks/checkboxes, empty code blocks, adjacent emphasis, and underscores inside code/math.
+- Preserve URLs verbatim when pasting indented or quoted fenced code blocks, multi-backtick code spans, HTML clipboard `<pre>`/`<code>` blocks, or into `<pre>`-level carets.
+- Improve Undo/Redo, IME composition, search bar, image resize cancellation, Mermaid/table/footnote/list editing, HTML/PDF/Word export guards, and transcription process lifecycle and auto-save handling.
+
 ## [2.4.5] - 2026-11-21
 
 ### Changed
