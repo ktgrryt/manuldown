@@ -7,6 +7,7 @@ import { MermaidViewer } from './modules/MermaidViewer.js';
 import { TranscriptPanel } from './modules/TranscriptPanel.js';
 import { resolveDateFormat } from './modules/DateFormat.js';
 import { ToolbarManager } from './modules/ToolbarManager.js';
+import { ImageCleanupDialog } from './modules/ImageCleanupDialog.js';
 import { SearchManager } from './modules/SearchManager.js';
 import { createMarkdownClipboardHtml } from './modules/MarkdownClipboard.js';
 import { createImageClipboardSnapshot, writeImageClipboard } from './modules/ImageClipboard.js';
@@ -1915,6 +1916,32 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     });
     codeBlockManager.setMathRenderer(mathManager);
     const blockObjectSelection = new BlockObjectSelection(editor);
+    const imageCleanupDialog = new ImageCleanupDialog({
+        editor,
+        onConfirm: (requestId, selectedIds) => {
+            vscode.postMessage({
+                type: 'cleanupUnusedImagesResponse',
+                requestId,
+                action: 'confirm',
+                selectedIds,
+            });
+        },
+        onCancel: (requestId) => {
+            vscode.postMessage({
+                type: 'cleanupUnusedImagesResponse',
+                requestId,
+                action: 'cancel',
+                selectedIds: [],
+            });
+        },
+        onPreview: (requestId, imageId) => {
+            vscode.postMessage({
+                type: 'cleanupUnusedImagesPreview',
+                requestId,
+                imageId,
+            });
+        },
+    });
     const toolbarManager = new ToolbarManager(editor, stateManager, {
         isMac,
         toolbarItems: settingsState.toolbarItems,
@@ -1933,6 +1960,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         onInsertMathBlock: () => insertMathBlock(),
         onTranscribe: event => transcriptPanel.onToolbarClick(event),
         onOpenSettings: () => openManulDownSettings(),
+        onCleanupImages: () => vscode.postMessage({ type: 'cleanupUnusedImages' }),
         onExportHtml: () => vscode.postMessage({ type: 'exportHtml' }),
         onExportPdf: () => vscode.postMessage({ type: 'openPdfPreview' }),
         onExportWord: () => vscode.postMessage({ type: 'exportWord' })
@@ -25459,6 +25487,13 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 break;
             case 'clipboardWriteResult':
                 transcriptPanel.clipboardResult(message);
+                break;
+            case 'openImageCleanupDialog':
+                imageCleanupDialog.open({
+                    requestId: message.requestId,
+                    scopeLabel: message.scopeLabel,
+                    items: message.items,
+                });
                 break;
             case 'init':
                 applySettings(message.settings);

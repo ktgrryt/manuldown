@@ -9,8 +9,8 @@ const exportFormats = new Map([
     ['exportHtml', 'HTML'],
     ['exportWord', 'DOCX'],
 ]);
-const documentCommands = new Set(['settings', 'transcribe', 'export', ...exportFormats.keys()]);
-const alwaysVisibleCommands = new Set(['settings', 'export', ...exportFormats.keys()]);
+const documentCommands = new Set(['settings', 'transcribe', 'export', 'cleanupImages', ...exportFormats.keys()]);
+const alwaysVisibleCommands = new Set(['settings', 'export', 'cleanupImages', ...exportFormats.keys()]);
 
 function shouldRefocusEditor(command) {
     return command !== 'table' && command !== 'link' && command !== 'image' && command !== 'footnote' &&
@@ -35,6 +35,7 @@ export class ToolbarManager {
         this.onInsertMathBlock = options.onInsertMathBlock || null;
         this.onTranscribe = options.onTranscribe;
         this.onOpenSettings = options.onOpenSettings || null;
+        this.onCleanupImages = options.onCleanupImages || null;
         this.onExportHtml = options.onExportHtml || null;
         this.onExportWord = options.onExportWord || null;
         this.onExportPdf = options.onExportPdf || null;
@@ -526,6 +527,10 @@ export class ToolbarManager {
         }
         if (command === 'settings') {
             if (this.onOpenSettings) this.onOpenSettings();
+            return;
+        }
+        if (command === 'cleanupImages') {
+            this.onCleanupImages?.();
             return;
         }
 

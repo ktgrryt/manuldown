@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { MarkdownEditorProvider } from './editor/MarkdownEditorProvider';
 import { registerMarkdownImageMover } from './editor/MarkdownImageMover';
+import { runUnusedImageCleanup } from './editor/MarkdownImageCleanup';
 import { migrateTranscriptionModel } from './transcription/Controller';
 
 const MARKDOWN_ASSOCIATION_PROMPT_KEY = 'manulDown.markdownAssociationPromptShown';
@@ -62,7 +63,48 @@ export function activate(context: vscode.ExtensionContext) {
     );
     context.subscriptions.push(
         vscode.commands.registerCommand('manulDown.downloadTranscriptionModel', () => provider.getTranscriptionController().manageConfiguredModel('download')),
-        vscode.commands.registerCommand('manulDown.deleteTranscriptionModel', () => provider.getTranscriptionController().manageConfiguredModel('delete'))
+        vscode.commands.registerCommand('manulDown.deleteTranscriptionModel', () => provider.getTranscriptionController().manageConfiguredModel('delete')),
+        vscode.commands.registerCommand(
+            'manulDown.cleanupUnusedImages',
+            async (resource?: vscode.Uri, selectedResources?: vscode.Uri[]) => {
+                const beforeScan = () => provider.syncOpenEditors();
+                const uris = Array.isArray(selectedResources) && selectedResources.length > 0
+                    ? selectedResources.filter((item): item is vscode.Uri => item instanceof vscode.Uri)
+                    : resource instanceof vscode.Uri
+                        ? [resource]
+                        : [];
+                if (uris.length > 0) {
+                    await runUnusedImageCleanup({ kind: 'selection', uris }, { beforeScan });
+                    return;
+                }
+                const activeTab = vscode.window.tabGroups.activeTabGroup.activeTab;
+                const input = activeTab?.input;
+                if (input instanceof vscode.TabInputCustom && input.viewType === MANULDOWN_EDITOR_VIEW_TYPE) {
+                    if (await provider.runUnusedImageCleanupInEditor(input.uri)) {
+                        return;
+                    }
+                    await runUnusedImageCleanup({ kind: 'document', uri: input.uri }, { beforeScan });
+                    return;
+                }
+                if (vscode.window.activeTextEditor?.document.languageId === 'markdown') {
+                    await runUnusedImageCleanup(
+                        { kind: 'document', uri: vscode.window.activeTextEditor.document.uri },
+                        { beforeScan }
+                    );
+                    return;
+                }
+                await runUnusedImageCleanup({ kind: 'workspace' }, { beforeScan });
+            }
+        ),
+        vscode.commands.registerCommand(
+            'manulDown.cleanupUnusedImagesInWorkspace',
+            async () => {
+                await runUnusedImageCleanup(
+                    { kind: 'workspace' },
+                    { beforeScan: () => provider.syncOpenEditors() }
+                );
+            }
+        )
     );
 
     // Register command to open with WYSIWYG editor

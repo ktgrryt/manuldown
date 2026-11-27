@@ -95,7 +95,8 @@ body.toc-resizing {
 .math-popover,
 .slash-command-menu,
 .search-bar,
-.md-table-dialog {
+.md-table-dialog,
+.md-image-cleanup-dialog {
     background: var(--md-ui-surface);
     color: var(--md-ui-foreground);
     border: 1px solid var(--md-ui-border);
@@ -894,6 +895,239 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
 .md-table-dialog-btn.secondary {
     background: var(--vscode-button-secondaryBackground);
     color: var(--vscode-button-secondaryForeground);
+}
+
+/* Unused image cleanup confirmation dialog */
+.md-image-cleanup-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.35);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    z-index: 2000;
+}
+
+.md-image-cleanup-dialog {
+    display: flex;
+    flex-direction: column;
+    width: min(460px, 100%);
+    max-height: min(520px, calc(100vh - 32px));
+    padding: 16px;
+    gap: 10px;
+}
+
+.md-image-cleanup-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.md-image-cleanup-title {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--md-ui-foreground);
+}
+
+.md-image-cleanup-prompt {
+    margin: 0;
+    font-size: 12px;
+    color: var(--md-ui-muted);
+}
+
+.md-image-cleanup-summary-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 2px;
+    border-bottom: 1px solid var(--md-ui-border);
+    font-size: 11.5px;
+    color: var(--md-ui-muted);
+}
+
+.md-image-cleanup-select-all {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    color: var(--md-ui-foreground);
+    user-select: none;
+}
+
+.md-image-cleanup-summary-text {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+}
+
+.md-image-cleanup-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    overflow-y: auto;
+    min-height: 0;
+    max-height: 300px;
+    padding-right: 2px;
+}
+
+.md-image-cleanup-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px;
+    border-radius: var(--md-ui-radius);
+    transition: background-color 0.1s, opacity 0.1s;
+}
+
+.md-image-cleanup-item:hover {
+    background: var(--md-ui-hover);
+}
+
+.md-image-cleanup-item.is-unchecked {
+    opacity: 0.55;
+}
+
+.md-image-cleanup-item-main {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 1;
+    min-width: 0;
+    cursor: pointer;
+}
+
+.md-image-cleanup-checkbox,
+.md-image-cleanup-select-all input[type="checkbox"] {
+    accent-color: var(--vscode-button-background, #007fd4);
+    margin: 0;
+    flex-shrink: 0;
+    cursor: pointer;
+}
+
+.md-image-cleanup-thumb {
+    width: 44px;
+    height: 44px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    border-radius: var(--md-ui-radius);
+    border: 1px solid var(--md-ui-border);
+    background: var(--vscode-editor-background);
+}
+
+.md-image-cleanup-thumb-img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+}
+
+.md-image-cleanup-thumb-badge {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: var(--md-ui-muted);
+}
+
+.md-image-cleanup-meta {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+    gap: 2px;
+}
+
+.md-image-cleanup-filename {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--md-ui-foreground);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.md-image-cleanup-details {
+    font-size: 11px;
+    color: var(--md-ui-muted);
+    font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.md-image-cleanup-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--md-ui-control-size);
+    height: var(--md-ui-control-size);
+    padding: 0;
+    flex-shrink: 0;
+    border: 1px solid transparent;
+    border-radius: var(--md-ui-radius);
+    background: transparent;
+    color: var(--md-ui-muted);
+    cursor: pointer;
+    transition: background-color 0.1s, color 0.1s;
+}
+
+.md-image-cleanup-icon-btn:hover {
+    background: var(--md-ui-hover);
+    color: var(--md-ui-foreground);
+}
+
+.md-image-cleanup-icon-btn:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
+}
+
+.md-image-cleanup-open-btn {
+    opacity: 0.65;
+}
+
+.md-image-cleanup-item:hover .md-image-cleanup-open-btn,
+.md-image-cleanup-open-btn:focus-visible {
+    opacity: 1;
+}
+
+.md-image-cleanup-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--md-ui-border);
+}
+
+.md-image-cleanup-btn {
+    min-height: var(--md-ui-control-size);
+    padding: 5px 12px;
+    border: 1px solid transparent;
+    transition: background-color 0.1s, color 0.1s, opacity 0.1s;
+}
+
+.md-image-cleanup-btn.secondary:hover {
+    background: var(--vscode-button-secondaryHoverBackground, var(--md-ui-hover));
+}
+
+.md-image-cleanup-btn.danger {
+    background: var(--vscode-inputValidation-errorBackground, rgba(190, 17, 0, 0.2));
+    color: var(--vscode-errorForeground, #f48771);
+    border-color: var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground, #f48771));
+    font-weight: 500;
+}
+
+.md-image-cleanup-btn.danger:hover:not(:disabled) {
+    filter: brightness(1.08);
+}
+
+.md-image-cleanup-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
 }
 
 #editor code:not(pre code) {

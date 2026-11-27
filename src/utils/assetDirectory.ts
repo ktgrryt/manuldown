@@ -227,3 +227,40 @@ export function describeTranscriptScanHints(
 
     return { folderNames: [...folderNames], fixedDirs, scanAllDirs };
 }
+
+export interface WorkspaceImageScanHints {
+    /** Relative folder names to locate anywhere under the workspace (e.g. ["images"]). */
+    folderNames: string[];
+    /** POSIX relative segment paths anchored at the workspace root (e.g. [["assets", "images"]]). */
+    fixedRelativeSegments: string[][];
+    /** True when the configured template has no fixed folder anchor and can save anywhere. */
+    scanAllDirs: boolean;
+}
+
+/**
+ * Derive directory hints for scanning workspace images based on `manulDown.images.directory`.
+ */
+export function describeImageScanHints(settingValue: unknown): WorkspaceImageScanHints {
+    try {
+        const parsed = parseDirectoryTemplate(settingValue, DEFAULT_IMAGES_DIRECTORY, '__doc__');
+        if (parsed.workspaceRelative) {
+            const fixedParts: string[] = [];
+            for (const segment of parsed.segments) {
+                if (segment.includes('__doc__')) {
+                    break;
+                }
+                fixedParts.push(segment);
+            }
+            if (fixedParts.length > 0) {
+                return { folderNames: [], fixedRelativeSegments: [fixedParts], scanAllDirs: false };
+            }
+            return { folderNames: [], fixedRelativeSegments: [], scanAllDirs: true };
+        }
+        if (parsed.leadingFolder) {
+            return { folderNames: [parsed.leadingFolder], fixedRelativeSegments: [], scanAllDirs: false };
+        }
+        return { folderNames: [], fixedRelativeSegments: [], scanAllDirs: true };
+    } catch {
+        return { folderNames: ['images'], fixedRelativeSegments: [], scanAllDirs: false };
+    }
+}

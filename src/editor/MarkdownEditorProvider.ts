@@ -28,6 +28,7 @@ import { CalloutService, isCalloutFormatChange, isCalloutService, isCalloutTypeC
 import { exportHtml } from '../export/HtmlExport';
 import { exportWord } from '../export/WordExport';
 import { PdfPreviewProvider } from '../export/PdfPreviewProvider';
+import { runUnusedImageCleanup, UnusedImageCandidate } from './MarkdownImageCleanup';
 import TurndownService from 'turndown';
 const { createWindow } = require('@mixmark-io/domino');
 const { gfm } = require('turndown-plugin-gfm');
@@ -105,6 +106,12 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     private editorSwitchHandlers = new Map<string, () => Promise<{ selection: EditorTextSelection | null } | null>>();
     private editorSwitchInProgress = false;
     private pendingImageSavePaths = new Set<string>();
+    private readonly pendingImageCleanupRequests = new Map<string, {
+        documentKey: string;
+        candidatesById: Map<string, UnusedImageCandidate>;
+        resolve: (selection: UnusedImageCandidate[] | undefined) => void;
+    }>();
+    private nextImageCleanupRequestId = 0;
     private imagePickerOpen = false;
     private lastActivePanel: vscode.WebviewPanel | null = null;
     private markdownCopyFocusedPanel: vscode.WebviewPanel | null = null;
@@ -1917,6 +1924,55 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                             );
                         }
                         break;
+                    case 'cleanupUnusedImages':
+                        if (
+                            !editorDisposed &&
+                            this.webviewPanels.get(documentKey) === webviewPanel &&
+                            webviewPanel.active
+                        ) {
+                            await this.runUnusedImageCleanupInEditor(document.uri);
+                        }
+                        break;
+                    case 'cleanupUnusedImagesResponse':
+                        {
+                            const requestId = typeof message.requestId === 'string' ? message.requestId : '';
+                            const pending = this.pendingImageCleanupRequests.get(requestId);
+                            if (pending && pending.documentKey === documentKey) {
+                                this.pendingImageCleanupRequests.delete(requestId);
+                                if (message.action === 'confirm' && Array.isArray(message.selectedIds)) {
+                                    const seen = new Set<string>();
+                                    const chosen: UnusedImageCandidate[] = [];
+                                    for (const id of message.selectedIds) {
+                                        if (typeof id !== 'string' || seen.has(id)) { continue; }
+                                        const candidate = pending.candidatesById.get(id);
+                                        if (candidate) {
+                                            seen.add(id);
+                                            chosen.push(candidate);
+                                        }
+                                    }
+                                    pending.resolve(chosen);
+                                } else {
+                                    pending.resolve(undefined);
+                                }
+                            }
+                        }
+                        break;
+                    case 'cleanupUnusedImagesPreview':
+                        {
+                            const requestId = typeof message.requestId === 'string' ? message.requestId : '';
+                            const imageId = typeof message.imageId === 'string' ? message.imageId : '';
+                            const pending = this.pendingImageCleanupRequests.get(requestId);
+                            const candidate = pending && pending.documentKey === documentKey
+                                ? pending.candidatesById.get(imageId)
+                                : undefined;
+                            if (candidate) {
+                                void vscode.commands.executeCommand('vscode.open', candidate.uri, {
+                                    preview: true,
+                                    preserveFocus: true,
+                                });
+                            }
+                        }
+                        break;
                     case 'requestPastedPathLink':
                         {
                             const requestId = typeof message.requestId === 'string'
@@ -2650,6 +2706,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             if (this.editorSwitchHandlers.get(documentKey) === prepareEditorSwitch) {
                 this.editorSwitchHandlers.delete(documentKey);
             }
+            this.cancelPendingImageCleanupRequests(documentKey);
             this.updateMarkdownCopyFocus(webviewPanel, false);
             activePastedPathLinkRequestId = null;
             if (activeWorkspaceLinkRequest) {
@@ -2747,6 +2804,156 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         } finally {
             this.editorSwitchInProgress = false;
         }
+    }
+
+    public async syncOpenEditors(): Promise<boolean> {
+        for (const [key, prepare] of [...this.editorSwitchHandlers.entries()]) {
+            const panel = this.webviewPanels.get(key);
+            if (!panel || !this.initializedPanels.has(panel)) {
+                continue;
+            }
+            const snapshot = await prepare();
+            if (!snapshot) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public async runUnusedImageCleanupInEditor(uri: vscode.Uri): Promise<boolean> {
+        const documentKey = uri.toString();
+        const panel = this.webviewPanels.get(documentKey);
+        if (!panel || !this.initializedPanels.has(panel)) {
+            return false;
+        }
+        await runUnusedImageCleanup(
+            { kind: 'document', uri },
+            {
+                beforeScan: () => this.syncOpenEditors(),
+                confirmSelection: (candidates, scopeLabel) =>
+                    this.confirmUnusedImagesInWebview(documentKey, panel, candidates, scopeLabel),
+            }
+        );
+        return true;
+    }
+
+    private cancelPendingImageCleanupRequests(documentKey: string): void {
+        for (const [requestId, pending] of [...this.pendingImageCleanupRequests.entries()]) {
+            if (pending.documentKey === documentKey) {
+                this.pendingImageCleanupRequests.delete(requestId);
+                pending.resolve(undefined);
+            }
+        }
+    }
+
+    private async buildCleanupThumbnailDataUrl(
+        uri: vscode.Uri,
+        remainingBudget: { bytes: number }
+    ): Promise<string | undefined> {
+        const maxPerFileBytes = 2 * 1024 * 1024;
+        if (!/\.(?:png|jpe?g|gif|bmp|webp|svg|avif|ico)$/i.test(uri.path)) {
+            return undefined;
+        }
+        try {
+            const stat = await vscode.workspace.fs.stat(uri);
+            if ((stat.type & vscode.FileType.File) === 0 || (stat.type & vscode.FileType.SymbolicLink) !== 0) {
+                return undefined;
+            }
+            if (stat.size <= 0 || stat.size > maxPerFileBytes || stat.size > remainingBudget.bytes) {
+                return undefined;
+            }
+            const bytes = await vscode.workspace.fs.readFile(uri);
+            if (bytes.byteLength <= 0 || bytes.byteLength > maxPerFileBytes || bytes.byteLength > remainingBudget.bytes) {
+                return undefined;
+            }
+            remainingBudget.bytes -= bytes.byteLength;
+            const mime = this.getImageMimeTypeFromPath(uri.path);
+            return `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`;
+        } catch {
+            return undefined;
+        }
+    }
+
+    private async confirmUnusedImagesInWebview(
+        documentKey: string,
+        webviewPanel: vscode.WebviewPanel,
+        candidates: readonly UnusedImageCandidate[],
+        scopeLabel: string
+    ): Promise<UnusedImageCandidate[] | undefined> {
+        if (this.webviewPanels.get(documentKey) !== webviewPanel || !this.initializedPanels.has(webviewPanel)) {
+            return undefined;
+        }
+
+        this.cancelPendingImageCleanupRequests(documentKey);
+
+        const requestId = `cleanup-${++this.nextImageCleanupRequestId}-${getNonce()}`;
+        const candidatesById = new Map<string, UnusedImageCandidate>();
+        const multiRoot = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
+        const maxThumbnailCount = 50;
+        const remainingBudget = { bytes: 16 * 1024 * 1024 };
+
+        const items: Array<{
+            id: string;
+            filename: string;
+            location: string;
+            relativePath: string;
+            size: number;
+            thumbnailUrl?: string;
+        }> = [];
+        for (let index = 0; index < candidates.length; index++) {
+            const candidate = candidates[index];
+            const id = `img-${index}`;
+            candidatesById.set(id, candidate);
+            const filename = path.posix.basename(candidate.relativePath);
+            const dir = path.posix.dirname(candidate.relativePath);
+            const dirLabel = dir === '.' ? '' : dir;
+            const location = multiRoot
+                ? (dirLabel ? `${candidate.workspaceName}/${dirLabel}` : candidate.workspaceName)
+                : dirLabel;
+            const thumbnailUrl = index < maxThumbnailCount
+                ? await this.buildCleanupThumbnailDataUrl(candidate.uri, remainingBudget)
+                : undefined;
+            items.push({
+                id,
+                filename,
+                location,
+                relativePath: candidate.relativePath,
+                size: candidate.size,
+                thumbnailUrl,
+            });
+        }
+
+        if (this.webviewPanels.get(documentKey) !== webviewPanel || !this.initializedPanels.has(webviewPanel)) {
+            return undefined;
+        }
+
+        return new Promise<UnusedImageCandidate[] | undefined>(resolve => {
+            this.pendingImageCleanupRequests.set(requestId, {
+                documentKey,
+                candidatesById,
+                resolve,
+            });
+            void Promise.resolve(webviewPanel.webview.postMessage({
+                type: 'openImageCleanupDialog',
+                requestId,
+                scopeLabel,
+                items,
+            })).then(posted => {
+                if (!posted) {
+                    const pending = this.pendingImageCleanupRequests.get(requestId);
+                    if (pending) {
+                        this.pendingImageCleanupRequests.delete(requestId);
+                        pending.resolve(undefined);
+                    }
+                }
+            }, () => {
+                const pending = this.pendingImageCleanupRequests.get(requestId);
+                if (pending) {
+                    this.pendingImageCleanupRequests.delete(requestId);
+                    pending.resolve(undefined);
+                }
+            });
+        });
     }
 
     public async openTextEditor(uri: vscode.Uri): Promise<void> {
@@ -5755,6 +5962,9 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         ${transcription.button}
         <button class="toolbar-btn" data-command="export" data-overflow-only title="Export" hidden>
             Export
+        </button>
+        <button class="toolbar-btn" data-command="cleanupImages" data-overflow-only title="Clean Up Unused Images…" hidden>
+            Clean Up Unused Images…
         </button>
         <div class="toolbar-separator"></div>
         <button class="toolbar-btn" data-command="settings" data-overflow-only title="Settings" hidden>

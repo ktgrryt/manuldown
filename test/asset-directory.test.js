@@ -4,6 +4,7 @@ const path = require('node:path');
 const {
     DEFAULT_IMAGES_DIRECTORY,
     DEFAULT_TRANSCRIPTS_DIRECTORY,
+    describeImageScanHints,
     describeTranscriptScanHints,
     resolveAssetDirectoryNative,
     resolveAssetDirectoryUri,
@@ -87,4 +88,24 @@ test('transcript scan hints adapt to custom directory templates', () => {
 
     const sameDir = describeTranscriptScanHints('.', '/workspace');
     assert.equal(sameDir.scanAllDirs, true);
+});
+
+test('image scan hints adapt to default, custom, workspace-relative, and flat templates', () => {
+    const defaultHints = describeImageScanHints(undefined);
+    assert.deepEqual(defaultHints, { folderNames: ['images'], fixedRelativeSegments: [], scanAllDirs: false });
+
+    const customFolder = describeImageScanHints('assets/${documentName}');
+    assert.deepEqual(customFolder, { folderNames: ['assets'], fixedRelativeSegments: [], scanAllDirs: false });
+
+    const wsFixed = describeImageScanHints('${workspaceFolder}/static/img/${documentName}');
+    assert.deepEqual(wsFixed, { folderNames: [], fixedRelativeSegments: [['static', 'img']], scanAllDirs: false });
+
+    const wsRoot = describeImageScanHints('${workspaceFolder}');
+    assert.deepEqual(wsRoot, { folderNames: [], fixedRelativeSegments: [], scanAllDirs: true });
+
+    const sameDir = describeImageScanHints('.');
+    assert.deepEqual(sameDir, { folderNames: [], fixedRelativeSegments: [], scanAllDirs: true });
+
+    const docFolderOnly = describeImageScanHints('${documentName}');
+    assert.deepEqual(docFolderOnly, { folderNames: [], fixedRelativeSegments: [], scanAllDirs: true });
 });

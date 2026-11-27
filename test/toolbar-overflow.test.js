@@ -8,7 +8,7 @@ const { toolbarItemDefaults } = require('../out/editor/ToolbarItems');
 const source = fs.readFileSync(path.join(__dirname, '..', 'media/modules/ToolbarManager.js'), 'utf8');
 const modulePromise = import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
-async function fixture(t, initialWidth, { withFootnote = false, withToc = false, withExport = false, extraTools = false, toolbarItems } = {}) {
+async function fixture(t, initialWidth, { withFootnote = false, withToc = false, withExport = false, withCleanupImages = false, extraTools = false, toolbarItems } = {}) {
     const window = domino.createWindow(`
         <div class="toolbar">
             <button class="toolbar-btn" data-command="bold" title="Bold (Ctrl+B)">B</button>
@@ -20,6 +20,7 @@ async function fixture(t, initialWidth, { withFootnote = false, withToc = false,
             ${extraTools ? ['link', 'footnote', 'math', 'mathblock'].map(command => `<button class="toolbar-btn" data-command="${command}" title="${command}">${command}</button>`).join('') + '<div class="toolbar-separator"></div>' : ''}
             ${withFootnote || withToc || extraTools ? `<button class="toolbar-btn" data-command="settings" title="Settings"${extraTools ? ' data-overflow-only' : ''}>Settings</button>` : ''}
             ${withExport ? '<button class="toolbar-btn" data-command="export" data-overflow-only title="Export" hidden>Export</button>' : ''}
+            ${withCleanupImages ? '<button class="toolbar-btn" data-command="cleanupImages" data-overflow-only title="Clean Up Unused Images…" hidden>Clean Up Unused Images…</button>' : ''}
             <button class="toolbar-btn toolbar-overflow-toggle" hidden>…</button>
             <div class="toolbar-overflow-menu" hidden></div>
         </div>
@@ -344,5 +345,18 @@ test('Export remains available from the overflow menu on a read-only selection',
     assert.equal(exported, 0);
     f.event('click', f.manager.exportMenu.querySelector('[data-command="exportPdf"]'));
     assert.equal(exported, 1);
+    assert.equal(f.manager.overflowMenu.hidden, true);
+});
+
+test('Clean Up Unused Images stays in the ellipsis menu and invokes its callback without refocusing the editor', async t => {
+    const f = await fixture(t, 2000, { withCleanupImages: true });
+    assert.ok(!f.visible().includes('cleanupImages'));
+    assert.deepEqual(f.overflow(), ['cleanupImages']);
+    assert.equal(f.manager.overflowToggle.hidden, false);
+    let invoked = 0;
+    f.manager.onCleanupImages = () => { invoked++; };
+    f.event('click', f.manager.overflowToggle);
+    f.event('click', f.manager.overflowButtons.get('cleanupImages'));
+    assert.equal(invoked, 1);
     assert.equal(f.manager.overflowMenu.hidden, true);
 });

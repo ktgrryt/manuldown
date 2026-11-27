@@ -30,7 +30,7 @@ Switch between ManulDown and the Markdown source with the code/pencil buttons in
 
 Use the toolbar to format text and insert elements. Buttons that do not fit are available in the **…** menu.
 
-Open **… → Settings** and search for `manulDown.toolbar.items` (**Toolbar: Items**) to choose visible buttons. Changes apply immediately. Hidden tools remain available through slash commands and shortcuts. Export and Settings always stay in **…**.
+Open **… → Settings** and search for `manulDown.toolbar.items` (**Toolbar: Items**) to choose visible buttons. Changes apply immediately. Hidden tools remain available through slash commands and shortcuts. Export, Clean Up Unused Images, and Settings always stay in **…**.
 
 | Button | Action |
 | --- | --- |
@@ -45,23 +45,21 @@ Open **… → Settings** and search for `manulDown.toolbar.items` (**Toolbar: I
 
 Markdown patterns such as `# Heading`, `**bold**`, `*italic*`, `- item`, and `1. item` convert as you type. To create a code block, type a language fence such as `` ```javascript `` and press `Enter`.
 
-### Local live transcription
+### Local Live Transcription
 
-1. In a local desktop VS Code window, click the toolbar microphone, press `Cmd+Alt+R` / `Ctrl+Alt+R` (**ManulDown: Focus Recording Panel** — opens the panel if closed, or switches focus between the panel and editor while keeping the panel open), or run `/record` to open the **Transcription** side panel. Notify participants and obtain the required permissions. Click the play button (**Start recording**) in the panel (or use `/record` / **ManulDown: Start Recording**) and select **Microphone**, **System audio**, or **Microphone + system audio** (with `↑`/`↓` or `Ctrl+N`/`Ctrl+P`) to start recording; focus returns to the editor automatically. While the panel is focused, press `r` (start recording), `h` (recording history), `p` or `Space` (pause/resume), `s` (stop), `d` (discard recording), or `Esc` (close); navigate header buttons and history/confirmation popups with arrow keys or `Ctrl+N`/`Ctrl+P`/`Ctrl+F`/`Ctrl+B`, and use `↑`/`↓` or `Ctrl+N`/`Ctrl+P` with `Space`, `Cmd+A`/`Ctrl+A`, and `Cmd+C`/`Ctrl+C` to select and copy utterances. **ManulDown: Pause or Resume Recording**, **ManulDown: Stop Recording**, and **ManulDown: Recording History** are also available from the Command Palette and Keyboard Shortcuts.
-2. On first use ManulDown downloads the CPU runtime and the selected multilingual model. The default is **base** (about 141 MiB). In VS Code Settings, open `manulDown.transcription.model` to select **tiny**, **base**, **small**, or **medium** for the next recording. The same setting offers actions to download or delete the selected model. Tiny uses less memory and can help a slower machine keep up. Downloads use pinned versions and SHA-256 verification. Once installed, recognition works offline.
-3. The transcription panel starts at 300 px. As with the outline, it narrows first to leave room for the document, and restores its width when the editor widens. Use the microphone to open it in a narrow editor. Drag its edge to adjust the width for this tab. Choose **×** to return to the outline at its previous width. The panel header shows the recording status, including **Preparing**, **REC** and **Finishing**, along with the elapsed time during recording and while paused. The toolbar microphone turns red while recording; click it to hide or reopen the transcription panel without changing the recording state. Use the panel’s pause and stop buttons to control recording. The recording tab shows 🔴 during recording and **Ⅱ** while paused when VS Code tab badges are enabled. The status bar shows the recording filename. Click it to return to the recording document and its controls. One recording runs per VS Code window. Pausing releases the audio inputs.
-4. Speech appears about every four seconds plus inference time. When both inputs are selected, ManulDown transcribes them separately, including when they overlap. The timeline shows **Mic** (microphone) or **System** (system audio) next to each utterance in this mode. Older recordings with mixed inputs show **Mixed audio**. Markdown exports and copied text include the same input labels. A partial utterance can change as more speech arrives. Stop drains the last audio and finalizes the transcript. Scroll up to read earlier speech and use **Back to latest** to follow again.
-5. Click an utterance to select it (`Shift+Click` selects a range, `Cmd+Click` / `Ctrl+Click` adds or removes individual items, and **Select all** selects everything), then use **Copy** to copy the selection to the clipboard or **Clear** to clear it. When recording finishes with speech, ManulDown automatically saves the transcript to the folder configured by `manulDown.transcription.directory` (default: `transcripts/${documentName}/YYYYMMDD-HHmmss.md`, with date order configurable via `manulDown.dateFormat` and automatic saving via `manulDown.transcription.autoSave`), and uses those files as the recording history source. When automatic saving is disabled, **Save as Markdown…** appears in the panel header for manual export. Click the clock icon (**Recording history**) next to **×** in the panel header to browse recordings for the current document first followed by other recordings in the same project. Select a row to open it, or discard a recording from the history row or the panel header’s trash icon (available while paused or after stopping). Manually exported files are kept.
+In desktop VS Code, open the **Transcription** panel from the toolbar microphone, `Cmd+Alt+R` / `Ctrl+Alt+R`, or `/record`, and choose **Microphone**, **System audio**, or **Microphone + system audio**.
 
-| Desktop platform | Audio input and requirements |
+- **Offline model**: Downloads the CPU runtime and **base** model on first use (SHA-256 verified), then transcribes offline. Change models (`tiny`–`medium`) or manage the cache via `manulDown.transcription.model`.
+- **Live transcript**: Updates roughly every 4 seconds and labels **Mic** / **System** separately when recording both inputs. Pause, resume, or stop from the panel or Command Palette (one recording per window).
+- **Copy & history**: Select utterances to copy, or view and discard past recordings from **Recording history**. Completed transcripts auto-save to `manulDown.transcription.directory` (default: `transcripts/${documentName}/YYYYMMDD-HHmmss.md`; toggle via `manulDown.transcription.autoSave`).
+
+| Platform | Requirements |
 | --- | --- |
-| macOS 13.3+ on Apple Silicon or Intel | AVFoundation captures the default microphone. ScreenCaptureKit captures system audio. Allow Microphone and, for system audio, Screen & System Audio Recording (Screen Recording on earlier versions) in Privacy & Security. Install Xcode Command Line Tools for the one-time helper build. |
-| Windows 10/11 on x64 or ARM64 | WASAPI captures the default microphone and the default playback endpoint using loopback. Enable microphone access for desktop apps. Setup uses Windows tar, the .NET Framework 4.x compiler, and the Microsoft Visual C++ runtime for the selected architecture. |
-| Ubuntu-compatible Linux on x64 or ARM64 | Requires the upstream whisper.cpp binary’s system libraries, FFmpeg with PulseAudio input at `/usr/bin/ffmpeg`, and a PulseAudio or PipeWire-Pulse session. System audio also requires `/usr/bin/pactl` with `get-default-sink` and a monitor source for that sink. |
+| macOS 13.3+ (Apple Silicon / Intel) | Allow **Microphone** and (for system audio) **Screen & System Audio Recording** in Privacy & Security; Xcode Command Line Tools for initial helper build |
+| Windows 10/11 (x64 / ARM64) | Allow desktop microphone access; Windows `tar`, .NET Framework 4.x compiler, and Microsoft Visual C++ runtime |
+| Ubuntu-compatible Linux (x64 / ARM64) | whisper.cpp libraries, `/usr/bin/ffmpeg` with PulseAudio, PulseAudio/PipeWire-Pulse; `/usr/bin/pactl` with monitor sink for system audio |
 
-The extension stores models, runtime files and in-progress/recovery drafts in `globalStorageUri/transcription/{models,runtime,sessions}`. In a standard VS Code profile this is under `User/globalStorage/ktgrryt.manuldown/` in the VS Code user-data directory. Completed recordings with speech are saved to `transcripts/<document-name>/YYYYMMDD-HHmmss.md` next to the Markdown file (and the temporary draft is removed) unless `manulDown.transcription.autoSave` is disabled. An interrupted recording can be reopened from **Recording history**, up to the last written recognition result. Audio stays in memory and local process pipes. The extension sends no speech or transcript over the network.
-
-Performance depends on the model and CPU. Four seconds of the official English speech sample took about 0.64–0.69 seconds per recognition on an Apple M1 with a warm base model. Initial model loading takes longer. Long continuous speech may split at a low-energy point, and quiet speech, overlapping speakers and music can affect accuracy. Windows and Linux start the upstream CLI per inference window. Recording requires desktop VS Code with ManulDown running in the local extension host. The macOS inference path has been exercised with recorded speech. Live device permissions and routing on each platform still need hardware verification.
+Audio and transcripts stay local and are never sent over the network. Notify participants and obtain required permissions before recording.
 
 ### Links
 
@@ -89,6 +87,8 @@ To resize an image, select it with `Left` / `Right` from its edge, then use `Shi
 When you move or rename a `.md` file inside VSCode, used images in that folder follow it and links are updated. Shared images are copied; unused images stay in place. Document and image moves can be undone together.
 
 Automatic image moves require both locations to be in trusted workspace folders and `markdown.updateLinksOnFileMove.enabled` to be `never`. Set `manulDown.images.moveWithDocument` to `false` to disable them.
+
+To clean up images no longer referenced by any Markdown file in the workspace, use **… → Clean Up Unused Images…**, right-click a `.md` file or folder in the Explorer, or run **ManulDown: Clean Up Unused Images** / **Clean Up Unused Images in Workspace** from the Command Palette. Review the candidates in the confirmation dialog (with thumbnails in ManulDown) before moving them to the Trash; empty image folders are also removed. Requires a trusted workspace.
 
 ### Copying
 
@@ -219,19 +219,19 @@ Use **… → Settings** in the toolbar or `/settings` to open ManulDown setting
 | `manulDown.toc.enabled` | `true` | Automatically show a table of contents when headings exist |
 | `manulDown.callout.defaultService` | `github` | Initial format for `/callout`. New callouts use the last service chosen in a callout’s **…** menu until the VS Code window restarts or reloads. [Supported services](docs/callouts.md) |
 | `manulDown.openByDefault` | `true` | Open Markdown with ManulDown by default |
-| `manulDown.dateFormat` | `YYYYMMDD` | Date order used for date displays (such as recording history) and date-based filenames (such as saved transcripts): `YYYYMMDD`, `DDMMYYYY`, or `MMDDYYYY` |
+| `manulDown.dateFormat` | `YYYYMMDD` | Date order for displays and filenames (`YYYYMMDD`, `DDMMYYYY`, `MMDDYYYY`) |
 | `manulDown.list.dashStyle` | `false` | Use `-` for bullet markers |
 | `manulDown.list.indentSize` | `2` | Indentation width when the document style cannot be detected (`2` or `4` spaces) |
-| `manulDown.images.directory` | `images/${documentName}` | Folder where pasted, dropped, and imported images are saved. Supports `${documentName}` and `${workspaceFolder}`. |
+| `manulDown.images.directory` | `images/${documentName}` | Image save folder (supports `${documentName}` and `${workspaceFolder}`) |
 | `manulDown.images.moveWithDocument` | `true` | Move images with document moves and renames |
-| `manulDown.transcription.model` | `base` | Local model for the next recording (`tiny`, `base`, `small`, or `medium`). |
-| `manulDown.transcription.autoSave` | `true` | Automatically save completed recordings to the configured transcript folder and use them as the recording history source (hides the manual download button in the panel). |
-| `manulDown.transcription.directory` | `transcripts/${documentName}` | Folder where completed transcripts are automatically saved. Supports `${documentName}` and `${workspaceFolder}`. |
-| `manulDown.pdf.browserPath` | Empty | Chrome, Edge, or Chromium executable for PDF export and rendering Word illustrations. An empty value enables automatic detection (user settings only). |
+| `manulDown.transcription.model` | `base` | Local transcription model (`tiny`, `base`, `small`, `medium`) |
+| `manulDown.transcription.autoSave` | `true` | Auto-save completed transcripts and use them for recording history |
+| `manulDown.transcription.directory` | `transcripts/${documentName}` | Transcript auto-save folder (supports `${documentName}` and `${workspaceFolder}`) |
+| `manulDown.pdf.browserPath` | Empty | Chrome, Edge, or Chromium executable for PDF/Word rendering (auto-detected if empty; user settings only) |
 | `manulDown.security.allowRemoteImages` | `false` | Display remote HTTP/HTTPS images |
 | `manulDown.security.allowRemoteImageImport` | `false` | Download and import remote HTTP/HTTPS images |
 | `manulDown.security.allowFileLinks` | `false` | Open `file://` and local links outside the workspace |
-| `manulDown.security.showRecordingNotice` | `true` | Show a confirmation notice to notify participants and obtain permissions before starting a recording |
+| `manulDown.security.showRecordingNotice` | `true` | Show participant-notice confirmation before recording |
 
 The `manulDown.security.*` options can only be changed in user settings. Enabling them allows outbound requests, image downloads, or opening local files, applications, and network shares. Enable them only for Markdown you trust.
 
