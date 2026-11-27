@@ -35,6 +35,7 @@ let displayedBreaks = new Set();
 let renderedScale = 1;
 let editingBreaks = false;
 let pendingScrollAnchor = null;
+let pendingReload = false;
 let awaitingAdjustment = false;
 let pendingFocusBoundary = null;
 let breakFeedback = null;
@@ -139,9 +140,12 @@ function adjust(type, extra = {}) {
     pendingScrollAnchor = captureScrollAnchor(extra.id);
     pendingFocusBoundary = extra.id || document.activeElement?.closest('[data-boundary-focus]')?.dataset.boundaryFocus || null;
     clearBreakFeedback();
-    if (type === 'break' || type === 'resetBreaks') {
+    if (type === 'break' || type === 'resetBreaks' || type === 'resetAll') {
         breakFeedback = { sessionId: state.sessionId, revision: state.revision + 1, id: extra.id,
-            message: type === 'resetBreaks' ? 'Page breaks cleared.' : extra.enabled ? 'Page break added.' : 'Page break removed.',
+            message: type === 'resetAll' ? 'Layout and page breaks reset.'
+                : type === 'resetBreaks' ? 'Page breaks cleared.'
+                    : extra.enabled ? 'Page break added.' : 'Page break removed.',
+            global: type === 'resetAll',
             complete: false };
     }
     awaitingAdjustment = true;
@@ -160,7 +164,7 @@ function clearBreakFeedback() {
 
 function syncBreakFeedback() {
     if (!breakFeedback) return;
-    if (!editingBreaks || state?.stale || state?.reloading || state?.error ||
+    if ((!breakFeedback.global && !editingBreaks) || state?.stale || state?.reloading || state?.error ||
         state?.sessionId !== breakFeedback.sessionId || state.revision > breakFeedback.revision) {
         clearBreakFeedback();
         return;
@@ -204,7 +208,11 @@ function showState(next) {
         element('page-numbers').checked = next.layout.pageNumbers;
     }
     const count = next.breaks.length;
-    element('break-count').textContent = count ? `${count} manual break${count === 1 ? '' : 's'}` : 'No manual breaks';
+    element('break-badge').hidden = !count;
+    element('break-badge').textContent = count ? String(count) : '';
+    element('break-panel').title = count
+        ? `Adjust page breaks (${count} active) — click a line between blocks to add a page break`
+        : 'Adjust page breaks — click a line between blocks to add a page break';
     element('warnings').hidden = !next.warnings.length;
     element('warnings').querySelector('summary').textContent = `${next.warnings.length} output notice${next.warnings.length === 1 ? '' : 's'}`;
     element('warnings').querySelector('ul').replaceChildren(...next.warnings.map(warning => {
@@ -213,6 +221,15 @@ function showState(next) {
     element('break-panel').disabled = !next.layout;
     updateEditingState();
     renderGuides();
+}
+
+function hasAdjustments(next) {
+    if (!next) return false;
+    if (typeof next.hasAdjustments === 'boolean') return next.hasAdjustments;
+    const layout = next.layout;
+    const customLayout = !!layout && (layout.paper !== 'A4' || layout.landscape === true ||
+        layout.margin !== 'standard' || layout.fontSize !== 'standard' || layout.pageNumbers === false);
+    return (next.breaks?.length || 0) > 0 || customLayout;
 }
 
 function canEditBreaks() {
@@ -236,14 +253,11 @@ function updateLoadingState() {
 
 function updateEditingState() {
     element('break-panel').setAttribute('aria-pressed', String(editingBreaks));
-    element('break-tools').hidden = !editingBreaks;
     pages.classList.toggle('editing-breaks', editingBreaks);
     pages.classList.toggle('breaks-pending', !canEditBreaks());
     updatePageEndSpacing();
     updateLoadingState();
-    element('undo').disabled = !canEditBreaks() || !state.canUndo;
-    element('redo').disabled = !canEditBreaks() || !state.canRedo;
-    element('reset-breaks').disabled = !canEditBreaks() || !state.breaks.length;
+    element('reset-all').disabled = !state?.layout || awaitingAdjustment || state.reloading || state.saving || state.stale || !hasAdjustments(state);
     syncBreakFeedback();
 }
 
@@ -422,7 +436,8 @@ async function showPdf(message) {
     currentPdfKey = key;
     ++generation;
     cancelPages();
-    const anchor = pendingScrollAnchor || captureScrollAnchor();
+    const anchor = pendingReload ? null : (pendingScrollAnchor || captureScrollAnchor());
+    pendingReload = false;
     const oldLoading = loadingTask;
     loadingTask = null;
     pdf = null;
@@ -477,13 +492,20 @@ for (const id of ['paper', 'orientation', 'margin', 'font-size', 'page-numbers']
         margin: element('margin').value, fontSize: element('font-size').value, pageNumbers: element('page-numbers').checked,
     } }));
 }
-for (const id of ['undo', 'redo', 'reset-breaks']) element(id).addEventListener('click', () => adjust(id === 'reset-breaks' ? 'resetBreaks' : id));
+element('reset-all').addEventListener('click', () => {
+    element('layout-panel').open = false;
+    adjust('resetAll');
+});
 element('undo-break').addEventListener('click', () => {
     if (breakFeedback?.complete && canEditBreaks() && state.canUndo) adjust('undo');
 });
 element('export').addEventListener('click', () => { element('export').disabled = true; send('export'); });
 for (const id of ['reload', 'reload-latest']) element(id).addEventListener('click', () => {
-    element('export').disabled = true; send('reload');
+    pendingReload = true;
+    pendingScrollAnchor = null;
+    clearBreakFeedback();
+    element('export').disabled = true;
+    send('reload');
 });
 element('settings').addEventListener('click', () => send('settings'));
 element('toggle-thumbnails').addEventListener('click', () => {
@@ -501,10 +523,6 @@ element('toggle-thumbnails').addEventListener('click', () => {
 element('break-panel').addEventListener('click', () => {
     setEditingBreaks(!editingBreaks);
 });
-element('finish-breaks').addEventListener('click', () => {
-    setEditingBreaks(false);
-    element('break-panel').focus({ preventScroll: true });
-});
 document.addEventListener('pointerdown', event => {
     if (!element('layout-panel').contains(event.target)) element('layout-panel').open = false;
 });
@@ -519,7 +537,7 @@ document.addEventListener('keydown', event => {
         }
         event.preventDefault();
     }
-    if (event.target.matches('input,select,textarea,[contenteditable=true]')) return;
+    if (event.target?.matches?.('input,select,textarea,[contenteditable=true]')) return;
     const key = event.key.toLowerCase();
     if (!event.metaKey && !event.ctrlKey && !event.altKey) {
         if (key === '+' || key === '=') stepZoom(1);
@@ -537,7 +555,8 @@ document.addEventListener('keydown', event => {
         : (!isMac && !event.metaKey && event.ctrlKey && !event.shiftKey && key === 'y' ? 'redo' : null);
     if (direction) {
         event.preventDefault();
-        if (!element(direction).disabled) adjust(direction);
+        const allowed = direction === 'undo' ? state?.canUndo : state?.canRedo;
+        if (canEditBreaks() && allowed) adjust(direction);
     }
 });
 element('zoom').addEventListener('change', () => { if (pdf && pageSize) installPages(); });

@@ -365,13 +365,17 @@ test('PDF preview displays actual pages with its CSP and accepts layout and brea
     await connection.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Home', code: 'Home', windowsVirtualKeyCode: 36 }, sessionId);
     await connection.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Home', code: 'Home', windowsVirtualKeyCode: 36 }, sessionId);
     await waitFor('document.querySelector(".pdf-thumbnail[aria-current=page]").dataset.page==="1"');
+    const openSidebarMask = await evaluate('getComputedStyle(document.querySelector("#toggle-thumbnails .sidebar-icon")).webkitMaskImage || getComputedStyle(document.querySelector("#toggle-thumbnails .sidebar-icon")).maskImage');
     const narrowPageWidth = await evaluate('document.querySelector(".pdf-page").getBoundingClientRect().width');
     await evaluate('document.getElementById("toggle-thumbnails").click()');
     assert.equal(await evaluate('document.getElementById("thumbnail-panel").hidden'), true);
     assert.equal(await evaluate('document.getElementById("toggle-thumbnails").getAttribute("aria-expanded")'), 'false');
+    const closedSidebarMask = await evaluate('getComputedStyle(document.querySelector("#toggle-thumbnails .sidebar-icon")).webkitMaskImage || getComputedStyle(document.querySelector("#toggle-thumbnails .sidebar-icon")).maskImage');
+    assert.notEqual(closedSidebarMask, openSidebarMask, 'Sidebar toggle switches between filled and outlined panel icons');
     assert.ok(await evaluate('document.querySelector(".pdf-page").getBoundingClientRect().width') > narrowPageWidth, 'Hiding thumbnails gives fit-width pages the available space');
     await evaluate('document.getElementById("toggle-thumbnails").click()');
     assert.equal(await evaluate('document.getElementById("thumbnail-panel").hidden'), false);
+    assert.equal(await evaluate('getComputedStyle(document.querySelector("#toggle-thumbnails .sidebar-icon")).webkitMaskImage || getComputedStyle(document.querySelector("#toggle-thumbnails .sidebar-icon")).maskImage'), openSidebarMask);
     assert.equal(await evaluate(`document.querySelector('.pdf-thumbnail[data-page="1"] canvas')===window.firstThumbnailCanvas`), true, 'Zooming the main preview reuses thumbnail bitmaps');
     // Reuse the same workers for a new PDF, and resize in the precise interval
     // between its canvas being installed and its first frame being ready.
@@ -397,10 +401,9 @@ test('PDF preview displays actual pages with its CSP and accepts layout and brea
     assert.equal(await evaluate('window.workerUrls.length'), 2, 'The preview reuses its workers across PDFs');
     assert.deepEqual(await evaluate('window.pdfWarnings'), []);
     assert.equal(await evaluate('document.getElementById("export").disabled'), false);
-    await evaluate(`document.getElementById('break-panel').click();document.getElementById('finish-breaks').click()`);
+    await evaluate(`document.getElementById('break-panel').click();document.getElementById('break-panel').click()`);
     assert.equal(await evaluate('document.getElementById("break-panel").getAttribute("aria-pressed")'), 'false');
-    assert.equal(await evaluate('document.getElementById("break-tools").hidden'), true);
-    assert.equal(await evaluate('document.activeElement.id'), 'break-panel', 'Done returns keyboard focus to the editing toggle');
+    assert.equal(await evaluate('document.getElementById("break-tools")'), null, 'Break editing uses the toolbar toggle without an extra sub-bar');
     const section = content.blocks.find(block => block.label === 'Next section');
     await evaluate(`document.getElementById('break-panel').click();document.querySelector('[data-boundary="${section.id}"]').closest('.pdf-page').scrollIntoView({block:'start'})`);
     await waitFor(`document.querySelector('[data-boundary="${section.id}"]').closest('.pdf-page').classList.contains('page-rendered')`);
@@ -419,7 +422,6 @@ test('PDF preview displays actual pages with its CSP and accepts layout and brea
     const idleLines = await readLines();
     assert.ok(idleLines.every(line => line.width === '1px' && line.opacity > 0 && line.opacity < 0.5), 'Each insertion position has a faint 1px line');
     const highlightedLines = idleLines.map(line => line.id === section.id ? { ...line, width: '2px', opacity: 1 } : line);
-    assert.equal(await evaluate('document.getElementById("reset-breaks").textContent'), 'Clear all');
     await evaluate(`document.querySelector('[data-boundary-focus="${section.id}"]').focus({preventScroll:true})`);
     const tabKey = { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 };
     await connection.send('Input.dispatchKeyEvent', { type: 'keyDown', ...tabKey }, sessionId);
@@ -466,11 +468,13 @@ test('PDF preview displays actual pages with its CSP and accepts layout and brea
     const anchorDelta = await evaluate(`(() => {const guide=document.querySelector('[data-boundary-focus="${section.id}"]');return guide.closest('.pdf-page').getBoundingClientRect().top+Number(guide.dataset.sourceTop)-window.targetOffset;})()`);
     assert.ok(Math.abs(anchorDelta) < 4, `Clicked content stays at the same viewport position after repagination: ${anchorDelta}px`);
     assert.equal(await evaluate('document.getElementById("break-feedback-text").textContent'), 'Page break added.');
-    assert.equal(await evaluate('document.getElementById("break-count").textContent'), '1 manual break');
+    assert.equal(await evaluate('document.getElementById("break-badge").textContent'), '1');
+    assert.equal(await evaluate('document.getElementById("break-badge").hidden'), false);
+    assert.equal(await evaluate('document.getElementById("reset-all").disabled'), false);
     assert.equal(await evaluate('document.activeElement.dataset.boundaryFocus'), section.id, 'Insertion focuses the position, not the destructive Remove button');
     assert.equal(await evaluate('document.querySelector(".break-remove").textContent'), 'Remove page break');
     assert.equal(await evaluate(`(() => {const button=document.querySelector('.break-remove').getBoundingClientRect();const guide=document.querySelector('.manual-break').getBoundingClientRect();return Math.abs(button.left+button.width/2-guide.left-guide.width/2)<1;})()`), true, 'The removal action is centered on the manual-break line');
-    assert.deepEqual(await evaluate(`['.break-remove','#finish-breaks'].map(selector=>{const style=getComputedStyle(document.querySelector(selector));return [style.fontSize,style.minHeight,style.borderRadius];})`), [['12px','28px','4px'],['12px','28px','4px']], 'Removal uses the shared preview control design');
+    assert.deepEqual(await evaluate(`['.break-remove','#break-panel'].map(selector=>{const style=getComputedStyle(document.querySelector(selector));return [style.fontSize,style.minHeight,style.borderRadius];})`), [['12px','28px','4px'],['12px','28px','4px']], 'Removal uses the shared preview control design');
     const beforeRemoveClick = (await evaluate('window.hostMessages')).length;
     await evaluate('document.querySelector(".manual-break").click()');
     assert.equal((await evaluate('window.hostMessages')).length, beforeRemoveClick, 'Only the explicit removal action deletes a manual break');
@@ -489,7 +493,7 @@ test('PDF preview displays actual pages with its CSP and accepts layout and brea
     assert.equal(await evaluate('document.getElementById("break-feedback").hidden'), true);
     await updatePreview(3, result, []);
     assert.equal(await evaluate('document.querySelectorAll(".manual-break").length'), 0);
-    await evaluate('document.getElementById("redo").click()');
+    await evaluate(`document.getElementById('pages').dispatchEvent(new KeyboardEvent('keydown',{key:'z',metaKey:true,shiftKey:true,bubbles:true}))`);
     assert.equal((await evaluate('window.hostMessages')).at(-1).type, 'redo');
     await updatePreview(4, adjusted, [section.id]);
     await evaluate(`document.querySelector('[data-boundary="${section.id}"]').click()`);
@@ -544,7 +548,7 @@ test('PDF preview displays actual pages with its CSP and accepts layout and brea
     assert.equal(await evaluate('document.getElementById("break-panel").getAttribute("aria-pressed")'), 'false');
     await connection.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, deviceScaleFactor: 1, mobile: false }, sessionId);
     await waitFor('document.querySelector(".pdf-page").getBoundingClientRect().width<=document.getElementById("pages").clientWidth-24');
-    assert.equal(await evaluate(`['toggle-thumbnails','layout-panel','break-panel','reload','export','previous-page','page-number','next-page','zoom-out','zoom','zoom-in','zoom-fit'].every(id=>{const box=document.getElementById(id).getBoundingClientRect();return box.width>0&&box.left>=0&&box.right<=window.innerWidth;})`), true, 'Core controls fit at 360px without clipping');
+    assert.equal(await evaluate(`['toggle-thumbnails','layout-panel','break-panel','reset-all','reload','export','previous-page','page-number','next-page','zoom-out','zoom','zoom-in','zoom-fit'].every(id=>{const box=document.getElementById(id).getBoundingClientRect();return box.width>0&&box.left>=0&&box.right<=window.innerWidth;})`), true, 'Core controls fit at 360px without clipping');
     const smallScreenshot = await connection.send('Page.captureScreenshot', { format: 'png' }, sessionId);
     await fs.writeFile(path.join(artifactDirectory, 'preview-narrow.png'), Buffer.from(smallScreenshot.data, 'base64'));
     await evaluate(`window.postMessage({...window.hostState,busy:true,canExport:false},'*')`);
@@ -556,7 +560,6 @@ test('PDF preview displays actual pages with its CSP and accepts layout and brea
     await evaluate(`document.getElementById('break-panel').click();document.querySelector('.manual-break').closest('.pdf-page').scrollIntoView({block:'start'})`);
     await waitFor(`document.querySelector('.manual-break').closest('.pdf-page').classList.contains('page-rendered')`);
     await evaluate(`document.querySelector('.manual-break').scrollIntoView({block:'center'})`);
-    assert.equal(await evaluate(`['undo','redo','reset-breaks','finish-breaks'].every(id=>{const box=document.getElementById(id).getBoundingClientRect();return box.width>0&&box.left>=0&&box.right<=window.innerWidth;})`), true, 'Break editing actions fit a 360px panel');
     assert.equal(await evaluate(`(() => {const button=document.querySelector('.break-remove').getBoundingClientRect();const page=document.querySelector('.manual-break').closest('.pdf-page').getBoundingClientRect();return button.left>=page.left&&button.right<=page.right;})()`), true, 'The removal action fits a narrow PDF page');
     const overlappingTargets = await evaluate(`Array.from(document.querySelectorAll('.page-rendered .break-overlay')).flatMap(layer=>{
         const guides=Array.from(layer.querySelectorAll('.break-guide:not(.manual-break)')).sort((a,b)=>Number(a.dataset.sourceTop)-Number(b.dataset.sourceTop));
@@ -565,12 +568,12 @@ test('PDF preview displays actual pages with its CSP and accepts layout and brea
     assert.deepEqual(overlappingTargets, [], 'Insertion targets do not overlap at small zooms');
     const narrowEditing = await connection.send('Page.captureScreenshot', { format: 'png' }, sessionId);
     await fs.writeFile(path.join(artifactDirectory, 'page-break-narrow.png'), Buffer.from(narrowEditing.data, 'base64'));
-    await evaluate('document.getElementById("reset-breaks").click()');
-    assert.equal((await evaluate('window.hostMessages')).at(-1).type, 'resetBreaks');
+    await evaluate('document.getElementById("reset-all").click()');
+    assert.equal((await evaluate('window.hostMessages')).at(-1).type, 'resetAll');
     await updatePreview(9, result, []);
     assert.equal(await evaluate('document.querySelectorAll(".manual-break").length'), 0);
-    assert.equal(await evaluate('document.getElementById("break-feedback-text").textContent'), 'Page breaks cleared.');
-    await evaluate('document.getElementById("finish-breaks").click()');
+    assert.equal(await evaluate('document.getElementById("break-feedback-text").textContent'), 'Layout and page breaks reset.');
+    await evaluate('document.getElementById("break-panel").click()');
     await connection.send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 1000, deviceScaleFactor: 1, mobile: false }, sessionId);
     await updatePreview(10, result, []);
     await evaluate(`document.querySelector('.pdf-thumbnail[data-page="1"]').click()`);
@@ -597,7 +600,7 @@ test('PDF preview displays actual pages with its CSP and accepts layout and brea
     await updatePreview(12, result, []);
     assert.equal(await evaluate(`!!document.querySelector('[data-boundary="${pinnedStart.id}"]')`), false, 'Removing a saved break at a natural page start leaves no redundant insertion line');
     assert.equal(await evaluate('document.activeElement.id'), 'pages', 'Focus returns to the document when the insertion position no longer exists');
-    await evaluate(`document.getElementById('finish-breaks').click();document.querySelector('.pdf-thumbnail[data-page="1"]').click()`);
+    await evaluate(`document.getElementById('break-panel').click();document.querySelector('.pdf-thumbnail[data-page="1"]').click()`);
     await waitFor(`document.querySelector('.pdf-page[data-page="1"]').classList.contains('page-rendered')`);
     for (const theme of ['light', 'contrast', 'dark']) {
         await evaluate(`window.applyPreviewTheme('${theme}')`);

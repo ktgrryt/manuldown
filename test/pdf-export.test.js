@@ -30,6 +30,21 @@ test('PDF adjustments reject unknown and first-block breaks and keep an independ
     session.resetBreaks();
     assert.equal(session.canRedo, false);
     assert.equal(content.html, '<h1>Title</h1><p>Body</p>');
+    assert.equal(session.hasAdjustments, false);
+    assert.equal(session.resetAll(), false);
+
+    session.setLayout({ paper: 'Letter', landscape: true, margin: 'wide', fontSize: 'large', pageNumbers: false });
+    session.setBreak('block-1', true);
+    assert.equal(session.hasCustomLayout, true);
+    assert.equal(session.hasAdjustments, true);
+    assert.equal(session.resetAll(), true);
+    assert.deepEqual(session.layout, { paper: 'A4', landscape: false, margin: 'standard', fontSize: 'standard', pageNumbers: true });
+    assert.equal(session.breaks.size, 0);
+    assert.equal(session.hasAdjustments, false);
+    assert.equal(session.history('undo'), true);
+    assert.equal(session.layout.paper, 'Letter');
+    assert.equal(session.layout.landscape, true);
+    assert.deepEqual([...session.breaks], ['block-1']);
 });
 
 test('PDF sessions discard stale rendering and invalidate export on edits or adjustments', () => {

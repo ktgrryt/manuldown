@@ -49,6 +49,8 @@ export class PdfExportSession {
     get canUndo(): boolean { return this.undoStack.length > 0; }
     get canRedo(): boolean { return this.redoStack.length > 0; }
     get canExport(): boolean { return !this.stale && this.pdf?.revision === this.revision; }
+    get hasCustomLayout(): boolean { return JSON.stringify(this.layout) !== JSON.stringify(defaultPdfLayout); }
+    get hasAdjustments(): boolean { return this.breaks.size > 0 || this.hasCustomLayout; }
 
     private snapshot(): Adjustment { return { layout: { ...this.layout }, breaks: [...this.breaks] }; }
     private changed(): void { this.revision++; this.pdf = null; }
@@ -81,6 +83,15 @@ export class PdfExportSession {
     resetBreaks(): boolean {
         if (!this.breaks.size) { return false; }
         this.remember();
+        this.breaks.clear();
+        this.changed();
+        return true;
+    }
+
+    resetAll(): boolean {
+        if (!this.hasAdjustments) { return false; }
+        this.remember();
+        this.layout = { ...defaultPdfLayout };
         this.breaks.clear();
         this.changed();
         return true;

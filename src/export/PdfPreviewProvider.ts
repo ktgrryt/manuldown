@@ -7,7 +7,7 @@ import { renderPdf } from './BrowserPdfRenderer';
 import { getPdfPreviewHtml } from './PdfPreviewHtml';
 import { createBreakAnchors, pdfBreakStorageKey, restoreBreakAnchors } from './PdfBreakAnchors';
 
-type Capture = () => Promise<{ source: string; version: number }>;
+type Capture = () => Promise<{ source: string; version: number; document?: vscode.TextDocument }>;
 type Preview = {
     panel: vscode.WebviewPanel; document: vscode.TextDocument; capture: Capture;
     resolveImage: (source: string) => Promise<string | null>;
@@ -25,11 +25,15 @@ export class PdfPreviewProvider implements vscode.Disposable {
     constructor(private readonly context: vscode.ExtensionContext) {
         this.subscriptions = [vscode.workspace.onDidChangeTextDocument(event => {
             const entry = this.previews.get(event.document.uri.toString());
-            if (entry?.session && event.document.version !== entry.version) {
-                entry.session.markStale();
-                entry.controller?.abort();
-                entry.busy = false;
-                this.postState(entry);
+            if (entry) {
+                entry.document = event.document;
+                if (entry.session && (event.document.version !== entry.version ||
+                    (entry.source !== undefined && event.document.getText() !== entry.source))) {
+                    entry.session.markStale();
+                    entry.controller?.abort();
+                    entry.busy = false;
+                    this.postState(entry);
+                }
             }
         }), vscode.workspace.onDidChangeConfiguration(event => {
             for (const entry of this.previews.values()) {
@@ -45,6 +49,21 @@ export class PdfPreviewProvider implements vscode.Disposable {
                 }
             }
         })];
+    }
+
+    bindDocument(document: vscode.TextDocument, capture: Capture, resolveImage: Preview['resolveImage']): void {
+        const entry = this.previews.get(document.uri.toString());
+        if (!entry || entry.disposed) { return; }
+        entry.document = document;
+        entry.capture = capture;
+        entry.resolveImage = resolveImage;
+        if (entry.session && (document.version !== entry.version ||
+            (entry.source !== undefined && document.getText() !== entry.source))) {
+            entry.session.markStale();
+            entry.controller?.abort();
+            entry.busy = false;
+            this.postState(entry);
+        }
     }
 
     async open(document: vscode.TextDocument, capture: Capture, resolveImage: Preview['resolveImage']): Promise<void> {
@@ -103,6 +122,7 @@ export class PdfPreviewProvider implements vscode.Disposable {
             busy: entry.busy, reloading: entry.reloading, saving: entry.saving, stale: session?.stale || false,
             canExport: !!session?.canExport && entry.displayedRevision === session.revision && !entry.busy && !entry.reloading && !entry.saving,
             canUndo: session?.canUndo || false, canRedo: session?.canRedo || false,
+            hasAdjustments: session?.hasAdjustments || false,
             warnings: [...new Set([...(session?.content.warnings || []), ...(session?.pdf?.warnings || []),
                 ...(entry.persistenceError ? [entry.persistenceError] : [])])],
             error: entry.error,
@@ -141,6 +161,7 @@ export class PdfPreviewProvider implements vscode.Disposable {
         try {
             const snapshot = await entry.capture();
             if (entry.disposed || loadId !== entry.loadId) { return; }
+            if (snapshot.document) { entry.document = snapshot.document; }
             const current = entry.session;
             const rendering = entry.busy && !entry.controller?.signal.aborted;
             if (reuseCurrent && current && !current.stale && (current.canExport || rendering) && !entry.error &&
@@ -252,6 +273,10 @@ export class PdfPreviewProvider implements vscode.Disposable {
         if (message.type === 'break' && !entry.busy && message.revision === session.revision &&
             entry.displayedRevision === session.revision) { changed = session.setBreak(message.id, message.enabled); }
         if (message.type === 'resetBreaks') { changed = session.resetBreaks(); }
+        if (message.type === 'resetAll') {
+            changed = session.resetAll();
+            if (changed) { void this.context.globalState.update('manulDown.pdf.layout', session.layout).then(undefined, () => {}); }
+        }
         if (message.type === 'undo' || message.type === 'redo') {
             changed = session.history(message.type);
             if (changed) { void this.context.globalState.update('manulDown.pdf.layout', session.layout).then(undefined, () => {}); }

@@ -7,14 +7,11 @@ export function getPdfPreviewHtml(webview: vscode.Webview, extensionUri: vscode.
     const nonce = getNonce();
     const asset = (relative: string) => escapePdfHtml(webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'media', relative)).toString());
     const icons = {
-        sidebar: 'side-panel--open',
         layout: 'document',
         pagebreak: 'page-break',
         refresh: 'renew',
         download: 'download',
         undo: 'undo',
-        redo: 'redo',
-        check: 'checkmark',
         previous: 'chevron--left',
         next: 'chevron--right',
         minus: 'subtract',
@@ -27,9 +24,9 @@ export function getPdfPreviewHtml(webview: vscode.Webview, extensionUri: vscode.
 <title>PDF preview</title><style>${getLoadingSpinnerCss('.pdf-loading-spinner')}</style><link rel="stylesheet" href="${asset('ui-chrome.css')}"><link rel="stylesheet" href="${asset('pdf-preview.css')}">
 </head><body class="pdf-preview md-preview" data-assets="${asset('vendor/pdfjs/')}">
 <header class="preview-toolbar md-preview-toolbar">
- <div class="preview-title"><button id="toggle-thumbnails" class="icon-button" type="button" aria-expanded="true" aria-controls="thumbnail-panel" aria-label="Hide thumbnails" title="Hide thumbnails">${icon('sidebar')}</button><span id="document-name"></span></div>
+ <div class="preview-title"><button id="toggle-thumbnails" class="icon-button" type="button" aria-expanded="true" aria-controls="thumbnail-panel" aria-label="Hide thumbnails" title="Hide thumbnails"><span class="md-icon sidebar-icon" aria-hidden="true"></span></button><span id="document-name"></span></div>
  <div class="preview-actions">
-  <button id="break-panel" type="button" aria-pressed="false" aria-controls="pages break-tools" aria-label="Adjust page breaks" title="Adjust page breaks">${icon('pagebreak')}<span class="action-label">Page breaks</span></button>
+  <button id="break-panel" type="button" aria-pressed="false" aria-controls="pages" aria-label="Adjust page breaks" title="Adjust page breaks — click a line between blocks to add a page break">${icon('pagebreak')}<span class="action-label">Page breaks</span><span id="break-badge" class="break-badge" hidden></span></button>
   <details id="layout-panel"><summary class="viewer-control" aria-label="Page layout" title="Page layout">${icon('layout')}<span class="action-label">Layout</span></summary><div class="popover layout-fields">
    <strong class="popover-title">Page layout</strong>
    <label>Paper<select id="paper"><option>A4</option><option>Letter</option></select></label>
@@ -38,15 +35,12 @@ export function getPdfPreviewHtml(webview: vscode.Webview, extensionUri: vscode.
    <label>Text size<select id="font-size"><option value="small">Small</option><option value="standard" selected>Standard</option><option value="large">Large</option></select></label>
    <label class="check"><input type="checkbox" id="page-numbers" checked>Page numbers</label>
   </div></details>
+  <button id="reset-all" type="button" disabled aria-label="Reset layout and page breaks" title="Reset layout and page breaks to defaults">${icon('undo')}<span class="action-label">Reset</span></button>
   <button id="reload" class="icon-button" type="button" aria-label="Refresh preview" title="Refresh preview">${icon('refresh')}</button>
   <span class="viewer-divider md-preview-divider" aria-hidden="true"></span>
   <button id="export" class="export-action" type="button" disabled title="Export PDF">${icon('download')}<span>Export…</span></button>
  </div>
 </header>
-<div id="break-tools" hidden>
- <div class="break-description"><strong>Page breaks</strong><span id="break-count"></span><span class="break-hint">Click a line between blocks to add a page break</span></div>
- <div class="break-actions"><button id="undo" class="icon-button" type="button" aria-label="Undo" title="Undo (Ctrl/Cmd+Z)">${icon('undo')}</button><button id="redo" class="icon-button" type="button" aria-label="Redo" title="Redo (Ctrl+Y / Cmd+Shift+Z)">${icon('redo')}</button><span class="viewer-divider md-preview-divider" aria-hidden="true"></span><button id="reset-breaks" type="button" title="Remove all manual page breaks">Clear all</button><button id="finish-breaks" type="button">${icon('check')}Done</button></div>
-</div>
 <div id="stale" class="notice" hidden><span>The document changed.</span><button id="reload-latest" type="button">${icon('refresh')}Refresh preview</button></div>
 <div id="error" class="notice error" role="alert" hidden><span></span><button id="settings" type="button">PDF settings</button></div>
 <details id="warnings" class="notice" hidden><summary></summary><ul></ul></details>

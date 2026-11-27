@@ -104,6 +104,10 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     private pendingSourceSelections = new Map<string, EditorTextSelection>();
     private sourceSelectionOrigins = new Map<string, { text: string; source: EditorTextSelection; rendered: EditorTextSelection }>();
     private editorSwitchHandlers = new Map<string, () => Promise<{ selection: EditorTextSelection | null } | null>>();
+    private exportSources = new Map<string, {
+        capture: () => Promise<{ source: string; version: number; document?: vscode.TextDocument }>;
+        resolveImage: (source: string) => Promise<string | null>;
+    }>();
     private editorSwitchInProgress = false;
     private pendingImageSavePaths = new Set<string>();
     private readonly pendingImageCleanupRequests = new Map<string, {
@@ -1732,13 +1736,21 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         };
         this.editorSwitchHandlers.set(documentKey, prepareEditorSwitch);
 
-        const captureExport = async () => {
-            let captured: { source: string; version: number } | undefined;
+        const captureExport = async (): Promise<{ source: string; version: number; document: vscode.TextDocument }> => {
+            let captured: { source: string; version: number; document: vscode.TextDocument } | undefined;
             await enqueueTerminalAction(async () => {
                 if (editorDisposed) {
+                    const active = this.exportSources.get(documentKey);
+                    if (active && active.capture !== captureExport) {
+                        const latest = await active.capture();
+                        captured = { source: latest.source, version: latest.version, document: latest.document ?? document };
+                        return;
+                    }
                     // Closing an editor flushes its pending edits first.
-                    if (document.isClosed) { throw new Error('Reopen the Markdown document to export it.'); }
-                    captured = { source: document.getText(), version: document.version };
+                    const live = vscode.workspace.textDocuments.find(item => item.uri.toString() === documentKey)
+                        ?? (!document.isClosed ? document : undefined);
+                    if (!live) { throw new Error('Reopen the Markdown document to export it.'); }
+                    captured = { source: live.getText(), version: live.version, document: live };
                     return;
                 }
                 if (unresolvedExternalChangeId !== 0) { throw new Error('Resolve the external edit conflict before exporting.'); }
@@ -1749,20 +1761,30 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 if (!await flushPendingWebviewUpdate() || !await flushAllPendingWebviewUpdates()) {
                     throw new Error('The latest edit could not be synchronized. Resolve the edit before exporting.');
                 }
-                captured = { source: document.getText(), version: document.version };
+                captured = { source: document.getText(), version: document.version, document };
             });
             if (!captured) { throw new Error('The Markdown document could not be captured.'); }
             return captured;
         };
         const resolveExportImage = async (source: string) => {
+            if (editorDisposed) {
+                const active = this.exportSources.get(documentKey);
+                if (active && active.resolveImage !== resolveExportImage) {
+                    return active.resolveImage(source);
+                }
+            }
             if (/^https?:\/\//i.test(source)) {
                 if (!this.getBooleanSetting('security.allowRemoteImages', false) || !/^https:\/\//i.test(source)) { return null; }
                 const fetched = await this.fetchRemoteImage(vscode.Uri.parse(source), true);
                 const mime = fetched.mimeType || this.getImageMimeTypeFromPath(source);
                 return `data:${mime};base64,${Buffer.from(fetched.bytes).toString('base64')}`;
             }
-            return this.resolveImageSrcForWebview(source, document, webviewPanel.webview);
+            const live = vscode.workspace.textDocuments.find(item => item.uri.toString() === documentKey) ?? document;
+            return this.resolveImageSrcForWebview(source, live, webviewPanel.webview);
         };
+        const exportSource = { capture: captureExport, resolveImage: resolveExportImage };
+        this.exportSources.set(documentKey, exportSource);
+        this.pdfPreviewProvider?.bindDocument(document, captureExport, resolveExportImage);
 
         // Handle messages from the webview
         webviewPanel.webview.onDidReceiveMessage(
@@ -2705,6 +2727,9 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             cancelPendingSaveSyncRetry();
             if (this.editorSwitchHandlers.get(documentKey) === prepareEditorSwitch) {
                 this.editorSwitchHandlers.delete(documentKey);
+            }
+            if (this.exportSources.get(documentKey) === exportSource) {
+                this.exportSources.delete(documentKey);
             }
             this.cancelPendingImageCleanupRequests(documentKey);
             this.updateMarkdownCopyFocus(webviewPanel, false);

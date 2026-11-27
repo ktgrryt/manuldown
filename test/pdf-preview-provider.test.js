@@ -124,7 +124,7 @@ test('PDF preview uses English controls even when VS Code is Japanese', async t 
     assert.match(html, /<html lang="en">/);
     assert.match(html, /PDF preview/);
     assert.match(html, /Page breaks/);
-    assert.match(html, /Click a line between blocks/);
+    assert.match(html, /Reset layout and page breaks/);
     assert.match(html, /Zoom level/);
     assert.doesNotMatch(html, /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u);
 });
@@ -296,4 +296,62 @@ test('PDF preview undo/redo restores layout preference and accepts history short
 
     const previewScript = fs.readFileSync(path.join(__dirname, '..', 'media', 'pdf-preview.js'), 'utf8');
     assert.doesNotMatch(previewScript, /if \(!editingBreaks \|\| !\(event\.metaKey \|\| event\.ctrlKey\)/);
+});
+
+test('resetAll clears persisted page breaks and restores default layout with undo support', async t => {
+    const { entry, message } = await fixture(t);
+    await message('displayed');
+    const id = entry.session.content.blocks[2].id;
+    await message('layout', { layout: { paper: 'Letter', landscape: true, margin: 'narrow', fontSize: 'large', pageNumbers: false } });
+    await message('displayed');
+    await message('break', { id, enabled: true });
+    assert.equal(entry.session.hasAdjustments, true);
+    assert.equal(preferences.get(pdfBreakStorageKey(document.uri.toString())).anchors.length, 1);
+
+    await message('resetAll');
+    assert.deepEqual(entry.session.layout, { paper: 'A4', landscape: false, margin: 'standard', fontSize: 'standard', pageNumbers: true });
+    assert.equal(entry.session.breaks.size, 0);
+    assert.equal(entry.session.hasAdjustments, false);
+    assert.deepEqual(preferences.get('manulDown.pdf.layout'), entry.session.layout);
+    assert.equal(preferences.get(pdfBreakStorageKey(document.uri.toString())).anchors.length, 0);
+    assert.deepEqual(calls.at(-1).breaks, []);
+    assert.equal(calls.at(-1).layout.paper, 'A4');
+
+    const latestState = entry.panel.messages.filter(item => item.type === 'state').at(-1);
+    assert.equal(latestState.hasAdjustments, false);
+    assert.equal(latestState.canUndo, true);
+
+    await message('undo');
+    assert.equal(entry.session.layout.paper, 'Letter');
+    assert.equal(entry.session.layout.landscape, true);
+    assert.deepEqual([...entry.session.breaks], [id]);
+    assert.equal(preferences.get(pdfBreakStorageKey(document.uri.toString())).anchors.length, 1);
+});
+
+test('reopened document updates preview binding and refreshes even when document version resets', async t => {
+    const { provider, entry, message } = await fixture(t);
+    await message('displayed');
+    const reopenedSource = '# Title\n\nFirst paragraph without extra breaks.\n\n## Second section\n\nBody.\n';
+    const reopenedDoc = { uri: document.uri, getText: () => reopenedSource, version: 1 };
+    const captureReopened = async () => ({ source: reopenedSource, version: reopenedDoc.version, document: reopenedDoc });
+
+    provider.bindDocument(reopenedDoc, captureReopened, async () => null);
+    assert.equal(entry.document, reopenedDoc);
+    assert.equal(entry.session.stale, true);
+
+    await message('reload');
+    assert.equal(entry.session.stale, false);
+    assert.equal(entry.source, reopenedSource);
+    assert.match(calls.at(-1).html, /First paragraph without extra breaks/);
+    await message('displayed');
+    await message('export');
+    assert.equal(writes.length, 1);
+
+    // A later change event on a fresh TextDocument instance with the same version
+    // number but different text still marks the preview stale and updates entry.document.
+    const editedSource = reopenedSource.replace('Body.', 'Updated body.');
+    const editedDoc = { uri: document.uri, getText: () => editedSource, version: 1 };
+    changeListener({ document: editedDoc });
+    assert.equal(entry.document, editedDoc);
+    assert.equal(entry.session.stale, true);
 });
