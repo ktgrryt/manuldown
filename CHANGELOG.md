@@ -6,6 +6,11 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [2.5.2] - 2026-11-28
+
+### Added
+- Export Markdown together with referenced images as a single `.zip` archive from **… → Export → Markdown (ZIP)** or `/export-zip`, placing bundled images under `images/` and rewriting links while preserving the rest of the Markdown source.
+
 ## [2.5.1] - 2026-11-28
 
 ### Security
