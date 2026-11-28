@@ -790,6 +790,24 @@ test('workspace transcript files round-trip metadata, handle filename collisions
     assert.ok(dotScanned.some(s => s.id === dotSession.id));
     assert.equal(dotScanned.some(s => s.documentPath === 'x.md'), false);
 
+    // Fixed directory configured via ${workspaceFolder} must not traverse intermediate symlinks outside wsRoot.
+    if (process.platform !== 'win32') {
+        const outsideFixedRoot = await temp(t);
+        const outsideNested = path.join(outsideFixedRoot, 'sub', 'meeting');
+        await fs.mkdir(outsideNested, { recursive: true });
+        const escapedSession = { ...session, id: randomUUID() };
+        await fs.writeFile(
+            path.join(outsideNested, `${stamp}.md`),
+            formatTranscriptRecord(escapedSession, 'escaped.md')
+        );
+        await fs.symlink(outsideFixedRoot, path.join(wsRoot, 'linked-audio'));
+        const symlinkScanned = await scanWorkspaceTranscripts(wsRoot, {
+            directorySetting: '${workspaceFolder}/linked-audio/sub/${documentName}',
+            workspaceFsPath: wsRoot,
+        });
+        assert.equal(symlinkScanned.some(s => s.id === escapedSession.id), false);
+    }
+
     // Corrupt JSON draft in SessionStore is skipped instead of breaking history().
     const storeRoot = await temp(t);
     const store = new SessionStore(storeRoot);

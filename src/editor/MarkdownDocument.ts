@@ -2073,7 +2073,7 @@ export class MarkdownDocument {
             }
 
             // Skip if already an absolute URL or data URI
-            if (decodedSrc.startsWith('http://') || decodedSrc.startsWith('https://') || decodedSrc.startsWith('data:')) {
+            if (/^(?:https?:\/\/|data:)/i.test(decodedSrc)) {
                 return cleanedImageTag;
             }
 

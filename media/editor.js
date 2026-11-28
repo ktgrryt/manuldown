@@ -781,7 +781,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             return { kind: 'direct', src, original: src };
         }
         if (/^https?:\/\//i.test(src)) {
-            if (settingsState.allowRemoteImages && remoteImagesPermittedByCsp) {
+            if (/^https:\/\//i.test(src) && settingsState.allowRemoteImages && remoteImagesPermittedByCsp) {
                 return { kind: 'direct', src, original: src };
             }
             return { kind: 'blocked-remote', original: src };
@@ -799,9 +799,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         if (!trimmed) return;
 
         if (
-            trimmed.startsWith('data:') ||
-            trimmed.startsWith('http://') ||
-            trimmed.startsWith('https://') ||
+            /^(?:data:|https?:\/\/)/i.test(trimmed) ||
             trimmed.includes('vscode-resource') ||
             trimmed.includes('vscode-webview-resource')
         ) {
@@ -25279,6 +25277,11 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         editor.addEventListener('mousedown', (e) => {
             const link = e.target.closest('a');
             if (link && editor.contains(link)) {
+                if (link.closest('[data-exclude-from-markdown="true"], .mermaid-preview')) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return;
+                }
                 // Command+クリック（Mac）またはCtrl+クリック（Windows/Linux）でリンクを開く
                 if (e.metaKey || e.ctrlKey) {
                     e.preventDefault();
@@ -25355,6 +25358,10 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             if (link && editor.contains(link)) {
                 e.preventDefault();
                 e.stopPropagation();
+
+                if (link.closest('[data-exclude-from-markdown="true"], .mermaid-preview')) {
+                    return;
+                }
 
                 // Command+クリック時は既にmousedownで処理済み
                 if (e.metaKey || e.ctrlKey) {

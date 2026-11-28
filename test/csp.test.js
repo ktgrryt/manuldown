@@ -232,6 +232,14 @@ test('remote images enabled after load stay blocked until the editor is reopened
         'direct'
     );
     assert.equal(
+        loadClassifyImageSource({ allowRemoteImages: true }, true)('HTTPS://example.com/p.png').kind,
+        'direct'
+    );
+    assert.equal(
+        loadClassifyImageSource({ allowRemoteImages: true }, true)('http://example.com/p.png').kind,
+        'blocked-remote'
+    );
+    assert.equal(
         loadClassifyImageSource({ allowRemoteImages: true }, false)(src).kind,
         'blocked-remote'
     );
@@ -243,6 +251,20 @@ test('remote images enabled after load stay blocked until the editor is reopened
         editorSource,
         /const remoteImagesPermittedByCsp = settingsState\.allowRemoteImages;/
     );
+});
+
+test('package.json declares limited untrusted workspace support and restricts directory settings', () => {
+    const untrusted = packageJson.capabilities?.untrustedWorkspaces;
+    assert.ok(untrusted, 'capabilities.untrustedWorkspaces must be declared');
+    assert.equal(untrusted.supported, 'limited');
+    for (const key of [
+        'manulDown.images.directory',
+        'manulDown.images.moveWithDocument',
+        'manulDown.transcription.directory',
+        'manulDown.transcription.autoSave',
+    ]) {
+        assert.ok(untrusted.restrictedConfigurations.includes(key), key);
+    }
 });
 
 test('Webview CSP loads fonts, such as the KaTeX fonts, only from the extension', () => {

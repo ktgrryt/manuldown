@@ -262,3 +262,39 @@ test('source view and mixed-case Mermaid language open the same diagram; changin
     assert.equal(f.viewer.dialog, null);
     assert.ok(!f.pre.querySelector('.code-block-expand-btn'));
 });
+
+test('Mermaid previews and modal sanitize external links and inline event handlers while keeping fragment refs', async t => {
+    const f = await fixture(t);
+    const unsafeSvg = '<svg id="diagram-unsafe" viewBox="0 0 200 100">' +
+        '<defs><g id="shape-1"/></defs>' +
+        '<use href="#shape-1"/>' +
+        '<a href="javascript:alert(1)" target="_blank" onclick="alert(1)"><text>Bad JS</text></a>' +
+        '<a xlink:href="https://evil.example/phish"><text>Bad External</text></a>' +
+        '<a href="#shape-1"><text>Safe Fragment</text></a>' +
+        '</svg>';
+    const preview = f.pre.querySelector('.mermaid-preview');
+    f.manager._applyMermaidSvg(preview, unsafeSvg, (container) => {
+        const injected = container.querySelector('text');
+        if (injected) {
+            injected.setAttribute('onclick', 'alert(2)');
+        }
+    });
+
+    const anchors = Array.from(preview.querySelectorAll('a'));
+    assert.equal(anchors.length, 3);
+    assert.equal(anchors[0].getAttribute('href'), null);
+    assert.equal(anchors[0].getAttribute('target'), null);
+    assert.equal(anchors[0].getAttribute('onclick'), null);
+    assert.equal(anchors[1].getAttribute('xlink:href'), null);
+    assert.equal(anchors[2].getAttribute('href'), '#shape-1');
+    assert.equal(preview.querySelector('use').getAttribute('href'), '#shape-1');
+    assert.equal(preview.querySelector('text').getAttribute('onclick'), null);
+
+    // Clicking an anchor inside the expanded Mermaid viewer must prevent navigation.
+    f.open();
+    const modalAnchor = f.viewer.stage.querySelector('a[href$="-shape-1"]');
+    assert.ok(modalAnchor);
+    assert.match(modalAnchor.getAttribute('href'), /^#.*-shape-1$/);
+    const clickEvent = f.dispatch(modalAnchor, 'click');
+    assert.equal(clickEvent.defaultPrevented, true);
+});

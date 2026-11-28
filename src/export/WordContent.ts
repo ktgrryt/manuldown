@@ -8,6 +8,24 @@ type PrismHighlighter = {
     highlight: (text: string, grammar: object, language: string) => string;
 };
 
+const prismCache = new Map<string, Promise<PrismHighlighter>>();
+
+function getPrismHighlighter(mediaRoot: string): Promise<PrismHighlighter> {
+    let cached = prismCache.get(mediaRoot);
+    if (!cached) {
+        cached = readExportAsset(mediaRoot, 'vendor/prism.bundle.js')
+            .then(source => runInNewContext(source + '\n;Prism', {}) as PrismHighlighter)
+            .catch(error => {
+                if (prismCache.get(mediaRoot) === cached) {
+                    prismCache.delete(mediaRoot);
+                }
+                throw error;
+            });
+        prismCache.set(mediaRoot, cached);
+    }
+    return cached;
+}
+
 function prepareAlignment(math: any, preview: any, source: string): void {
     const table = math.querySelector('mtable[columnspacing~="0em"][columnalign]');
     if (!table) { return; }
@@ -108,7 +126,7 @@ export async function prepareWordContent(root: any, mediaRoot: string): Promise<
         if (language === 'mermaid') {
             figures.push({ kind: 'diagram', source, element: code.parentElement });
         } else if (language && !code.parentElement.hasAttribute('data-mdw-opaque-kind')) {
-            prism ??= runInNewContext(await readExportAsset(mediaRoot, 'vendor/prism.bundle.js') + '\n;Prism', {}) as PrismHighlighter;
+            prism ??= await getPrismHighlighter(mediaRoot);
             const grammar = prism.languages[language];
             if (grammar && typeof grammar === 'object' && Object.prototype.hasOwnProperty.call(prism.languages, language)) {
                 try {

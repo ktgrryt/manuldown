@@ -76,6 +76,12 @@ test('asset directory supports custom relative, flat, and workspaceFolder paths 
 
     // Without a workspace folder, parent traversal above the document directory is rejected.
     assert.throws(() => resolveAssetDirectoryUri(doc, '../outside', DEFAULT_IMAGES_DIRECTORY, undefined), /outside the allowed boundary/);
+
+    // Reserved VCS / editor config directories are rejected in any segment.
+    for (const template of ['.git', '.git/hooks', '.hg', '.svn', '.vscode', '${workspaceFolder}/.git/hooks', 'assets/.vscode/${documentName}']) {
+        assert.throws(() => resolveAssetDirectoryUri(doc, template, DEFAULT_IMAGES_DIRECTORY, wsRoot), /reserved/, template);
+        assert.throws(() => resolveAssetDirectoryNative('/workspace/docs/meeting.md', template, DEFAULT_TRANSCRIPTS_DIRECTORY, '/workspace'), /reserved/, template);
+    }
 });
 
 test('transcript scan hints adapt to custom directory templates', () => {

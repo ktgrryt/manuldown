@@ -384,12 +384,10 @@ export async function scanWorkspaceTranscripts(
     for (const fixedDir of hints.fixedDirs) {
         if (!isNativePathWithinDirectory(fixedDir, rootDir)) { continue; }
         try {
-            const stat = await fs.lstat(fixedDir);
-            if (!stat.isSymbolicLink() && stat.isDirectory()) {
-                await collectTranscriptFilesInDir(fixedDir, rootDir, candidateFiles, counters);
-            }
+            await assertSafeSubdirectory(fixedDir, rootDir);
+            await collectTranscriptFilesInDir(fixedDir, rootDir, candidateFiles, counters);
         } catch {
-            // Configured folder does not exist yet.
+            // Configured folder does not exist yet or traverses a symbolic link.
         }
     }
 

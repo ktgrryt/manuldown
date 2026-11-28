@@ -72,6 +72,9 @@ export class MermaidViewer {
         this.height = 0;
 
         dialog.addEventListener('click', (event) => {
+            if (event.target.closest?.('a')) {
+                event.preventDefault();
+            }
             const action = event.target.closest?.('[data-action]')?.getAttribute('data-action');
             if (action === 'close') this.close();
             else if (action === 'fit') this.fit();
@@ -193,7 +196,12 @@ export class MermaidViewer {
         const replaceIds = text => text.replace(/#([\w-]+)/g, (match, id) => ids.has(id) ? `#${ids.get(id)}` : match);
         [clone, ...clone.querySelectorAll('*')].forEach(node => {
             for (const attribute of Array.from(node.attributes)) {
-                if (attribute.name === 'id') {
+                const lowerName = attribute.name.toLowerCase();
+                if (lowerName.startsWith('on') || lowerName === 'target') {
+                    node.removeAttribute(attribute.name);
+                } else if ((lowerName === 'href' || lowerName === 'xlink:href') && !attribute.value.trim().startsWith('#')) {
+                    node.removeAttribute(attribute.name);
+                } else if (attribute.name === 'id') {
                     const mapped = ids.get(attribute.value);
                     if (mapped) node.id = mapped;
                 }

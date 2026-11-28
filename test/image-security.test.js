@@ -511,4 +511,207 @@ test('resolveImageSrcForWebview blocks non-image workspace files, encoded scheme
     const svgDataUrl = 'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3Crect%20fill%3D%22%23ff0000%22%2F%3E%3C%2Fsvg%3E';
     assert.equal(await f.provider.resolveImageSrcForWebview(svgDataUrl, f.document, f.webview), svgDataUrl);
     assert.equal(await f.provider.resolveImageSrcForWebview('./valid.png', f.document, f.webview), dataUrl);
+
+    // HTTP remote images stay blocked (matching CSP https: only), and SVG DTD/ENTITY data URLs are rejected.
+    assert.equal(await f.provider.resolveImageSrcForWebview('http://example.com/pixel.png', f.document, f.webview), null);
+    assert.equal(
+        await f.provider.resolveImageSrcForWebview(
+            'data:image/svg+xml,%3C!DOCTYPE%20svg%20%5B%3C!ENTITY%20x%20SYSTEM%20%22file%3A%2F%2F%2Fetc%2Fpasswd%22%3E%5D%3E%3Csvg%3E%26x%3B%3C%2Fsvg%3E',
+            f.document,
+            f.webview
+        ),
+        null
+    );
+
+    // Local image paths with query strings or hash fragments resolve cleanly, while %23 remains a literal '#'.
+    assert.equal(await f.provider.resolveImageSrcForWebview('./valid.png?v=1#gh-dark-mode-only', f.document, f.webview), dataUrl);
+    await f.provider.openImageFile('./valid.png?v=1#gh-dark-mode-only', f.document);
+    assert.deepEqual(f.state.errors, []);
+    assert.equal(f.state.commands.at(-1)[1].fsPath, path.join(f.workspace, 'valid.png'));
+
+    const hashNamed = path.join(f.workspace, 'pic#1.png');
+    await fs.writeFile(hashNamed, imageBytes);
+    assert.equal(await f.provider.resolveImageSrcForWebview('./pic%231.png#frag', f.document, f.webview), dataUrl);
+    await f.provider.openImageFile('./pic%231.png#frag', f.document);
+    assert.equal(f.state.commands.at(-1)[1].fsPath, hashNamed);
+});
+
+test('remoteImageSecurity and fetchRemoteImage block SSRF targets, private DNS, unsafe redirects, and preserve query params', async t => {
+    const {
+        isPrivateOrReservedIp,
+        isBlockedRemoteHostname,
+        validateRemoteImageUrl,
+        assertSafeRemoteImageHost,
+    } = require('../out/utils/remoteImageSecurity');
+
+    for (const ip of [
+        '127.0.0.1', '10.0.0.1', '172.16.0.1', '192.168.1.1', '169.254.169.254',
+        '100.64.0.1', '0.0.0.0', '224.0.0.1', '::1', '::', 'fc00::1', 'fe80::1',
+        '::ffff:127.0.0.1', '::ffff:169.254.169.254', '64:ff9b::10.0.0.1', '2002:7f00:0001::1',
+    ]) {
+        assert.equal(isPrivateOrReservedIp(ip), true, ip);
+    }
+    for (const ip of ['93.184.216.34', '1.1.1.1', '8.8.8.8', '2606:2800:220:1:248:1893:25c8:1946']) {
+        assert.equal(isPrivateOrReservedIp(ip), false, ip);
+    }
+    for (const host of ['localhost', 'sub.localhost', 'printer.local', 'metadata.google.internal', '127.0.0.1', '[::1]']) {
+        assert.equal(isBlockedRemoteHostname(host), true, host);
+    }
+
+    assert.throws(() => validateRemoteImageUrl('https://user:pass@example.com/a.png'), /credentials/);
+    assert.throws(() => validateRemoteImageUrl('http://example.com/a.png', { httpsOnly: true }), /Only HTTPS/);
+    assert.throws(() => validateRemoteImageUrl('https://169.254.169.254/latest/meta-data/'), /local or private/);
+    await assert.rejects(
+        assertSafeRemoteImageHost(new URL('https://rebind.example/a.png'), async () => ['93.184.216.34', '10.0.0.5']),
+        /local or private/
+    );
+
+    const f = await fixture(t);
+    const originalFetch = globalThis.fetch;
+    const createHeaders = (values) => ({
+        get: (name) => values[String(name).toLowerCase()] ?? null,
+    });
+    try {
+        let fetchCalls = 0;
+        globalThis.fetch = async () => { fetchCalls++; throw new Error('should not fetch'); };
+        f.provider.resolveRemoteHostAddresses = async (host) =>
+            host === 'internal.example' ? ['127.0.0.1'] : ['93.184.216.34'];
+
+        await assert.rejects(f.provider.fetchRemoteImage('https://127.0.0.1/a.png'), /local or private/);
+        await assert.rejects(f.provider.fetchRemoteImage('https://internal.example/a.png'), /local or private/);
+        assert.equal(fetchCalls, 0);
+
+        // Redirect to a private host is rejected and response body is cancelled.
+        let cancelled = false;
+        globalThis.fetch = async (url, options) => {
+            assert.equal(options.redirect, 'manual');
+            return {
+                ok: false,
+                status: 302,
+                statusText: 'Found',
+                headers: createHeaders({ location: 'https://169.254.169.254/latest/meta-data/' }),
+                body: { cancel: async () => { cancelled = true; } },
+            };
+        };
+        await assert.rejects(f.provider.fetchRemoteImage('https://example.com/start.png'), /local or private/);
+        assert.equal(cancelled, true);
+
+        // Redirect downgrade from https to http is rejected.
+        globalThis.fetch = async () => ({
+            ok: false,
+            status: 301,
+            statusText: 'Moved Permanently',
+            headers: createHeaders({ location: 'http://example.com/downgraded.png' }),
+            body: { cancel: async () => {} },
+        });
+        await assert.rejects(f.provider.fetchRemoteImage('https://example.com/start.png'), /Only HTTPS/);
+
+        // Too many redirects are rejected.
+        let hops = 0;
+        globalThis.fetch = async () => {
+            hops++;
+            return {
+                ok: false,
+                status: 302,
+                statusText: 'Found',
+                headers: createHeaders({ location: `https://example.com/hop-${hops}.png` }),
+                body: { cancel: async () => {} },
+            };
+        };
+        await assert.rejects(f.provider.fetchRemoteImage('https://example.com/start.png'), /too many redirects/i);
+        assert.equal(hops, 6);
+
+        // Signed URL query parameters remain intact without percent-encoding '=' or '&'.
+        const streamBody = (buf) => {
+            let sent = false;
+            return {
+                getReader: () => ({
+                    read: async () => sent ? { done: true } : ((sent = true), { done: false, value: new Uint8Array(buf) }),
+                    cancel: async () => {},
+                }),
+            };
+        };
+        const requestedUrls = [];
+        globalThis.fetch = async (url) => {
+            requestedUrls.push(url);
+            return {
+                ok: true,
+                status: 200,
+                statusText: 'OK',
+                headers: createHeaders({ 'content-type': 'image/png' }),
+                body: streamBody(imageBytes),
+            };
+        };
+        const signedUrl = 'https://example.com/photo.png?token=abc&w=100';
+        const fetched = await f.provider.fetchRemoteImage(signedUrl);
+        assert.equal(requestedUrls[0], signedUrl);
+        assert.deepEqual(Buffer.from(fetched.bytes), imageBytes);
+
+        // resolveRemoteExportImage preserves signed query params and rejects spoofed remote content.
+        f.state.settings['security.allowRemoteImages'] = true;
+        const exported = await f.provider.resolveRemoteExportImage(signedUrl);
+        assert.equal(exported, dataUrl);
+        assert.equal(requestedUrls[1], signedUrl);
+
+        globalThis.fetch = async () => ({
+            ok: true,
+            status: 200,
+            statusText: 'OK',
+            headers: createHeaders({ 'content-type': 'image/png' }),
+            body: streamBody(Buffer.from('<html>not a png</html>')),
+        });
+        assert.equal(await f.provider.resolveRemoteExportImage('https://example.com/spoof.png'), null);
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+test('MarkdownDocument recognizes case-insensitive HTTPS and DATA image URLs', async t => {
+    const f = await fixture(t);
+    const document = {
+        ...f.document,
+        getText: () => `![upper](HTTPS://example.com/a.png)\n\n![data](DATA:image/png;base64,${imageBytes.toString('base64')})\n`,
+    };
+    const html = new MarkdownDocument(document, f.webview).toHtml();
+    const imgs = Array.from(require('@mixmark-io/domino').createWindow(html).document.querySelectorAll('img'));
+    assert.equal(imgs[0].getAttribute('data-md-path'), null);
+    assert.equal(imgs[0].getAttribute('src'), 'HTTPS://example.com/a.png');
+    assert.equal(imgs[1].getAttribute('data-md-path'), null);
+    assert.equal(imgs[1].getAttribute('src'), `DATA:image/png;base64,${imageBytes.toString('base64')}`);
+});
+
+test('saveImageBytes is blocked inside untrusted workspaces and loadCustomSlashCommandsFromDisk stats before reading', async t => {
+    const f = await fixture(t);
+    const prevTrusted = vscodeMock.workspace.isTrusted;
+    const prevReadDir = vscodeMock.workspace.fs.readDirectory;
+    try {
+        vscodeMock.workspace.isTrusted = false;
+        await assert.rejects(
+            f.provider.saveImageBytes(imageBytes, 'image/png', f.document, f.webview),
+            /untrusted workspace/
+        );
+        assert.deepEqual(await fs.readdir(f.workspace), []);
+
+        vscodeMock.workspace.isTrusted = true;
+        const slashDir = path.join(f.root, 'slash-commands');
+        await fs.mkdir(slashDir);
+        const oversized = path.join(slashDir, 'huge.md');
+        const small = path.join(slashDir, 'ok.md');
+        await fs.writeFile(oversized, Buffer.alloc(129 * 1024, 0x61));
+        await fs.writeFile(small, '---\nlabel: OK\n---\nHello');
+        vscodeMock.workspace.fs.readDirectory = async dirUri => {
+            const entries = await fs.readdir(dirUri.fsPath, { withFileTypes: true });
+            return entries.map(e => [e.name, e.isSymbolicLink() ? 65 : e.isDirectory() ? 2 : 1]);
+        };
+        f.provider.getCustomSlashTemplateRootUri = () => fileUri(slashDir);
+        f.state.reads.length = 0;
+        const commands = await f.provider.loadCustomSlashCommandsFromDisk();
+        assert.equal(commands.length, 1);
+        assert.equal(commands[0].id, 'ok');
+        assert.equal(f.state.reads.includes(oversized), false);
+        assert.equal(f.state.reads.includes(small), true);
+    } finally {
+        vscodeMock.workspace.isTrusted = prevTrusted;
+        vscodeMock.workspace.fs.readDirectory = prevReadDir;
+    }
 });

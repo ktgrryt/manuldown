@@ -68,3 +68,85 @@ export function imageMatchesMimeType(bytes: Uint8Array, mime: string): boolean {
             return false;
     }
 }
+
+export function decodeImageDataUrl(
+    dataUrl: string,
+    fallbackMimeType: string,
+    maxBytes: number
+): { bytes: Buffer; mimeType: string } | { error: 'invalid' | 'unsupported' | 'too-large' } {
+    if (typeof dataUrl !== 'string') {
+        return { error: 'invalid' };
+    }
+    const commaIndex = dataUrl.indexOf(',');
+    if (commaIndex <= 5 || commaIndex > 1024) {
+        return { error: 'invalid' };
+    }
+
+    const header = dataUrl.slice(0, commaIndex);
+    const dataPart = dataUrl.slice(commaIndex + 1);
+    const headerMatch = header.match(/^data:([^;]+)/i);
+    const headerMimeType = headerMatch ? headerMatch[1] : '';
+    const mimeType = normalizeImageMimeType(headerMimeType || fallbackMimeType);
+    if (!mimeType) {
+        return { error: 'unsupported' };
+    }
+    const isBase64 = /;base64(?:;|$)/i.test(header);
+
+    let buffer: Buffer;
+    if (isBase64) {
+        const maxEncodedLength = Math.ceil(maxBytes / 3) * 4 + 4;
+        if (dataPart.length > maxEncodedLength) {
+            return { error: 'too-large' };
+        }
+        const normalizedBase64 = dataPart.replace(/\s/g, '');
+        const paddingLength = normalizedBase64.endsWith('==')
+            ? 2
+            : (normalizedBase64.endsWith('=') ? 1 : 0);
+        const estimatedBytes = Math.floor(normalizedBase64.length * 3 / 4) - paddingLength;
+        if (!Number.isSafeInteger(estimatedBytes) || estimatedBytes <= 0) {
+            return { error: 'invalid' };
+        }
+        if (estimatedBytes > maxBytes) {
+            return { error: 'too-large' };
+        }
+        buffer = Buffer.from(normalizedBase64, 'base64');
+    } else {
+        if (dataPart.length > maxBytes * 3) {
+            return { error: 'too-large' };
+        }
+        const decoded = Buffer.allocUnsafe(Math.min(dataPart.length * 3, maxBytes));
+        let written = 0;
+        for (let index = 0; index < dataPart.length;) {
+            if (dataPart[index] === '%') {
+                const encoded = dataPart.slice(index + 1, index + 3);
+                if (!/^[0-9a-f]{2}$/i.test(encoded)) {
+                    return { error: 'invalid' };
+                }
+                if (written >= decoded.length) {
+                    return { error: 'too-large' };
+                }
+                decoded[written++] = Number.parseInt(encoded, 16);
+                index += 3;
+            } else {
+                const end = dataPart.indexOf('%', index);
+                const literal = dataPart.slice(index, end < 0 ? dataPart.length : end);
+                const length = Buffer.byteLength(literal, 'utf8');
+                if (written + length > maxBytes) {
+                    return { error: 'too-large' };
+                }
+                decoded.write(literal, written, length, 'utf8');
+                written += length;
+                index += literal.length;
+            }
+        }
+        buffer = decoded.subarray(0, written);
+    }
+
+    if (buffer.byteLength <= 0) {
+        return { error: 'invalid' };
+    }
+    if (buffer.byteLength > maxBytes) {
+        return { error: 'too-large' };
+    }
+    return { bytes: buffer, mimeType };
+}

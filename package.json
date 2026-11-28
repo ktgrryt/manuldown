@@ -24,6 +24,18 @@
   "engines": {
     "vscode": "^1.85.0"
   },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In Restricted Mode, ManulDown disables automatic workspace image cleanup/moves, workspace image saving, and workspace transcript auto-saving/scanning, and ignores workspace-scoped directory settings.",
+      "restrictedConfigurations": [
+        "manulDown.images.directory",
+        "manulDown.images.moveWithDocument",
+        "manulDown.transcription.directory",
+        "manulDown.transcription.autoSave"
+      ]
+    }
+  },
   "categories": [
     "Other"
   ],

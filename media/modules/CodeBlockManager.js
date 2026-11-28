@@ -636,18 +636,42 @@ export class CodeBlockManager {
         this.mermaidRenderHandles.set(pre, handle);
     }
 
+    _sanitizeMermaidPreview(preview) {
+        if (!preview || typeof preview.querySelectorAll !== 'function') {
+            return;
+        }
+        // Diagram directives must not introduce external resource loads or
+        // bypass the editor's link security gate.
+        preview.querySelectorAll('*').forEach((element) => {
+            for (const name of ['href', 'xlink:href']) {
+                const value = element.getAttribute(name);
+                if (value !== null && !value.trim().startsWith('#')) {
+                    element.removeAttribute(name);
+                }
+            }
+            for (const attr of Array.from(element.attributes || [])) {
+                const lower = String(attr.name || '').toLowerCase();
+                if (lower.startsWith('on') || lower === 'target') {
+                    element.removeAttribute(attr.name);
+                }
+            }
+        });
+    }
+
     _applyMermaidSvg(preview, svg, bindFunctions) {
         if (!preview) {
             return;
         }
         preview.classList.remove('mermaid-error');
         preview.innerHTML = svg;
+        this._sanitizeMermaidPreview(preview);
         if (typeof bindFunctions === 'function') {
             try {
                 bindFunctions(preview);
             } catch (error) {
                 console.warn('Mermaid bindFunctions failed:', error);
             }
+            this._sanitizeMermaidPreview(preview);
         }
     }
 

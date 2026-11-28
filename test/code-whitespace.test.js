@@ -3419,6 +3419,7 @@ test('local image URL imports are rejected before their contents are read', asyn
 
 test('remote image downloads enforce declared, streamed, and time limits', async () => {
     const provider = new MarkdownEditorProvider({});
+    provider.resolveRemoteHostAddresses = async () => ['93.184.216.34'];
     const originalFetch = globalThis.fetch;
     const originalLimit = MarkdownEditorProvider.maxImportedImageBytes;
     const originalTimeout = MarkdownEditorProvider.remoteImageTimeoutMs;

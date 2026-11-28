@@ -11,7 +11,12 @@ import { WorkspaceLinkPicker } from './WorkspaceLinkPicker';
 import { resolveToolbarItems, ToolbarItems } from './ToolbarItems';
 import { getNonce } from '../utils/getNonce';
 import { getLoadingSpinnerCss } from '../utils/loadingSpinner';
-import { imageExtension, imageMatchesMimeType, normalizeImageMimeType } from '../utils/importedImages';
+import { decodeImageDataUrl, imageExtension, imageMatchesMimeType, normalizeImageMimeType } from '../utils/importedImages';
+import {
+    assertSafeRemoteImageHost,
+    defaultResolveRemoteHostAddresses,
+    validateRemoteImageUrl,
+} from '../utils/remoteImageSecurity';
 import {
     encodeMarkdownRelativePath,
     isUriLexicallyWithinDirectory,
@@ -1819,10 +1824,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 }
             }
             if (/^https?:\/\//i.test(source)) {
-                if (!this.getBooleanSetting('security.allowRemoteImages', false) || !/^https:\/\//i.test(source)) { return null; }
-                const fetched = await this.fetchRemoteImage(vscode.Uri.parse(source), true);
-                const mime = fetched.mimeType || this.getImageMimeTypeFromPath(source);
-                return `data:${mime};base64,${Buffer.from(fetched.bytes).toString('base64')}`;
+                return this.resolveRemoteExportImage(source);
             }
             const live = vscode.workspace.textDocuments.find(item => item.uri.toString() === documentKey) ?? document;
             return this.resolveImageSrcForWebview(source, live, webviewPanel.webview);
@@ -1830,6 +1832,11 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         const exportSource = { capture: captureExport, resolveImage: resolveExportImage };
         this.exportSources.set(documentKey, exportSource);
         this.pdfPreviewProvider?.bindDocument(document, captureExport, resolveExportImage);
+
+        const isActiveCurrentEditor = (): boolean =>
+            !editorDisposed &&
+            this.webviewPanels.get(documentKey) === webviewPanel &&
+            webviewPanel.active;
 
         // Handle messages from the webview
         webviewPanel.webview.onDidReceiveMessage(
@@ -1841,6 +1848,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                         }
                         break;
                     case 'exportHtml':
+                        if (!isActiveCurrentEditor()) { break; }
                         try {
                             await exportHtml(this.context.extensionUri, document.uri, captureExport, resolveExportImage);
                         } catch (error) {
@@ -1848,6 +1856,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                         }
                         break;
                     case 'exportWord':
+                        if (!isActiveCurrentEditor()) { break; }
                         try {
                             await exportWord(this.context.extensionUri, document.uri, captureExport, resolveExportImage);
                         } catch (error) {
@@ -1855,6 +1864,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                         }
                         break;
                     case 'openPdfPreview':
+                        if (!isActiveCurrentEditor()) { break; }
                         if (!this.pdfPreviewProvider) {
                             this.pdfPreviewProvider = new PdfPreviewProvider(this.context);
                             this.context.subscriptions.push(this.pdfPreviewProvider);
@@ -2338,6 +2348,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                         }
                         break;
                     case 'requestImageFile':
+                        if (!isActiveCurrentEditor()) { break; }
                         await this.pickImageForInsertion(
                             document,
                             webviewPanel.webview,
@@ -2345,6 +2356,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                         );
                         break;
                     case 'saveImage':
+                        if (!isActiveCurrentEditor()) { break; }
                         // Save the pasted image as a file
                         await this.saveImageFromDataUrl(
                             message.dataUrl,
@@ -2362,6 +2374,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                         );
                         break;
                     case 'saveImageFromUri':
+                        if (!isActiveCurrentEditor()) { break; }
                         // URI strings from clipboard/drag data are untrusted.
                         await this.saveImageFromUri(
                             message.uri,
@@ -2455,6 +2468,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                         );
                         break;
                     case 'writeClipboard':
+                        if (!isActiveCurrentEditor()) { break; }
                         {
                             const requestId = typeof message.requestId === 'string' ? message.requestId : '';
                             try {
@@ -2491,6 +2505,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                         }
                         break;
                     case 'switchEditorTab':
+                        if (!isActiveCurrentEditor()) { break; }
                         if (message.direction === 'next') {
                             await vscode.commands.executeCommand('workbench.action.nextEditor');
                         } else if (message.direction === 'previous') {
@@ -3295,6 +3310,14 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
 
             let fileContent: Uint8Array;
             try {
+                const fileStat = await vscode.workspace.fs.stat(fileUri);
+                if (
+                    (fileStat.type & vscode.FileType.SymbolicLink) !== 0 ||
+                    (fileStat.type & vscode.FileType.File) === 0 ||
+                    fileStat.size > MarkdownEditorProvider.maxCustomSlashTemplateBytes
+                ) {
+                    continue;
+                }
                 fileContent = await vscode.workspace.fs.readFile(fileUri);
             } catch {
                 continue;
@@ -5084,6 +5107,9 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
 
         const documentDir = this.getDocumentDirectoryUri(document);
         const workspaceRoot = vscode.workspace.getWorkspaceFolder(document.uri)?.uri;
+        if (workspaceRoot && vscode.workspace.isTrusted === false) {
+            throw new ImageImportError('Saving images is disabled in an untrusted workspace.');
+        }
         const directorySetting = vscode.workspace.getConfiguration('manulDown', document.uri)
             .get<string>('images.directory', DEFAULT_IMAGES_DIRECTORY);
         let resolvedDir;
@@ -5200,64 +5226,19 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         } = {}
     ): Promise<boolean> {
         try {
-            if (typeof dataUrl !== 'string') {
-                throw new ImageImportError('Invalid image data URL.');
-            }
-            const commaIndex = dataUrl.indexOf(',');
-            if (commaIndex <= 5 || commaIndex > 1024) {
-                throw new ImageImportError('Invalid image data URL.');
-            }
-
-            const header = dataUrl.slice(0, commaIndex);
-            const dataPart = dataUrl.slice(commaIndex + 1);
-            const headerMatch = header.match(/^data:([^;]+)/i);
-            const headerMimeType = headerMatch ? headerMatch[1] : '';
-            const normalizedMimeType = this.normalizeImportedImageMimeType(headerMimeType || mimeType);
-            const isBase64 = /;base64(?:;|$)/i.test(header);
-
-            let buffer: Buffer;
-            if (isBase64) {
-                const maxEncodedLength = Math.ceil(
-                    MarkdownEditorProvider.maxImportedImageBytes / 3
-                ) * 4 + 4;
-                if (dataPart.length > maxEncodedLength) {
+            const decoded = decodeImageDataUrl(dataUrl, mimeType, MarkdownEditorProvider.maxImportedImageBytes);
+            if ('error' in decoded) {
+                if (decoded.error === 'too-large') {
                     throw new ImageImportError(this.getImageTooLargeMessage());
                 }
-                const normalizedBase64 = dataPart.replace(/\s/g, '');
-                const paddingLength = normalizedBase64.endsWith('==')
-                    ? 2
-                    : (normalizedBase64.endsWith('=') ? 1 : 0);
-                const estimatedBytes = Math.floor(normalizedBase64.length * 3 / 4) - paddingLength;
-                this.assertImportedImageSize(estimatedBytes);
-                buffer = Buffer.from(normalizedBase64, 'base64');
-            } else {
-                if (dataPart.length > MarkdownEditorProvider.maxImportedImageBytes * 3) {
-                    throw new ImageImportError(this.getImageTooLargeMessage());
+                if (decoded.error === 'unsupported') {
+                    throw new ImageImportError('The selected image format is not supported.');
                 }
-                const decoded = Buffer.allocUnsafe(Math.min(dataPart.length * 3, MarkdownEditorProvider.maxImportedImageBytes));
-                let written = 0;
-                for (let index = 0; index < dataPart.length;) {
-                    if (dataPart[index] === '%') {
-                        const encoded = dataPart.slice(index + 1, index + 3);
-                        if (!/^[0-9a-f]{2}$/i.test(encoded)) {throw new ImageImportError('Invalid image data URL.');}
-                        if (written >= decoded.length) {throw new ImageImportError(this.getImageTooLargeMessage());}
-                        decoded[written++] = Number.parseInt(encoded, 16);
-                        index += 3;
-                    } else {
-                        const end = dataPart.indexOf('%', index);
-                        const literal = dataPart.slice(index, end < 0 ? dataPart.length : end);
-                        const length = Buffer.byteLength(literal, 'utf8');
-                        this.assertImportedImageSize(written + length);
-                        decoded.write(literal, written, length, 'utf8');
-                        written += length;
-                        index += literal.length;
-                    }
-                }
-                buffer = decoded.subarray(0, written);
+                throw new ImageImportError('Invalid image data URL.');
             }
 
-            this.assertImportedImageSize(buffer.byteLength);
-            await this.saveImageBytes(buffer, normalizedMimeType, document, webview, options);
+            this.assertImportedImageSize(decoded.bytes.byteLength);
+            await this.saveImageBytes(decoded.bytes, decoded.mimeType, document, webview, options);
             return true;
         } catch (error) {
             console.error('[saveImageFromDataUrl] Error saving image:', error);
@@ -5275,8 +5256,10 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         }
     }
 
-    private getStrictImageMimeTypeFromPath(pathLike: string): string | null {
-        const normalized = (pathLike || '').split('#')[0].split('?')[0].toLowerCase();
+    private getStrictImageMimeTypeFromPath(pathLike: string, isFilePath = false): string | null {
+        const normalized = isFilePath
+            ? (pathLike || '').toLowerCase()
+            : (pathLike || '').split('#')[0].split('?')[0].toLowerCase();
 
         if (normalized.endsWith('.png')) {
             return 'image/png';
@@ -5355,8 +5338,25 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         return vscode.Uri.joinPath(this.getDocumentDirectoryUri(document), normalized);
     }
 
+    private async resolveRemoteExportImage(source: string): Promise<string | null> {
+        if (!this.getBooleanSetting('security.allowRemoteImages', false) || !/^https:\/\//i.test(source)) {
+            return null;
+        }
+        const fetched = await this.fetchRemoteImage(source, true);
+        const rawMime = fetched.mimeType || this.getImageMimeTypeFromPath(source);
+        const normalizedMime = normalizeImageMimeType(rawMime);
+        if (!normalizedMime || !imageMatchesMimeType(fetched.bytes, normalizedMime)) {
+            return null;
+        }
+        return `data:${normalizedMime};base64,${Buffer.from(fetched.bytes).toString('base64')}`;
+    }
+
+    private resolveRemoteHostAddresses(hostname: string): Promise<string[]> {
+        return defaultResolveRemoteHostAddresses(hostname);
+    }
+
     private async fetchRemoteImage(
-        sourceUri: vscode.Uri,
+        sourceUri: vscode.Uri | string,
         httpsOnly = false
     ): Promise<{ bytes: Uint8Array; mimeType: string | null }> {
         type SimpleBodyReader = {
@@ -5368,7 +5368,22 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             status: number;
             statusText: string;
             headers: { get(name: string): string | null };
-            body?: { getReader(): SimpleBodyReader } | null;
+            body?: {
+                getReader?: () => SimpleBodyReader;
+                cancel?: (reason?: unknown) => Promise<void>;
+            } | null;
+        };
+        const cancelResponseBody = async (response: SimpleFetchResponse): Promise<void> => {
+            if (!response.body) {
+                return;
+            }
+            if (typeof response.body.cancel === 'function') {
+                await response.body.cancel().catch(() => {});
+                return;
+            }
+            if (typeof response.body.getReader === 'function') {
+                await response.body.getReader().cancel().catch(() => {});
+            }
         };
         type SimpleFetch = (
             input: string,
@@ -5378,6 +5393,17 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         const fetchFn = (globalThis as unknown as { fetch?: SimpleFetch }).fetch;
         if (!fetchFn) {
             throw new Error('Fetch API is unavailable.');
+        }
+
+        const rawUrl = typeof sourceUri === 'string'
+            ? sourceUri
+            : sourceUri.toString(true);
+        let currentUrl: URL;
+        try {
+            currentUrl = validateRemoteImageUrl(rawUrl, { httpsOnly });
+            await assertSafeRemoteImageHost(currentUrl, host => this.resolveRemoteHostAddresses(host));
+        } catch (error) {
+            throw new ImageImportError(error instanceof Error ? error.message : 'Blocked remote image URL.');
         }
 
         const controller = new AbortController();
@@ -5393,22 +5419,30 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                     accept: 'image/*,*/*;q=0.8'
                 },
                 signal: controller.signal,
-                ...(httpsOnly ? { redirect: 'manual' as const } : {}),
+                redirect: 'manual' as const,
             };
-            let url = sourceUri.toString();
-            let response = await fetchFn(url, requestOptions);
-            if (httpsOnly) {
-                for (let redirects = 0; [301, 302, 303, 307, 308].includes(response.status); redirects++) {
-                    const location = response.headers.get('location');
-                    if (!location || redirects >= 5) { throw new ImageImportError('The remote image has too many redirects.'); }
-                    const next = new URL(location, url);
-                    if (next.protocol !== 'https:' || next.username || next.password) {
-                        throw new ImageImportError('PDF images can only redirect to HTTPS image URLs.');
-                    }
-                    await response.body?.getReader().cancel();
-                    url = next.href;
-                    response = await fetchFn(url, requestOptions);
+            let response = await fetchFn(currentUrl.href, requestOptions);
+            for (let redirects = 0; [301, 302, 303, 307, 308].includes(response.status); redirects++) {
+                const location = response.headers.get('location');
+                if (!location || redirects >= 5) {
+                    await cancelResponseBody(response);
+                    throw new ImageImportError('The remote image has too many redirects.');
                 }
+                const nextRaw = new URL(location, currentUrl).href;
+                const hopHttpsOnly = httpsOnly || currentUrl.protocol === 'https:';
+                let nextUrl: URL;
+                try {
+                    nextUrl = validateRemoteImageUrl(nextRaw, { httpsOnly: hopHttpsOnly });
+                    await assertSafeRemoteImageHost(nextUrl, host => this.resolveRemoteHostAddresses(host));
+                } catch (error) {
+                    await cancelResponseBody(response);
+                    throw new ImageImportError(
+                        error instanceof Error ? error.message : 'Blocked remote image redirect.'
+                    );
+                }
+                await cancelResponseBody(response);
+                currentUrl = nextUrl;
+                response = await fetchFn(currentUrl.href, requestOptions);
             }
 
             if (!response.ok) {
@@ -5529,7 +5563,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             if (!allowRemoteImageImport) {
                 throw new Error('Remote image import is disabled.');
             }
-            const remoteImage = await this.fetchRemoteImage(sourceUri);
+            const remoteImage = await this.fetchRemoteImage(raw, false);
             const mimeType = remoteImage.mimeType || this.getImageMimeTypeFromPath(sourceUri.path);
 
             await this.saveImageBytes(
@@ -5690,17 +5724,24 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 let imagePath = trimmedSrc;
                 const hadExplicitScheme = /^[a-z][a-z0-9+.-]*:/i.test(imagePath) && !path.win32.isAbsolute(imagePath);
                 if (!hadExplicitScheme) {
+                    const suffixIndex = imagePath.search(/[?#]/);
+                    if (suffixIndex >= 0) {
+                        imagePath = imagePath.slice(0, suffixIndex);
+                    }
                     try {
                         imagePath = decodeURIComponent(imagePath);
                     } catch {
                         // Preserve literal percent signs in unencoded paths.
                     }
-                    if (/^[a-z][a-z0-9+.-]*:/i.test(imagePath) && !path.win32.isAbsolute(imagePath)) {
+                    if (!imagePath || (/^[a-z][a-z0-9+.-]*:/i.test(imagePath) && !path.win32.isAbsolute(imagePath))) {
                         vscode.window.showErrorMessage('Opening images with encoded URI schemes is blocked.');
                         return;
                     }
                 }
                 imageUri = this.resolveImageSourceUri(imagePath, document);
+                if (hadExplicitScheme) {
+                    imageUri = imageUri.with({ query: '', fragment: '' });
+                }
             }
 
             const allowFileLinks = this.getBooleanSetting('security.allowFileLinks', false);
@@ -5810,22 +5851,32 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 return null;
             }
 
-            // Preserve data:image/* URLs before percent-decoding (decoding would turn
-            // %23 into '#' and truncate percent-encoded inline SVGs). Reject non-image
-            // data: URLs.
+            // Validate data:image/* URLs (including SVG entity/DTD checks) before
+            // returning them to the Webview or embedding them in exports.
             if (/^data:/i.test(rawSrc)) {
-                return /^data:image\/[a-z0-9.+-]+[;,]/i.test(rawSrc) ? rawSrc : null;
+                const decoded = decodeImageDataUrl(rawSrc, '', MarkdownEditorProvider.maxImportedImageBytes);
+                if ('error' in decoded || !imageMatchesMimeType(decoded.bytes, decoded.mimeType)) {
+                    return null;
+                }
+                return rawSrc;
             }
 
             if (/^https?:\/\//i.test(rawSrc)) {
-                return this.getBooleanSetting('security.allowRemoteImages', false) ? rawSrc : null;
+                return this.getBooleanSetting('security.allowRemoteImages', false) && /^https:\/\//i.test(rawSrc)
+                    ? rawSrc
+                    : null;
             }
 
-            let decodedSrc = rawSrc;
+            const suffixIndex = rawSrc.search(/[?#]/);
+            const pathWithoutSuffix = suffixIndex >= 0 ? rawSrc.slice(0, suffixIndex) : rawSrc;
+            let decodedSrc = pathWithoutSuffix;
             try {
                 decodedSrc = decodeURIComponent(decodedSrc);
             } catch {
                 // Use the original value when decode fails.
+            }
+            if (!decodedSrc) {
+                return null;
             }
 
             // Reject percent-encoded schemes (e.g. %68ttps://, %64ata:, file:) that
@@ -5846,7 +5897,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 root = vscode.Uri.file(rootPath);
             }
             if (!await isUriSecurelyWithinDirectory(sourceUri, root, uri => vscode.workspace.fs.stat(uri))) {return null;}
-            const mime = this.getStrictImageMimeTypeFromPath(sourceUri.path);
+            const mime = this.getStrictImageMimeTypeFromPath(sourceUri.path, true);
             if (!mime) {return null;}
             const stat = await vscode.workspace.fs.stat(sourceUri);
             if ((stat.type & vscode.FileType.Directory) !== 0) {return null;}

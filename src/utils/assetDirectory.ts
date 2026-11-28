@@ -7,6 +7,7 @@ export const DEFAULT_TRANSCRIPTS_DIRECTORY = 'transcripts/${documentName}';
 
 const UNSAFE_SETTING_PATTERN = /[\u0000-\u001f\u007f]/;
 const SCHEME_OR_DRIVE_PATTERN = /^[a-z][a-z0-9+.-]*:/i;
+const RESERVED_DIRECTORY_SEGMENTS = new Set(['.git', '.hg', '.svn', '.vscode']);
 
 export interface ParsedDirectoryTemplate {
     raw: string;
@@ -73,6 +74,9 @@ export function parseDirectoryTemplate(
         }
         if (SCHEME_OR_DRIVE_PATTERN.test(part)) {
             throw new Error('The configured directory path contains an invalid segment.');
+        }
+        if (RESERVED_DIRECTORY_SEGMENTS.has(part.toLowerCase())) {
+            throw new Error('The configured directory path cannot target a reserved repository or editor metadata folder.');
         }
         templateSegments.push(part);
     }
