@@ -8,6 +8,7 @@ const exportFormats = new Map([
     ['exportPdf', 'PDF'],
     ['exportHtml', 'HTML'],
     ['exportWord', 'DOCX'],
+    ['exportMarkdownZip', 'Markdown (ZIP)'],
 ]);
 const documentCommands = new Set(['settings', 'transcribe', 'export', 'cleanupImages', ...exportFormats.keys()]);
 const alwaysVisibleCommands = new Set(['settings', 'export', 'cleanupImages', ...exportFormats.keys()]);
@@ -38,6 +39,7 @@ export class ToolbarManager {
         this.onCleanupImages = options.onCleanupImages || null;
         this.onExportHtml = options.onExportHtml || null;
         this.onExportWord = options.onExportWord || null;
+        this.onExportMarkdownZip = options.onExportMarkdownZip || null;
         this.onExportPdf = options.onExportPdf || null;
         this.onFormatSelectedCells = options.onFormatSelectedCells || null;
         this.getSelectedCellFormatState = options.getSelectedCellFormatState || (() => null);
@@ -515,6 +517,10 @@ export class ToolbarManager {
         }
         if (command === 'exportWord') {
             this.onExportWord?.();
+            return;
+        }
+        if (command === 'exportMarkdownZip') {
+            this.onExportMarkdownZip?.();
             return;
         }
         if (command === 'exportPdf') {

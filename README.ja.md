@@ -136,6 +136,12 @@ Mermaid図、色や罫線の再現が必要な数式、WebPなどの画像には
 
 PDF出力にはVSCode DesktopのローカルワークスペースとGoogle ChromeまたはMicrosoft Edgeが必要です。ブラウザーは自動検出します。必要に応じて `manulDown.pdf.browserPath` に実行ファイル（macOSでは `.app` も可）を指定してください。
 
+### Markdown (ZIP)へのエクスポート
+
+ツールバーの **… → Export → Markdown (ZIP)** から、編集中のMarkdownファイルと参照されている画像を1つの `.zip` アーカイブにまとめて保存できます。同梱した画像はアーカイブ内の `images/` に配置し、書き出した `.md` ファイル内の画像パスを対応する相対パスへ自動調整します。本文のその他の記法はそのまま保持します。
+
+リモート画像は `manulDown.security.allowRemoteImages` の設定に従います。読み込めない画像やブロックされた画像は元のリンクを保持したまま保存し、保存時にお知らせします。
+
 ### Markdown原文の保持
 
 ファイルを開くだけでは原文を変更しません。編集時も、未変更のブロックやインライン書式、表の空白、空行などは元の記法を保持します。
@@ -161,6 +167,7 @@ PDF出力にはVSCode DesktopのローカルワークスペースとGoogle Chrom
 | `/export-pdf` | PDFのエクスポートプレビューを開く |
 | `/export-html` | HTMLファイルとして保存 |
 | `/export-word` | Word文書（`.docx`）として保存 |
+| `/export-zip` | Markdownと関連画像をZIPファイルとして保存 |
 | `/record` | 文字起こしパネルを開いて録音入力を選択 |
 | `/settings` | ManulDownの設定を開く |
 

@@ -25,6 +25,7 @@ function loadPdfModules(extra = {}) {
             ...require('../../out/export/PdfHtmlBuilder'),
             ...require('../../out/export/HtmlExport'),
             ...require('../../out/export/WordExport'),
+            ...require('../../out/export/MarkdownZipExport'),
             ...require('../../out/export/BrowserPdfRenderer'),
             ...require('../../out/export/PdfPreviewHtml'),
             ...require('../../out/export/PdfBreakAnchors'),

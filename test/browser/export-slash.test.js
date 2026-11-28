@@ -9,7 +9,7 @@ test('hovering over Export opens the format menu over the edge of the tools menu
     const overflow = "document.querySelector('.toolbar-overflow-menu')";
     const trigger = `${overflow}.querySelector('[data-command="export"]')`;
     const formats = "document.getElementById('toolbar-export-menu')";
-    const actions = () => evaluate("hostMessages.map(m => m.type).filter(type => ['chooseExport', 'openPdfPreview', 'exportHtml', 'exportWord'].includes(type))");
+    const actions = () => evaluate("hostMessages.map(m => m.type).filter(type => ['chooseExport', 'openPdfPreview', 'exportHtml', 'exportWord', 'exportMarkdownZip'].includes(type))");
     const getPoint = element => evaluate(`(() => {
         const button = ${element};
         button.scrollIntoView({ block: 'nearest' });
@@ -50,7 +50,7 @@ test('hovering over Export opens the format menu over the edge of the tools menu
         assert.equal(await evaluate(`${overflow}.scrollHeight`), height);
     };
     await openFormats('right');
-    assert.deepEqual(await evaluate(`Array.from(${formats}.children, item => item.textContent)`), ['PDF', 'HTML', 'DOCX']);
+    assert.deepEqual(await evaluate(`Array.from(${formats}.children, item => item.textContent)`), ['PDF', 'HTML', 'DOCX', 'Markdown (ZIP)']);
     await hover(`${formats}.querySelector('[data-command="exportPdf"]')`);
     await evaluate('new Promise(resolve => setTimeout(resolve, 200))');
     assert.ok(await evaluate(`!${formats}.hidden && ${formats}.matches(':hover')`));
@@ -81,20 +81,25 @@ test('hovering over Export opens the format menu over the edge of the tools menu
     await click(`${formats}.querySelector('[data-command="exportWord"]')`);
     assert.deepEqual(await actions(), ['openPdfPreview', 'exportHtml', 'exportWord']);
     assert.ok(await evaluate(`${formats}.hidden && ${overflow}.hidden`));
+    await openFormats('left');
+    await hover(`${formats}.querySelector('[data-command="exportMarkdownZip"]')`);
+    await click(`${formats}.querySelector('[data-command="exportMarkdownZip"]')`);
+    assert.deepEqual(await actions(), ['openPdfPreview', 'exportHtml', 'exportWord', 'exportMarkdownZip']);
+    assert.ok(await evaluate(`${formats}.hidden && ${overflow}.hidden`));
 });
 
 test('slash export synchronizes the text and opens the chosen export once', async t => {
     const { evaluate, waitFor, key, select, reset, connection, sessionId } = await openEditor(t, '本文');
-    const formats = ['openPdfPreview', 'exportHtml', 'exportWord'];
+    const formats = ['openPdfPreview', 'exportHtml', 'exportWord', 'exportMarkdownZip'];
     for (const [index, expected] of formats.entries()) {
         await reset('本文');
         await select("[document.querySelector('#editor p').firstChild, 2]");
         await evaluate('window.hostMessages.length = 0');
         await connection.send('Input.insertText', { text: ' /export' }, sessionId);
         const items = "document.querySelectorAll('.slash-command-menu:not(.insert-command-menu) .slash-command-name')";
-        await waitFor(items + '.length === 3');
+        await waitFor(items + '.length === 4');
         assert.deepEqual(await evaluate('Array.from(' + items + ', item => item.textContent)'),
-            ['/export-pdf', '/export-html', '/export-word']);
+            ['/export-pdf', '/export-html', '/export-word', '/export-zip']);
         for (let step = 0; step < index; step++) await key('ArrowDown', 'ArrowDown', 40);
         await key('Enter', 'Enter', 13);
         const messages = await evaluate('window.hostMessages');

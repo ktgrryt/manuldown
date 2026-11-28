@@ -1962,7 +1962,8 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         onCleanupImages: () => vscode.postMessage({ type: 'cleanupUnusedImages' }),
         onExportHtml: () => vscode.postMessage({ type: 'exportHtml' }),
         onExportPdf: () => vscode.postMessage({ type: 'openPdfPreview' }),
-        onExportWord: () => vscode.postMessage({ type: 'exportWord' })
+        onExportWord: () => vscode.postMessage({ type: 'exportWord' }),
+        onExportMarkdownZip: () => vscode.postMessage({ type: 'exportMarkdownZip' })
     });
 
     function openManulDownSettings() {
@@ -6270,7 +6271,8 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         ...[
             ['export-pdf', 'exportPdf', 'Open the PDF export preview'],
             ['export-html', 'exportHtml', 'Export as HTML'],
-            ['export-word', 'exportWord', 'Export as Word']
+            ['export-word', 'exportWord', 'Export as Word'],
+            ['export-zip', 'exportMarkdownZip', 'Export as Markdown with images (ZIP)']
         ].map(([id, command, description]) => ({
             id, source: 'builtin', description, syncAfterRemoval: true,
             action: () => toolbarManager.executeCommand(command)

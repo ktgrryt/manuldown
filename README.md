@@ -136,6 +136,12 @@ Page breaks are saved per document in the current VSCode environment without cha
 
 PDF export requires a local workspace in VSCode Desktop and Google Chrome or Microsoft Edge. Browsers are detected automatically; if needed, set `manulDown.pdf.browserPath` to the browser executable (or an `.app` path on macOS).
 
+### Exporting Markdown (ZIP)
+
+Choose **… → Export → Markdown (ZIP)** to save the current edits together with their referenced images in a single `.zip` archive. Bundled images are placed under `images/` inside the archive, and image links in the exported `.md` file are rewritten to match while preserving the rest of the Markdown source.
+
+Remote images follow `manulDown.security.allowRemoteImages`. Unavailable or blocked images keep their original links in the exported Markdown and are reported after saving.
+
 ### Preserving Markdown Source
 
 Opening a file leaves its source unchanged. When editing, unchanged blocks, inline formatting, table spacing, and blank lines retain their original syntax.
@@ -161,6 +167,7 @@ Type `/` at the start of a line or after whitespace to open the insert menu. Dir
 | `/export-pdf` | Open the PDF export preview |
 | `/export-html` | Save as an HTML file |
 | `/export-word` | Save as a Word document (`.docx`) |
+| `/export-zip` | Save as a `.zip` archive with Markdown and images |
 | `/record` | Open the transcription panel and choose a recording input |
 | `/settings` | Open ManulDown settings |
 

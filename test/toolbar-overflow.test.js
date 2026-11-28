@@ -179,7 +179,7 @@ test('Export remains in the ellipsis even when every editing button fits', async
     assert.equal(trigger.getAttribute('aria-expanded'), 'true');
     assert.equal(trigger.nextElementSibling, f.manager.exportMenu);
     assert.equal(f.manager.exportMenu.hidden, false);
-    assert.deepEqual(Array.from(f.manager.exportMenu.children, item => item.textContent), ['PDF', 'HTML', 'DOCX']);
+    assert.deepEqual(Array.from(f.manager.exportMenu.children, item => item.textContent), ['PDF', 'HTML', 'DOCX', 'Markdown (ZIP)']);
 });
 
 test('footnote numbers keep editing tools disabled in the overflow menu while Settings remains available', async (t) => {

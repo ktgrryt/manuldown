@@ -32,6 +32,7 @@ import { protectMarkdownTocs } from './MarkdownToc';
 import { CalloutService, isCalloutFormatChange, isCalloutService, isCalloutTypeChange, parseCallout, resolveCalloutService, serializeCallout } from './Callouts';
 import { exportHtml } from '../export/HtmlExport';
 import { exportWord } from '../export/WordExport';
+import { exportMarkdownZip } from '../export/MarkdownZipExport';
 import { PdfPreviewProvider } from '../export/PdfPreviewProvider';
 import { runUnusedImageCleanup, UnusedImageCandidate } from './MarkdownImageCleanup';
 import TurndownService from 'turndown';
@@ -1865,6 +1866,14 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                             await exportWord(this.context.extensionUri, document.uri, captureExport, resolveExportImage);
                         } catch (error) {
                             void vscode.window.showErrorMessage(`Word export failed: ${error instanceof Error ? error.message : String(error)}`);
+                        }
+                        break;
+                    case 'exportMarkdownZip':
+                        if (!isActiveCurrentEditor()) { break; }
+                        try {
+                            await exportMarkdownZip(document.uri, captureExport, resolveExportImage);
+                        } catch (error) {
+                            void vscode.window.showErrorMessage(`Markdown ZIP export failed: ${error instanceof Error ? error.message : String(error)}`);
                         }
                         break;
                     case 'openPdfPreview':

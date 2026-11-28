@@ -51,6 +51,19 @@ test('HTML export opens without moving a read-only object selection or adding ed
     assert.equal(opened, 1);
 });
 
+test('Markdown ZIP export opens without moving a read-only object selection or adding editor history', async () => {
+    const { ToolbarManager } = await toolbarManagerModulePromise;
+    let opened = 0;
+    const manager = new ToolbarManager(
+        { focus: () => assert.fail('Markdown ZIP export owns its focus') },
+        { saveState: () => assert.fail('Markdown ZIP export must not add an editing undo step') },
+        { onExportMarkdownZip: () => { opened++; } }
+    );
+    manager.isSelectionOnReadOnlyObject = () => true;
+    manager.executeCommand('exportMarkdownZip');
+    assert.equal(opened, 1);
+});
+
 for (const command of ['bold', 'italic', 'strikethrough', 'inlinecode']) {
     test(`${command} delegates the selected cell range before creating a native caret`, async () => {
         const { ToolbarManager } = await toolbarManagerModulePromise;

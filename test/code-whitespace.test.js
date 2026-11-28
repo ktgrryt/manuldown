@@ -481,7 +481,7 @@ test('callout service selections are shared across documents for one window sess
     assert.equal(new MarkdownEditorProvider({}).getWebviewSettings().calloutDefaultService, 'qiita');
 });
 
-test('editor export messages open the PDF preview or the save dialog for HTML and DOCX', async t => {
+test('editor export messages open the PDF preview or the save dialog for HTML, DOCX, and Markdown ZIP', async t => {
     const { provider, document, webview } = await createEditorSyncHarness();
     t.after(() => webview.dispose());
     const previews = [];
@@ -491,9 +491,13 @@ test('editor export messages open the PDF preview or the save dialog for HTML an
     assert.deepEqual(vscodeMockState.saveDialogCalls, []);
     await webview.sendMessage({ type: 'exportHtml' });
     await webview.sendMessage({ type: 'exportWord' });
+    await webview.sendMessage({ type: 'exportMarkdownZip' });
     assert.deepEqual(vscodeMockState.quickPickCalls, []);
-    assert.deepEqual(vscodeMockState.saveDialogCalls.map(dialog => dialog.defaultUri.path),
-        [document.uri.path.replace(/\.md$/, '.html'), document.uri.path.replace(/\.md$/, '.docx')]);
+    assert.deepEqual(vscodeMockState.saveDialogCalls.map(dialog => dialog.defaultUri.path), [
+        document.uri.path.replace(/\.md$/, '.html'),
+        document.uri.path.replace(/\.md$/, '.docx'),
+        document.uri.path.replace(/\.md$/, '.zip'),
+    ]);
     assert.deepEqual(vscodeMockState.errors, []);
 });
 
