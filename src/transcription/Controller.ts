@@ -350,7 +350,7 @@ export class TranscriptionController {
             if (action === 'open' && item) { this.selected.set(doc, item); }
             if (action === 'discard' && item) {
                 const ctx = this.docContext(doc);
-                if (item.transcriptFile && ctx.scanRoot) {
+                if (item.transcriptFile && ctx.scanRoot && (!ctx.workspaceFsPath || this.workspaceTrusted)) {
                     await discardWorkspaceTranscript(item.transcriptFile, ctx.scanRoot);
                 }
                 await this.store.discard(item);
@@ -500,7 +500,22 @@ export class TranscriptionController {
             this.status.command = 'manulDown.transcriptionControls';
             this.status.tooltip = 'Control recording for ' + vscode.Uri.parse(doc).fsPath;
             this.timer = setInterval(() => this.refreshStatus(), 1000);
-            recording.resume();
+            try {
+                recording.resume();
+            } catch (error) {
+                recording.dispose();
+                if (this.active === recording) {
+                    this.active = undefined;
+                    clearInterval(this.timer);
+                    this.status?.hide();
+                    this.updateTabDecoration();
+                }
+                if (this.selected.get(doc)?.id === session.id) {
+                    this.selected.delete(doc);
+                }
+                await this.store.discard(session).catch(() => {});
+                throw error;
+            }
         } finally { this.setup = undefined; this.setupDoc = undefined; this.snapshot(doc); }
     }
     private changed(doc: string) {

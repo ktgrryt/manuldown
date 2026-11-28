@@ -86,6 +86,11 @@ export function parseDirectoryTemplate(
         ? templateSegments[0]
         : undefined;
     const segments = templateSegments.map(part => part.replace(/\$\{documentName\}/g, documentName));
+    for (const segment of segments) {
+        if (RESERVED_DIRECTORY_SEGMENTS.has(segment.toLowerCase())) {
+            throw new Error('The configured directory path cannot target a reserved repository or editor metadata folder.');
+        }
+    }
 
     return {
         raw: template,

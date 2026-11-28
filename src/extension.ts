@@ -443,9 +443,13 @@ async function syncDefaultMarkdownAssociationWithSetting(
 }
 
 function getOpenByDefaultSetting(): boolean {
-    return vscode.workspace
-        .getConfiguration(MANULDOWN_CONFIGURATION_SECTION)
-        .get<boolean>(OPEN_BY_DEFAULT_SETTING_KEY, true);
+    const config = vscode.workspace.getConfiguration(MANULDOWN_CONFIGURATION_SECTION);
+    const inspection = config.inspect<unknown>(OPEN_BY_DEFAULT_SETTING_KEY);
+    if (inspection) {
+        return typeof inspection.globalValue === 'boolean' ? inspection.globalValue : true;
+    }
+    const value = config.get<unknown>(OPEN_BY_DEFAULT_SETTING_KEY);
+    return typeof value === 'boolean' ? value : true;
 }
 
 async function setOpenByDefaultSetting(value: boolean): Promise<void> {

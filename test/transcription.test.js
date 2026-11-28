@@ -189,6 +189,34 @@ test('an inference failure stops capture and preserves the last durable hypothes
     assert.ok(closed);
 });
 
+test('pause failure interrupts cleanly instead of stranding the recording in pausing phase', async () => {
+    const session = draft('file:///one.md');
+    let feed;
+    let disposed = 0;
+    const recorder = new Recording(
+        session,
+        { async decode() { return 'ok'; }, dispose() { disposed++; } },
+        send => {
+            feed = send;
+            return {
+                async stop() { throw new Error('capture stop failed'); },
+                dispose() {},
+            };
+        },
+        async () => {},
+        () => {}
+    );
+    recorder.resume();
+    feed(tone(200));
+    assert.equal(recorder.phase, 'recording');
+    await recorder.pause();
+    await settle();
+    await settle();
+    assert.equal(recorder.phase, 'ended');
+    assert.equal(session.error, 'capture stop failed');
+    assert.equal(disposed, 1);
+});
+
 test('rejects untrusted redirects, credentials and altered cached models before launching inference', async t => {
     for (const url of ['http://github.com/x', 'https://github.com.example.org', 'https://github.com:444',
         'https://user@huggingface.co/a', 'https://localhost/a', 'https://evil-hf.co/a']) assert.equal(trustedDownload(new URL(url)), false, url);
@@ -512,6 +540,32 @@ test('transcription controls use the chosen input, document history and model se
         resolvePrompt('Start Recording');
         await starting;
         assert.deepEqual(captures, []);
+    });
+
+    await t.test('a synchronous resume failure cleans up active state so subsequent recordings can start', async t => {
+        const { controller } = await fixture(t);
+        const doc = 'file:///resume-failure.md';
+        showRecordingNotice = false;
+        t.after(() => { showRecordingNotice = true; });
+        const origResume = Recording.prototype.resume;
+        let failOnce = true;
+        Recording.prototype.resume = function () {
+            if (failOnce) {
+                failOnce = false;
+                throw new Error('spawn failed');
+            }
+            return origResume.call(this);
+        };
+        t.after(() => { Recording.prototype.resume = origResume; });
+        errors.length = 0;
+        await controller.handle(doc, 'start', undefined, 'mic');
+        assert.match(errors.at(-1), /spawn failed/);
+
+        // Subsequent start must succeed instead of failing with "Another recording or download is in progress."
+        errors.length = 0;
+        await controller.handle(doc, 'start', undefined, 'mic');
+        assert.deepEqual(errors, []);
+        await controller.handle(doc, 'stop');
     });
 
     await t.test('auto-saves completed recordings to transcripts/<doc>/YYYYMMDD-HHmmss.md as the workspace source of truth', async t => {

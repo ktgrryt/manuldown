@@ -1843,7 +1843,11 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             async (message) => {
                 switch (message.type) {
                     case 'transcription':
-                        if (!editorDisposed && this.webviewPanels.get(documentKey) === webviewPanel) {
+                        if (
+                            !editorDisposed &&
+                            this.webviewPanels.get(documentKey) === webviewPanel &&
+                            (message.action === 'load' || webviewPanel.active)
+                        ) {
                             await this.getTranscriptionController().handle(documentKey, message.action, message.id, message.source, message.requestId);
                         }
                         break;
@@ -2452,7 +2456,12 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                         }
                         break;
                     case 'copyMarkdown':
-                        if (typeof message.html === 'string' && message.html) {
+                        if (!isActiveCurrentEditor()) { break; }
+                        if (
+                            typeof message.html === 'string' &&
+                            message.html &&
+                            message.html.length <= 2 * 1024 * 1024
+                        ) {
                             try {
                                 const markdown = this.htmlToClipboardMarkdown(message.html, document);
                                 await vscode.env.clipboard.writeText(markdown);
@@ -5642,6 +5651,13 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             const rawPath = fragmentIndex >= 0 ? rawUrl.slice(0, fragmentIndex) : rawUrl;
             const fragment = fragmentIndex >= 0 ? rawUrl.slice(fragmentIndex + 1) : '';
             const decodedPath = decodeURIComponent(rawPath);
+            if (
+                !decodedPath ||
+                (/^[a-z][a-z0-9+.-]*:/i.test(decodedPath) &&
+                    !(path.win32.isAbsolute(decodedPath) && !decodedPath.startsWith('/')))
+            ) {
+                return invalid;
+            }
             const isHomeRelativePath = decodedPath === '~' || decodedPath.startsWith('~/');
             if (isHomeRelativePath && document.uri.scheme !== 'file') {
                 return {

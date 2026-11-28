@@ -578,6 +578,7 @@
         },
         "manulDown.openByDefault": {
           "type": "boolean",
+          "scope": "application",
           "default": true,
           "description": "Open Markdown files with ManulDown by default."
         },

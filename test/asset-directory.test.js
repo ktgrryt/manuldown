@@ -82,6 +82,12 @@ test('asset directory supports custom relative, flat, and workspaceFolder paths 
         assert.throws(() => resolveAssetDirectoryUri(doc, template, DEFAULT_IMAGES_DIRECTORY, wsRoot), /reserved/, template);
         assert.throws(() => resolveAssetDirectoryNative('/workspace/docs/meeting.md', template, DEFAULT_TRANSCRIPTS_DIRECTORY, '/workspace'), /reserved/, template);
     }
+    // Reserved directory names introduced via ${documentName} substitution are also rejected.
+    const dotGitDoc = makeUri('/workspace/docs/.git.md');
+    const dotVscodeDoc = makeUri('/workspace/docs/.vscode.md');
+    assert.throws(() => resolveAssetDirectoryUri(dotGitDoc, '${documentName}', DEFAULT_IMAGES_DIRECTORY, wsRoot), /reserved/);
+    assert.throws(() => resolveAssetDirectoryUri(dotVscodeDoc, 'assets/${documentName}', DEFAULT_IMAGES_DIRECTORY, wsRoot), /reserved/);
+    assert.throws(() => resolveAssetDirectoryNative('/workspace/docs/.git.md', '${documentName}', DEFAULT_TRANSCRIPTS_DIRECTORY, '/workspace'), /reserved/);
 });
 
 test('transcript scan hints adapt to custom directory templates', () => {

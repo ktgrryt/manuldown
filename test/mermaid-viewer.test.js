@@ -298,3 +298,25 @@ test('Mermaid previews and modal sanitize external links and inline event handle
     const clickEvent = f.dispatch(modalAnchor, 'click');
     assert.equal(clickEvent.defaultPrevented, true);
 });
+
+test('HTML code block preview CSP never allows http: and follows allowRemoteImages', async t => {
+    const f = await fixture(t);
+    const htmlPre = f.document.createElement('pre');
+    const htmlCode = f.document.createElement('code');
+    htmlCode.className = 'language-html';
+    htmlCode.textContent = '<p>Hello</p>';
+    htmlPre.appendChild(htmlCode);
+    f.editor.appendChild(htmlPre);
+
+    f.manager._setHtmlView(htmlPre, 'preview');
+    f.manager._renderHtmlPreview(htmlPre, htmlCode);
+    const frame = htmlPre.querySelector('.html-preview iframe');
+    assert.ok(frame);
+    assert.match(frame.getAttribute('srcdoc'), /img-src data:;/);
+    assert.doesNotMatch(frame.getAttribute('srcdoc'), /http:/);
+
+    global.window.__manulDownSettings = { allowRemoteImages: true };
+    f.manager._renderHtmlPreview(htmlPre, htmlCode);
+    assert.match(frame.getAttribute('srcdoc'), /img-src data: https:;/);
+    assert.doesNotMatch(frame.getAttribute('srcdoc'), /http:/);
+});

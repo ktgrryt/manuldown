@@ -275,6 +275,20 @@ function collectPaths(markdown: string, includeLinks: boolean): PathReference[] 
         }
     };
 
+    const hasBlankLineBefore = (text: string, index: number): boolean => {
+        if (index === 0) {
+            return true;
+        }
+        if (text[index - 1] !== '\n') {
+            return false;
+        }
+        let cursor = index - 2;
+        while (cursor >= 0 && (text[cursor] === ' ' || text[cursor] === '\t')) {
+            cursor--;
+        }
+        return cursor < 0 || text[cursor] === '\n';
+    };
+
     const scanFootnotes = (source: SourceText, depth: number, protectedRanges: Array<[number, number]>): void => {
         if (depth >= 8) {
             return;
@@ -283,7 +297,7 @@ function collectPaths(markdown: string, includeLinks: boolean): PathReference[] 
         for (let match; (match = prefix.exec(source.text));) {
             const position = source.offsets[match.index];
             if (seenFootnotes.has(position) || inRawHtml(position) ||
-                (match.index !== 0 && !/(?:^|\n)[ \t]*\n$/.test(source.text.slice(0, match.index))) ||
+                !hasBlankLineBefore(source.text, match.index) ||
                 protectedRanges.some(([start, end]) => position >= start && position < end)) {
                 continue;
             }

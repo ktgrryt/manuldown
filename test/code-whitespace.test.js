@@ -648,6 +648,12 @@ test('copying Markdown through the host writes text without changing the documen
     assert.deepEqual(vscodeMockState.writes, []);
     for (const html of [null, 42, '']) await webview.sendMessage({ type: 'copyMarkdown', html });
     assert.equal(vscodeMockState.clipboardWrites.length, 1);
+    webview.setActive(false);
+    await webview.sendMessage({ type: 'copyMarkdown', html: '<p>background</p>' });
+    assert.equal(vscodeMockState.clipboardWrites.length, 1, 'inactive panel cannot overwrite clipboard');
+    webview.setActive(true);
+    await webview.sendMessage({ type: 'copyMarkdown', html: '<p>' + 'a'.repeat(2 * 1024 * 1024) + '</p>' });
+    assert.equal(vscodeMockState.clipboardWrites.length, 1, 'oversized HTML payload is ignored');
     webview.dispose();
 });
 

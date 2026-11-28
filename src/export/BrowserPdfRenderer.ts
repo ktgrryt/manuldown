@@ -12,8 +12,10 @@ type PendingCall = { resolve: (value: any) => void; reject: (error: Error) => vo
 /** The small, stable CDP surface needed for printing, over private OS pipes.
  * No debugging port, browser download, or dependency on VS Code's Electron. */
 export class ChromiumConnection {
+    private static readonly maxBufferedBytes = 256 * 1024 * 1024;
     private sequence = 0;
     private chunks: Buffer[] = [];
+    private bufferedBytes = 0;
     private pending = new Map<number, PendingCall>();
     private closed = false;
     private failure: Error | null = null;
@@ -33,11 +35,20 @@ export class ChromiumConnection {
 
     private fail(error: Error): void {
         this.failure = error;
+        this.chunks = [];
+        this.bufferedBytes = 0;
         for (const call of this.pending.values()) { clearTimeout(call.timer); call.reject(error); }
         this.pending.clear();
     }
 
     private receive(chunk: Buffer): void {
+        if (this.closed || this.failure) { return; }
+        this.bufferedBytes += chunk.length;
+        if (this.bufferedBytes > ChromiumConnection.maxBufferedBytes) {
+            this.fail(new Error('The PDF browser response exceeded the safe buffer limit.'));
+            this.close();
+            return;
+        }
         this.chunks.push(chunk);
         if (!chunk.includes(0)) { return; }
         const bytes = Buffer.concat(this.chunks);
@@ -56,6 +67,7 @@ export class ChromiumConnection {
             } catch { this.fail(new Error('Invalid response from the PDF browser.')); }
         }
         this.chunks = start < bytes.length ? [bytes.subarray(start)] : [];
+        this.bufferedBytes = start < bytes.length ? bytes.length - start : 0;
     }
 
     send(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<any> {

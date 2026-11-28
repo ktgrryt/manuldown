@@ -396,9 +396,12 @@ export class CodeBlockManager {
         }
         // srcdoc also inherits the webview's CSP, including its remote-image
         // preference. This additional policy only permits static HTML/CSS.
+        const allowRemoteImages = typeof window !== 'undefined' &&
+            window.__manulDownSettings?.allowRemoteImages === true;
+        const imgSrcPolicy = allowRemoteImages ? 'data: https:' : 'data:';
         const html = '<!DOCTYPE html><html><head><meta charset="UTF-8">' +
             '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; ' +
-            'script-src \'none\'; style-src \'unsafe-inline\'; img-src data: https: http:; ' +
+            `script-src 'none'; style-src 'unsafe-inline'; img-src ${imgSrcPolicy}; ` +
             'form-action \'none\'; base-uri \'none\'">' +
             '<meta name="viewport" content="width=device-width, initial-scale=1.0">' +
             '<style>html { color-scheme: light; } body { margin: 16px; }</style>' +

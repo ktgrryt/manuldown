@@ -710,6 +710,17 @@ test('saveImageBytes is blocked inside untrusted workspaces and loadCustomSlashC
         assert.equal(commands[0].id, 'ok');
         assert.equal(f.state.reads.includes(oversized), false);
         assert.equal(f.state.reads.includes(small), true);
+
+        // resolveLinkOpenTarget rejects percent-encoded URI schemes after decoding.
+        for (const encoded of [
+            '%66ile:///etc/passwd',
+            `%66ile://${f.document.uri.path}`,
+            '%63ommand:workbench.action.terminal.new',
+            '%68ttps://example.com/',
+        ]) {
+            const target = await f.provider.resolveLinkOpenTarget(encoded, f.document);
+            assert.equal(target.uri, null, encoded);
+        }
     } finally {
         vscodeMock.workspace.isTrusted = prevTrusted;
         vscodeMock.workspace.fs.readDirectory = prevReadDir;

@@ -90,6 +90,8 @@ export class Recording {
         this.phase = 'pausing';
         this.transition = this.releaseInput().then(() => {
             if (this.phase === 'pausing') { this.phase = 'paused'; this.changed(); }
+        }, error => {
+            this.interrupt(error instanceof Error ? error.message : String(error));
         });
         this.changed();
         return this.transition;

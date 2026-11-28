@@ -17,6 +17,7 @@ type ImageDirectory = { uri: vscode.Uri; boundary: vscode.Uri };
 const maxSharedDocuments = 2000;
 const maxSharedDocumentBytes = 2 * 1024 * 1024;
 const maxSharedScanBytes = 32 * 1024 * 1024;
+const maxSharedImageCopyBytes = 20 * 1024 * 1024;
 // Keep closed readers consistent with VS Code's built-in Markdown language.
 const markdownExtensions = ['md', 'mkd', 'mkdn', 'mdwn', 'mdown', 'markdown', 'markdn',
     'mdtxt', 'mdtext', 'litcoffee', 'ron', 'ronn', 'workbook', 'mdc'];
@@ -292,12 +293,25 @@ export class MarkdownImageMover {
                     if (!sourceRoot || !await this.safePath(source, sourceRoot, false)) {
                         return empty;
                     }
+                    let sharedBytes: Uint8Array | undefined;
+                    if (shared) {
+                        const sourceStat = await vscode.workspace.fs.stat(source);
+                        if (sourceStat.size > maxSharedImageCopyBytes) {
+                            replacements.set(sourceKey, source);
+                            continue;
+                        }
+                        sharedBytes = await vscode.workspace.fs.readFile(source);
+                        if (sharedBytes.byteLength > maxSharedImageCopyBytes) {
+                            replacements.set(sourceKey, source);
+                            continue;
+                        }
+                    }
                     target = await this.reserveTarget(desired, reserved, token);
                     if (!target) {
                         return empty;
                     }
                     if (shared) {
-                        edit.createFile(target, { contents: await vscode.workspace.fs.readFile(source),
+                        edit.createFile(target, { contents: sharedBytes!,
                             overwrite: false }, metadata);
                     } else {
                         edit.renameFile(source, target, { overwrite: false }, metadata);

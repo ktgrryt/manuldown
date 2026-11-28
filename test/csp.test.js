@@ -216,6 +216,7 @@ test('toolbar checkbox preferences reach the Webview without carrying unknown se
 test('security settings can only be configured in user settings', () => {
     const properties = packageJson.contributes.configuration.properties;
     for (const key of [
+        'manulDown.openByDefault',
         'manulDown.security.allowRemoteImages',
         'manulDown.security.allowRemoteImageImport',
         'manulDown.security.allowFileLinks',

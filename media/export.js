@@ -50,11 +50,15 @@ window.manulPdfReady = (async () => {
             try {
                 const { svg } = await deadline(window.mermaid.render(`pdf-diagram-${sequence++}`, code.textContent), 'Diagram rendering');
                 container.innerHTML = svg;
-                // Diagram directives must not introduce external resource loads.
-                for (const element of container.querySelectorAll('[href], [xlink\\:href]')) {
-                    for (const name of ['href', 'xlink:href']) {
-                        const value = element.getAttribute(name);
-                        if (value && !value.startsWith('#')) element.removeAttribute(name);
+                // Diagram directives must not introduce external links, scripts, or event handlers.
+                for (const element of container.querySelectorAll('*')) {
+                    for (const attribute of Array.from(element.attributes)) {
+                        const lowerName = attribute.name.toLowerCase();
+                        if (lowerName.startsWith('on') || lowerName === 'target') {
+                            element.removeAttribute(attribute.name);
+                        } else if ((lowerName === 'href' || lowerName === 'xlink:href') && !attribute.value.trim().startsWith('#')) {
+                            element.removeAttribute(attribute.name);
+                        }
                     }
                 }
                 code.parentElement.replaceWith(container);
