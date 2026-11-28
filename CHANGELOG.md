@@ -6,6 +6,18 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [2.5.1] - 2026-11-28
+
+### Security
+- Block SSRF targets (private/loopback/metadata IPv4/IPv6 ranges, reserved hostnames, embedded credentials, private DNS results, and unsafe/downgraded redirects) and validate MIME/payload bytes during remote image import and export.
+- Sanitize Mermaid SVGs in the editor preview, expanded viewer, and HTML/PDF exports (stripping external `href`/`xlink:href`, `on*`, and `target` attributes), and restrict HTML code block preview CSP away from `http:`.
+- Declare `capabilities.untrustedWorkspaces` (`limited`), block workspace image saving and transcript deletion in Restricted Mode, restrict `manulDown.openByDefault` to application scope, and block reserved metadata folders (`.git`, `.hg`, `.svn`, `.vscode`) before and after `${documentName}` expansion.
+- Require active editor panels for privileged webview messages (`copyMarkdown`, interactive `transcription` actions, exports, image saves, clipboard writes), reject percent-encoded URI schemes in link resolution, verify intermediate symlinks during fixed-directory transcript scanning, and stat custom slash templates before reading.
+
+### Fixed
+- Preserve signed remote image query parameters (`?token=...&w=...`), support `?query`/`#fragment` suffixes and literal `#` filenames on local images, and unify case-insensitive `https:`/`data:` handling.
+- Clean up active transcription state on synchronous capture startup errors and recover cleanly when pausing fails, cap shared image copy sizes and CDP pipe buffers, cache Prism VM evaluation for Word exports, and avoid quadratic scanning on footnote definitions.
+
 ## [2.5.0] - 2026-11-27
 
 ### Added
