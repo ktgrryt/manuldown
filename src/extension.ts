@@ -48,6 +48,9 @@ export function activate(context: vscode.ExtensionContext) {
         vscode.commands.registerCommand('manulDown.openTranscription', () => {
             provider.postMessageToActiveEditor({ type: 'openTranscription' }, { reveal: true });
         }),
+        vscode.commands.registerCommand('manulDown.openBacklinks', () => {
+            provider.postMessageToActiveEditor({ type: 'openBacklinks' }, { reveal: true });
+        }),
         vscode.commands.registerCommand('manulDown.startRecording', () => {
             provider.postMessageToActiveEditor({ type: 'transcriptionCommand', command: 'start' }, { reveal: true });
         }),

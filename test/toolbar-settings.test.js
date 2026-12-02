@@ -28,7 +28,7 @@ test('the toolbar setting exposes placement options for every button and removes
         assert.equal(setting.default[key], 'hidden', key);
     }
     assert.equal(setting.default.transcribe, 'toolbar', 'transcribe');
-    for (const key of ['export', 'cleanupImages', 'settings']) {
+    for (const key of ['backlinks', 'export', 'cleanupImages', 'settings']) {
         assert.equal(setting.default[key], 'menu', key);
     }
 });
@@ -40,6 +40,7 @@ test('toolbar preferences resolve placement values, support legacy booleans, and
         h4: 'toolbar',
         image: true,
         transcribe: false,
+        backlinks: 'toolbar',
         export: 'toolbar',
         cleanupImages: 'hidden',
         settings: 'hidden',
@@ -52,6 +53,7 @@ test('toolbar preferences resolve placement values, support legacy booleans, and
     assert.equal(items.h4, 'toolbar');
     assert.equal(items.image, 'toolbar');
     assert.equal(items.transcribe, 'hidden');
+    assert.equal(items.backlinks, 'toolbar');
     assert.equal(items.export, 'toolbar');
     assert.equal(items.cleanupImages, 'hidden');
     assert.equal(items.settings, 'hidden');

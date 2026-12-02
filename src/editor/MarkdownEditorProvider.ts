@@ -1,5 +1,7 @@
 import { transcriptionHtml } from '../transcription/PanelHtml';
 import { TranscriptionController } from '../transcription/Controller';
+import { backlinksHtml } from './BacklinksPanelHtml';
+import { markdownBacklinkExtensionPattern, scanWorkspaceBacklinks } from './Backlinks';
 import * as vscode from 'vscode';
 import * as http from 'http';
 import * as https from 'https';
@@ -1843,6 +1845,91 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             this.webviewPanels.get(documentKey) === webviewPanel &&
             webviewPanel.active;
 
+        let backlinksUrisById = new Map<string, vscode.Uri>();
+        let activeBacklinksScan: { id: number; cancellation: vscode.CancellationTokenSource } | null = null;
+        let nextBacklinksScanId = 0;
+        let backlinksRefreshTimer: NodeJS.Timeout | null = null;
+
+        const cancelBacklinksScan = (): void => {
+            if (activeBacklinksScan) {
+                activeBacklinksScan.cancellation.cancel();
+                activeBacklinksScan.cancellation.dispose();
+                activeBacklinksScan = null;
+            }
+        };
+
+        const cancelScheduledBacklinksRefresh = (): void => {
+            if (backlinksRefreshTimer !== null) {
+                clearTimeout(backlinksRefreshTimer);
+                backlinksRefreshTimer = null;
+            }
+        };
+
+        const runBacklinksScan = async (requestId?: number): Promise<void> => {
+            cancelScheduledBacklinksRefresh();
+            cancelBacklinksScan();
+            if (!isCurrentEditor()) {
+                return;
+            }
+            const scanId = ++nextBacklinksScanId;
+            const cancellation = new vscode.CancellationTokenSource();
+            activeBacklinksScan = { id: scanId, cancellation };
+            try {
+                const result = await scanWorkspaceBacklinks(document.uri, { token: cancellation.token });
+                if (
+                    cancellation.token.isCancellationRequested ||
+                    activeBacklinksScan?.id !== scanId ||
+                    !isCurrentEditor()
+                ) {
+                    return;
+                }
+                backlinksUrisById = result.urisById;
+                void webviewPanel.webview.postMessage({
+                    type: 'backlinksState',
+                    ...(requestId !== undefined ? { requestId } : {}),
+                    status: result.status,
+                    items: result.items,
+                    totalLinks: result.totalLinks,
+                    ...(result.truncated ? { truncated: true } : {}),
+                    ...(result.message ? { message: result.message } : {}),
+                });
+            } catch {
+                if (
+                    cancellation.token.isCancellationRequested ||
+                    activeBacklinksScan?.id !== scanId ||
+                    !isCurrentEditor()
+                ) {
+                    return;
+                }
+                void webviewPanel.webview.postMessage({
+                    type: 'backlinksState',
+                    ...(requestId !== undefined ? { requestId } : {}),
+                    status: 'error',
+                    items: [],
+                    totalLinks: 0,
+                    message: 'Could not scan workspace backlinks.',
+                });
+            } finally {
+                if (activeBacklinksScan?.id === scanId) {
+                    activeBacklinksScan.cancellation.dispose();
+                    activeBacklinksScan = null;
+                }
+            }
+        };
+
+        const scheduleBacklinksRefresh = (): void => {
+            if (!isCurrentEditor() || !this.initializedPanels.has(webviewPanel)) {
+                return;
+            }
+            cancelScheduledBacklinksRefresh();
+            backlinksRefreshTimer = setTimeout(() => {
+                backlinksRefreshTimer = null;
+                if (isCurrentEditor() && this.initializedPanels.has(webviewPanel)) {
+                    void runBacklinksScan();
+                }
+            }, 300);
+        };
+
         // Handle messages from the webview
         webviewPanel.webview.onDidReceiveMessage(
             async (message) => {
@@ -1854,6 +1941,46 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                             (message.action === 'load' || webviewPanel.active)
                         ) {
                             await this.getTranscriptionController().handle(documentKey, message.action, message.id, message.source, message.requestId);
+                        }
+                        break;
+                    case 'backlinks':
+                        if (
+                            !editorDisposed &&
+                            this.webviewPanels.get(documentKey) === webviewPanel &&
+                            (message.action === 'load' || message.action === 'close' || webviewPanel.active)
+                        ) {
+                            if (message.action === 'load') {
+                                const requestId = typeof message.requestId === 'number' && Number.isFinite(message.requestId)
+                                    ? Math.floor(message.requestId)
+                                    : undefined;
+                                void runBacklinksScan(requestId);
+                            } else if (message.action === 'close') {
+                                cancelScheduledBacklinksRefresh();
+                                cancelBacklinksScan();
+                            } else if (message.action === 'open' && isActiveCurrentEditor() && typeof message.id === 'string') {
+                                const targetUri = backlinksUrisById.get(message.id);
+                                const targetFolder = targetUri ? vscode.workspace.getWorkspaceFolder(targetUri) : undefined;
+                                if (!targetUri || !targetFolder) {
+                                    void vscode.window.showErrorMessage('Could not open this backlink. The file may have moved or become unavailable.');
+                                    break;
+                                }
+                                const safe = await isUriSecurelyWithinDirectory(
+                                    targetUri,
+                                    targetFolder.uri,
+                                    componentUri => vscode.workspace.fs.stat(componentUri)
+                                );
+                                if (!safe || !isActiveCurrentEditor()) {
+                                    if (!safe) {
+                                        void vscode.window.showErrorMessage('Could not open this backlink. The file may have moved or become unavailable.');
+                                    }
+                                    break;
+                                }
+                                try {
+                                    await vscode.commands.executeCommand('vscode.open', targetUri);
+                                } catch {
+                                    void vscode.window.showErrorMessage('Could not open this backlink. The file may have moved or become unavailable.');
+                                }
+                            }
                         }
                         break;
                     case 'exportHtml':
@@ -2002,6 +2129,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                             });
                             this.initializedPanels.add(webviewPanel);
                             this.transcription?.reconnect(documentKey);
+                            void runBacklinksScan();
                             if (this.pendingRecordingPanel === documentKey) {
                                 this.pendingRecordingPanel = undefined;
                                 void webviewPanel.webview.postMessage({ type: 'showRecording' });
@@ -2824,12 +2952,48 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 } else {
                     saveSyncWarningShown = false;
                 }
+            } else if (markdownBacklinkExtensionPattern.test(savedDocument.uri.path)) {
+                scheduleBacklinksRefresh();
             }
         });
+
+        const backlinksFileSubscriptions: vscode.Disposable[] = [];
+        const hasMarkdownUri = (uris: readonly vscode.Uri[]): boolean =>
+            uris.some(uri => markdownBacklinkExtensionPattern.test(uri.path));
+        if (typeof vscode.workspace.onDidCreateFiles === 'function') {
+            backlinksFileSubscriptions.push(vscode.workspace.onDidCreateFiles((event) => {
+                if (hasMarkdownUri(event.files)) {
+                    scheduleBacklinksRefresh();
+                }
+            }));
+        }
+        if (typeof vscode.workspace.onDidDeleteFiles === 'function') {
+            backlinksFileSubscriptions.push(vscode.workspace.onDidDeleteFiles((event) => {
+                if (hasMarkdownUri(event.files)) {
+                    scheduleBacklinksRefresh();
+                }
+            }));
+        }
+        if (typeof vscode.workspace.onDidRenameFiles === 'function') {
+            backlinksFileSubscriptions.push(vscode.workspace.onDidRenameFiles((event) => {
+                if (event.files.some(file =>
+                    markdownBacklinkExtensionPattern.test(file.oldUri.path) ||
+                    markdownBacklinkExtensionPattern.test(file.newUri.path)
+                )) {
+                    scheduleBacklinksRefresh();
+                }
+            }));
+        }
 
         // Cleanup
         webviewPanel.onDidDispose(() => {
             editorDisposed = true;
+            cancelScheduledBacklinksRefresh();
+            cancelBacklinksScan();
+            backlinksUrisById.clear();
+            for (const subscription of backlinksFileSubscriptions) {
+                subscription.dispose();
+            }
             activeWillSaveCount = 0;
             notifyWillSaveIdle();
             cancelPendingSaveSyncRetry();
@@ -6090,6 +6254,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             ? `${webview.cspSource} https: data:`
             : `${webview.cspSource} data:`;
         const transcription = transcriptionHtml();
+        const backlinks = backlinksHtml();
         const toolbarVisibleAttr = hasVisibleToolbarItems(settings.toolbarItems) ? 'true' : 'false';
         const tocEnabledAttr = settings.tocEnabled ? 'true' : 'false';
 
@@ -6268,6 +6433,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         </button>
         <div class="toolbar-separator"></div>
         ${transcription.button}
+        ${backlinks.button}
         <button class="toolbar-btn" data-command="export" data-overflow-only title="Export" hidden>
             Export
         </button>
@@ -6292,12 +6458,14 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         <div id="toc-resizer" role="separator" aria-orientation="vertical" aria-label="Resize side panel" tabindex="0"></div>
         <div id="toc-container">
             ${transcription.panel}
+            ${backlinks.panel}
             <div id="toc-content">
                 <div id="toc-empty"></div>
             </div>
         </div>
     </div>
     ${transcription.popup}
+    ${backlinks.switcherMenu}
     <script nonce="${nonce}">window.__manulDownSettings = ${settingsJson};</script>
     <script nonce="${nonce}" src="${prismJsUri}"></script>
     <script type="module" nonce="${nonce}" src="${scriptUri}"></script>

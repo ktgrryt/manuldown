@@ -78,6 +78,12 @@
         "enablement": "activeCustomEditorId == 'manulDown.editor'"
       },
       {
+        "command": "manulDown.openBacklinks",
+        "title": "Focus Backlinks Panel",
+        "category": "ManulDown",
+        "enablement": "activeCustomEditorId == 'manulDown.editor'"
+      },
+      {
         "command": "manulDown.startRecording",
         "title": "Start Recording",
         "category": "ManulDown",
@@ -451,6 +457,7 @@
             "math": "hidden",
             "mathblock": "hidden",
             "transcribe": "toolbar",
+            "backlinks": "menu",
             "export": "menu",
             "cleanupImages": "menu",
             "settings": "menu"
@@ -697,6 +704,17 @@
               ],
               "default": "toolbar",
               "description": "Transcription (Microphone)"
+            },
+            "backlinks": {
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "menu",
+              "description": "Backlinks"
             },
             "export": {
               "type": "string",

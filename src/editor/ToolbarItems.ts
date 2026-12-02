@@ -25,6 +25,7 @@ export const toolbarItemDefaults = {
     math: 'hidden' as ToolbarItemPlacement,
     mathblock: 'hidden' as ToolbarItemPlacement,
     transcribe: 'toolbar' as ToolbarItemPlacement,
+    backlinks: 'menu' as ToolbarItemPlacement,
     export: 'menu' as ToolbarItemPlacement,
     cleanupImages: 'menu' as ToolbarItemPlacement,
     settings: 'menu' as ToolbarItemPlacement,

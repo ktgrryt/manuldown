@@ -160,7 +160,10 @@ function decodeEntities(value: string): string {
     return entityDecoder.textContent;
 }
 
-function collectPaths(markdown: string, includeLinks: boolean): PathReference[] {
+function collectPaths(
+    markdown: string,
+    { includeImages, includeLinks }: { includeImages: boolean; includeLinks: boolean }
+): PathReference[] {
     const input = sourceText(markdown);
     const tokenizer = createBoundedTokenizer();
     const lexer = new marked.Lexer({ tokenizer, gfm: true });
@@ -225,8 +228,12 @@ function collectPaths(markdown: string, includeLinks: boolean): PathReference[] 
             if (tag[0].startsWith('</')) {
                 continue;
             }
-            const primaryAttribute = name === 'img' ? 'src' : includeLinks && name === 'a' ? 'href' : '';
-            const scanSrcset = name === 'img' || name === 'source';
+            const primaryAttribute = includeImages && name === 'img'
+                ? 'src'
+                : includeLinks && name === 'a'
+                    ? 'href'
+                    : '';
+            const scanSrcset = includeImages && (name === 'img' || name === 'source');
             if (!primaryAttribute && !scanSrcset) {
                 continue;
             }
@@ -355,7 +362,8 @@ function collectPaths(markdown: string, includeLinks: boolean): PathReference[] 
                 scanHtml(raw);
                 continue;
             }
-            if (!inRawHtml(raw.offsets[0]) && (token.type === 'image' || (includeLinks && token.type === 'link'))) {
+            if (!inRawHtml(raw.offsets[0]) &&
+                ((includeImages && token.type === 'image') || (includeLinks && token.type === 'link'))) {
                 const closing = closingBracket(token.raw, token.type === 'image' ? 1 : 0);
                 if (closing === -1 && token.type === 'link' && token.raw.startsWith('<') && token.raw.endsWith('>')) {
                     add(raw, 1, token.raw.length - 1, token.href);
@@ -464,20 +472,26 @@ function collectPaths(markdown: string, includeLinks: boolean): PathReference[] 
 }
 
 export function collectMarkdownImagePaths(markdown: string): ImagePathReference[] {
-    return collectPaths(markdown, false).map(({ start, end, path, html, quote }) =>
+    return collectPaths(markdown, { includeImages: true, includeLinks: false }).map(({ start, end, path, html, quote }) =>
         ({ start, end, path, ...(html ? { format: 'html' as const, quote } : {}) }));
 }
 
 /** File references include ordinary links so shared image files stay in place. */
 export function collectMarkdownFilePaths(markdown: string): ImagePathReference[] {
-    return collectPaths(markdown, true).map(({ start, end, path, html, quote }) =>
+    return collectPaths(markdown, { includeImages: true, includeLinks: true }).map(({ start, end, path, html, quote }) =>
+        ({ start, end, path, ...(html ? { format: 'html' as const, quote } : {}) }));
+}
+
+/** Link references exclude image embeds so backlinks only list actual document links. */
+export function collectMarkdownLinkPaths(markdown: string): ImagePathReference[] {
+    return collectPaths(markdown, { includeImages: false, includeLinks: true }).map(({ start, end, path, html, quote }) =>
         ({ start, end, path, ...(html ? { format: 'html' as const, quote } : {}) }));
 }
 
 /** Replacements are URL-encoded paths, as produced by encodeMarkdownRelativePath. */
 export function rewriteMarkdownImagePaths(markdown: string, replace: (path: string) => string | undefined): string {
     let result = markdown;
-    for (const reference of collectPaths(markdown, false).reverse()) {
+    for (const reference of collectPaths(markdown, { includeImages: true, includeLinks: false }).reverse()) {
         let replacement = replace(reference.path);
         if (replacement === undefined) {
             continue;

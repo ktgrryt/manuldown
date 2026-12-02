@@ -90,11 +90,15 @@ export class TableOfContentsManager {
     }
 
     /**
-     * 目次を非表示にする
+     * 目次を非表示にする（Transcription / Backlinks などのサイドパネル表示時）
      */
-    setTranscriptVisible(visible) {
-        this.transcriptVisible = visible;
+    setToolPanelVisible(visible) {
+        this.transcriptVisible = Boolean(visible);
         this.update();
+    }
+
+    setTranscriptVisible(visible) {
+        this.setToolPanelVisible(visible);
     }
 
     hide() {

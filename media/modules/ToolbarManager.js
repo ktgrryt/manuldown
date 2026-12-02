@@ -10,7 +10,7 @@ const exportFormats = new Map([
     ['exportWord', 'DOCX'],
     ['exportMarkdownZip', 'Markdown (ZIP)'],
 ]);
-const documentCommands = new Set(['settings', 'transcribe', 'export', 'cleanupImages', ...exportFormats.keys()]);
+const documentCommands = new Set(['settings', 'transcribe', 'backlinks', 'export', 'cleanupImages', ...exportFormats.keys()]);
 
 function shouldRefocusEditor(command) {
     return command !== 'table' && command !== 'link' && command !== 'image' && command !== 'footnote' &&
@@ -34,6 +34,8 @@ export class ToolbarManager {
         this.canInsertMath = options.canInsertMath || (() => true);
         this.onInsertMathBlock = options.onInsertMathBlock || null;
         this.onTranscribe = options.onTranscribe;
+        this.onBacklinks = options.onBacklinks || null;
+        this.canOpenBacklinks = options.canOpenBacklinks || (() => true);
         this.onOpenSettings = options.onOpenSettings || null;
         this.onCleanupImages = options.onCleanupImages || null;
         this.onExportHtml = options.onExportHtml || null;
@@ -675,6 +677,10 @@ export class ToolbarManager {
             this.onTranscribe?.(event);
             return;
         }
+        if (command === 'backlinks') {
+            this.onBacklinks?.(event);
+            return;
+        }
         if (command === 'settings') {
             if (this.onOpenSettings) this.onOpenSettings();
             return;
@@ -1080,6 +1086,7 @@ export class ToolbarManager {
                 (inCodeBlockContext || this.isSelectionTouchingInlineCode());
             const disabledFootnote = command === 'footnote' && !this.canInsertFootnote();
             const disabledMath = command === 'math' && !this.canInsertMath();
+            const disabledBacklinks = command === 'backlinks' && !this.canOpenBacklinks();
             const isDisabled =
                 (onReadOnlyObject && !documentCommands.has(command)) ||
                 disabledByTable ||
@@ -1090,7 +1097,8 @@ export class ToolbarManager {
                 disabledInlineCode ||
                 disabledImageInCode ||
                 disabledFootnote ||
-                disabledMath;
+                disabledMath ||
+                disabledBacklinks;
             button.disabled = isDisabled;
             button.classList.toggle('is-disabled', isDisabled);
             button.classList.toggle('is-current-heading', isCurrentHeadingLevel);

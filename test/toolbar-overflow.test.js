@@ -8,7 +8,7 @@ const { toolbarItemDefaults } = require('../out/editor/ToolbarItems');
 const source = fs.readFileSync(path.join(__dirname, '..', 'media/modules/ToolbarManager.js'), 'utf8');
 const modulePromise = import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
-async function fixture(t, initialWidth, { withFootnote = false, withToc = false, withExport = false, withCleanupImages = false, withTranscribe = false, extraTools = false, toolbarItems } = {}) {
+async function fixture(t, initialWidth, { withFootnote = false, withToc = false, withExport = false, withCleanupImages = false, withTranscribe = false, withBacklinks = false, extraTools = false, toolbarItems } = {}) {
     const window = domino.createWindow(`
         <div class="toolbar">
             <button class="toolbar-btn" data-command="bold" title="Bold (Ctrl+B)">B</button>
@@ -19,6 +19,7 @@ async function fixture(t, initialWidth, { withFootnote = false, withToc = false,
             <button class="toolbar-btn" data-command="image" title="Insert Image">Image</button>
             ${extraTools ? ['link', 'footnote', 'math', 'mathblock'].map(command => `<button class="toolbar-btn" data-command="${command}" title="${command}">${command}</button>`).join('') + '<div class="toolbar-separator"></div>' : ''}
             ${withTranscribe ? '<button class="toolbar-btn" data-command="transcribe" title="Transcription" aria-label="Transcription">Mic</button>' : ''}
+            ${withBacklinks ? '<button class="toolbar-btn" data-command="backlinks" data-overflow-only title="Backlinks" aria-label="Backlinks" hidden>Backlinks</button>' : ''}
             ${withFootnote || withToc || extraTools ? `<button class="toolbar-btn" data-command="settings" title="Settings"${extraTools ? ' data-overflow-only' : ''}>Settings</button>` : ''}
             ${withExport ? '<button class="toolbar-btn" data-command="export" data-overflow-only title="Export" hidden>Export</button>' : ''}
             ${withCleanupImages ? '<button class="toolbar-btn" data-command="cleanupImages" data-overflow-only title="Clean Up Unused Images…" hidden>Clean Up Unused Images…</button>' : ''}
@@ -449,5 +450,48 @@ test('Transcription microphone supports toolbar, menu, and hidden placement whil
     f.manager.updateOverflowLayout();
     assert.equal(f.toolbar.ownerDocument.body.getAttribute('data-toolbar-visible'), 'false');
     assert.deepEqual(f.visible(), []);
+    assert.deepEqual(f.overflow(), []);
+});
+
+test('Backlinks defaults to the ellipsis menu, supports toolbar and hidden placement, and invokes its callback', async t => {
+    const f = await fixture(t, 2000, { withBacklinks: true, toolbarItems: toolbarItemDefaults });
+    assert.ok(!f.visible().includes('backlinks'));
+    assert.deepEqual(f.overflow(), ['backlinks']);
+    assert.equal(f.manager.overflowToggle.hidden, false);
+
+    let invoked = 0;
+    f.manager.onBacklinks = () => { invoked++; };
+    f.event('click', f.manager.overflowToggle);
+    f.event('click', f.manager.overflowButtons.get('backlinks'));
+    assert.equal(invoked, 1);
+    assert.equal(f.manager.overflowMenu.hidden, true);
+
+    f.manager.setToolbarItems({ ...toolbarItemDefaults, backlinks: 'toolbar' });
+    assert.ok(f.visible().includes('backlinks'));
+    assert.deepEqual(f.overflow(), []);
+
+    let hasBacklinks = false;
+    f.manager.canOpenBacklinks = () => hasBacklinks;
+    f.manager.updateToolbarState();
+    const toolbarButton = f.manager.commandButtons.get('backlinks');
+    const overflowButton = f.manager.overflowButtons.get('backlinks');
+    assert.equal(toolbarButton.disabled, true);
+    assert.equal(toolbarButton.classList.contains('is-disabled'), true);
+    assert.equal(toolbarButton.getAttribute('aria-disabled'), 'true');
+    assert.equal(overflowButton.disabled, true);
+    f.event('click', toolbarButton);
+    assert.equal(invoked, 1, 'Disabled backlinks button does not invoke callback');
+
+    hasBacklinks = true;
+    f.manager.updateToolbarState();
+    assert.equal(toolbarButton.disabled, false);
+    assert.equal(toolbarButton.classList.contains('is-disabled'), false);
+    assert.equal(toolbarButton.getAttribute('aria-disabled'), null);
+    assert.equal(overflowButton.disabled, false);
+    f.event('click', toolbarButton);
+    assert.equal(invoked, 2);
+
+    f.manager.setToolbarItems({ ...toolbarItemDefaults, backlinks: 'hidden' });
+    assert.ok(!f.visible().includes('backlinks'));
     assert.deepEqual(f.overflow(), []);
 });

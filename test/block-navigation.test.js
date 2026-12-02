@@ -487,7 +487,9 @@ function loadCheckboxNavigation(fixture, nativeTopLine = true) {
         const command = (direction, handleEmacsNavKeydown) => {
             const message = { type: 'cursorMove', direction };
             const insertCommandMenu = { handleCursorMove: () => false };
+            const sidePanelSwitcher = { handleCursorMove: () => false };
             const transcriptPanel = { handleCursorMove: () => false };
+            const backlinksPanel = { handleCursorMove: () => false };
             const codeBlockManager = { handleCursorMove: () => false };
             const shouldSuppressCommandNav = () => false;
             const moveSlashCommandSelection = () => false;

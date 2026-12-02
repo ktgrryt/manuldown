@@ -35,11 +35,13 @@ function timeLabel(ms = 0) {
 }
 
 export class TranscriptPanel {
-    constructor(vscode, setTranscriptVisible, reveal, focusEditor, { dateFormat } = {}) {
+    constructor(vscode, setTranscriptVisible, reveal, focusEditor, { dateFormat, isSwitcherOpen, onPhaseChange } = {}) {
         this.vscode = vscode;
         this.setTranscriptVisible = setTranscriptVisible;
         this.reveal = reveal;
         this.focusEditor = focusEditor || (() => document.getElementById('editor')?.focus({ preventScroll: true }));
+        this.isSwitcherOpen = isSwitcherOpen || (() => false);
+        this.onPhaseChange = onPhaseChange || null;
         this.panel = document.getElementById('transcript-panel');
         this.header = this.panel.querySelector('.transcript-header');
         this.actions = this.panel.querySelector('.transcript-actions');
@@ -299,10 +301,10 @@ export class TranscriptPanel {
             this.action('close');
             return;
         }
-        if (!this.menu.popup.hidden || !this.overflowMenu.hidden) return;
+        if (!this.menu.popup.hidden || !this.overflowMenu.hidden || this.isSwitcherOpen()) return;
 
         const vertical = getVerticalDirection(event);
-        if (vertical && event.target !== this.overflowToggle) {
+        if (vertical && event.target !== this.overflowToggle && !event.target.closest('[data-side-panel-switcher]')) {
             const isCtrlNav = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
             if (isCtrlNav && this.shouldSuppressCtrlNav(vertical, false)) {
                 event.preventDefault();
@@ -684,18 +686,24 @@ export class TranscriptPanel {
         else if (!this.overflowMenu.hidden) this.positionOverflowMenu();
     }
 
-    show(visible, load = true) {
+    show(visible, load = true, { notify = true } = {}) {
         this.panel.hidden = !visible;
         if (!visible) {
             this.closeOverflowMenu();
             this.menu.close();
         }
-        document.getElementById('toc-content').hidden = visible;
         document.body.dataset.transcriptVisible = String(visible);
-        this.setTranscriptVisible(visible);
+        if (notify) {
+            document.getElementById('toc-content').hidden = visible;
+            this.setTranscriptVisible(visible);
+            this.vscode.setState({
+                ...this.vscode.getState(),
+                transcriptView: visible,
+                sidePanelView: visible ? 'transcription' : null,
+            });
+        }
         this.updateMicrophoneLabel();
         this.updateHeaderOverflow();
-        this.vscode.setState({ ...this.vscode.getState(), transcriptView: visible });
         if (visible && load) this.request('load');
     }
 
@@ -951,6 +959,7 @@ export class TranscriptPanel {
         const wasActive = this.microphone.hasAttribute('data-recording-phase');
         if (active) this.microphone.dataset.recordingPhase = phase;
         else delete this.microphone.dataset.recordingPhase;
+        this.onPhaseChange?.(phase);
         if (this.status.textContent !== heading) this.status.textContent = heading;
         this.clock.hidden = !showRecordingControls;
         if (active && !(phase === 'paused' && this.menu.view === 'discard')) {

@@ -12,7 +12,10 @@ export function transcriptionHtml() {
         panel: `<section id="transcript-panel" tabindex="-1" aria-labelledby="transcript-title" hidden>
             <div class="transcript-header">
                 <h2 id="transcript-title">
-                    <span id="transcript-status" role="status">${title}</span>
+                    <button type="button" class="side-panel-title-trigger" data-side-panel-switcher="transcription" aria-haspopup="menu" aria-controls="side-panel-switcher-menu" aria-expanded="false" title="Switch side panel">
+                        <span id="transcript-status" role="status">${title}</span>
+                        <span class="md-icon md-icon--chevron--right side-panel-switcher-chevron" aria-hidden="true"></span>
+                    </button>
                     <span id="transcript-clock" role="timer" hidden></span>
                 </h2>
                 <div class="transcript-actions">

@@ -5,6 +5,8 @@ import { ListManager } from './modules/ListManager.js';
 import { MarkdownConverter } from './modules/MarkdownConverter.js';
 import { MermaidViewer } from './modules/MermaidViewer.js';
 import { TranscriptPanel } from './modules/TranscriptPanel.js';
+import { BacklinksPanel } from './modules/BacklinksPanel.js';
+import { SidePanelSwitcher } from './modules/SidePanelSwitcher.js';
 import { resolveDateFormat } from './modules/DateFormat.js';
 import { ToolbarManager } from './modules/ToolbarManager.js';
 import { ImageCleanupDialog } from './modules/ImageCleanupDialog.js';
@@ -1817,29 +1819,89 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         syncMarkdownCopyFocus();
     }
 
-    const transcriptPanel = new TranscriptPanel(vscode, visible => {
-        panelLayout = visible ? transcriptLayout : outlineLayout;
+    let activeSidePanel = null;
+    const syncSidePanelChrome = (nextView) => {
+        activeSidePanel = nextView;
+        const toolVisible = Boolean(nextView);
+        document.body.dataset.transcriptVisible = String(nextView === 'transcription');
+        document.body.dataset.backlinksVisible = String(nextView === 'backlinks');
+        tocContent.hidden = toolVisible;
+        panelLayout = toolVisible ? transcriptLayout : outlineLayout;
         applyTocPanelWidth();
         releaseTocBodyMinWidthIfWide();
-        tocManager.setTranscriptVisible(visible);
+        tocManager.setToolPanelVisible(toolVisible);
         scheduleEditorOverflowStateUpdate();
-    }, revealTranscription, restoreFocusToEditor, { dateFormat: settingsState.dateFormat });
-    function revealTranscription({ load = true, focus = true } = {}) {
+        vscode.setState({
+            ...vscode.getState(),
+            transcriptView: nextView === 'transcription',
+            sidePanelView: nextView,
+        });
+    };
+    const ensureToolPanelOpenLayout = () => {
         const { collapsed, preferredWidth, bodyMinWidth } = transcriptLayout;
         transcriptLayout.collapsed = false;
         transcriptLayout.preferredWidth = preferredWidth || TRANSCRIPT_PANEL_DEFAULT_WIDTH;
-        // An explicit open gives the transcript controls room even in a narrow group.
+        // An explicit open gives the side panel controls room even in a narrow group.
         const containerWidth = getTocLayoutContainerWidth();
         const openWidth = Math.min(transcriptLayout.preferredWidth, TRANSCRIPT_PANEL_MIN_OPEN_WIDTH,
             Math.round(containerWidth * 0.6));
         if (fitTocPanelWidth(containerWidth, transcriptLayout.preferredWidth, bodyMinWidth) < openWidth) {
             transcriptLayout.bodyMinWidth = fitTocBodyMinWidth(containerWidth, openWidth);
         }
-        transcriptPanel.show(true, load);
-        if (collapsed || preferredWidth !== transcriptLayout.preferredWidth || bodyMinWidth !== transcriptLayout.bodyMinWidth) {
-            savePanelLayout();
+        return collapsed || preferredWidth !== transcriptLayout.preferredWidth || bodyMinWidth !== transcriptLayout.bodyMinWidth;
+    };
+    const sidePanelSwitcher = new SidePanelSwitcher({
+        getActiveView: () => activeSidePanel,
+        onSelect: (view, { focus } = {}) => {
+            if (view === 'backlinks') {
+                revealBacklinks({ load: true, focus });
+            } else if (view === 'transcription') {
+                revealTranscription({ load: transcriptPanel.phase === 'idle', focus });
+            }
+        },
+    });
+    const transcriptPanel = new TranscriptPanel(vscode, visible => {
+        sidePanelSwitcher.close();
+        if (visible) {
+            if (activeSidePanel === 'backlinks') backlinksPanel.show(false, { notify: false });
+            syncSidePanelChrome('transcription');
+        } else if (activeSidePanel === 'transcription') {
+            syncSidePanelChrome(null);
         }
+    }, revealTranscription, restoreFocusToEditor, {
+        dateFormat: settingsState.dateFormat,
+        isSwitcherOpen: () => sidePanelSwitcher.isOpen(),
+        onPhaseChange: phase => sidePanelSwitcher.setRecordingPhase(phase),
+    });
+    const backlinksPanel = new BacklinksPanel(vscode, visible => {
+        sidePanelSwitcher.close();
+        if (visible) {
+            if (activeSidePanel === 'transcription') transcriptPanel.show(false, false, { notify: false });
+            syncSidePanelChrome('backlinks');
+        } else if (activeSidePanel === 'backlinks') {
+            syncSidePanelChrome(null);
+        }
+    }, revealBacklinks, restoreFocusToEditor, {
+        isSwitcherOpen: () => sidePanelSwitcher.isOpen(),
+        onAvailabilityChange: () => toolbarManager.updateToolbarState(),
+    });
+    function revealTranscription({ load = true, focus = true } = {}) {
+        sidePanelSwitcher.close();
+        const layoutChanged = ensureToolPanelOpenLayout();
+        if (activeSidePanel === 'backlinks') backlinksPanel.show(false, { notify: false });
+        transcriptPanel.show(true, load, { notify: false });
+        syncSidePanelChrome('transcription');
+        if (layoutChanged) savePanelLayout();
         if (focus) transcriptPanel.focusPanel();
+    }
+    function revealBacklinks({ load = true, focus = true } = {}) {
+        sidePanelSwitcher.close();
+        const layoutChanged = ensureToolPanelOpenLayout();
+        if (activeSidePanel === 'transcription') transcriptPanel.show(false, false, { notify: false });
+        backlinksPanel.show(true, { load, notify: false });
+        syncSidePanelChrome('backlinks');
+        if (layoutChanged) savePanelLayout();
+        if (focus) backlinksPanel.focusPanel();
     }
     const inlineTocManager = new InlineTocManager(editor, {
         isMac,
@@ -2001,6 +2063,8 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         canInsertMath: () => mathManager.canInsert(),
         onInsertMathBlock: () => insertMathBlock(),
         onTranscribe: event => transcriptPanel.onToolbarClick(event),
+        onBacklinks: event => backlinksPanel.onToolbarClick(event),
+        canOpenBacklinks: () => backlinksPanel.hasBacklinks(),
         onOpenSettings: () => openManulDownSettings(),
         onCleanupImages: () => vscode.postMessage({ type: 'cleanupUnusedImages' }),
         onExportHtml: () => vscode.postMessage({ type: 'exportHtml' }),
@@ -25836,7 +25900,12 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         setupEditor();
         tableManager.wrapTables();
         tocManager.setup();
-        if (vscode.getState()?.transcriptView) transcriptPanel.show(true);
+        const savedViewState = vscode.getState();
+        if (savedViewState?.sidePanelView === 'backlinks') {
+            backlinksPanel.show(true);
+        } else if (savedViewState?.sidePanelView === 'transcription' || savedViewState?.transcriptView) {
+            transcriptPanel.show(true);
+        }
 
         document.addEventListener('selectionchange', () => {
             const selection = window.getSelection();
@@ -25875,6 +25944,12 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         switch (message.type) {
             case 'openTranscription':
                 transcriptPanel.togglePanel();
+                break;
+            case 'openBacklinks':
+                backlinksPanel.togglePanel();
+                break;
+            case 'backlinksState':
+                backlinksPanel.render(message);
                 break;
             case 'transcriptionCommand':
                 transcriptPanel.runCommand(message.command);
@@ -26432,7 +26507,9 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 break;
             case 'cursorMove':
                 if (insertCommandMenu.handleCursorMove(message.direction)) break;
+                if (sidePanelSwitcher.handleCursorMove(message.direction)) break;
                 if (transcriptPanel.handleCursorMove(message.direction)) break;
+                if (backlinksPanel.handleCursorMove(message.direction)) break;
                 if (
                     document.activeElement &&
                     !editor.contains(document.activeElement) &&
