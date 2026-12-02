@@ -2672,7 +2672,7 @@ export class TableManager {
     }
 
     _handleCopy(e) {
-        if (!this.hasCellSelection()) return;
+        if (e.defaultPrevented || !this.hasCellSelection()) return;
 
         const matrix = this._getSelectedMatrix();
         if (!matrix) return;

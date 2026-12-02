@@ -10,7 +10,6 @@ import { ToolbarManager } from './modules/ToolbarManager.js';
 import { ImageCleanupDialog } from './modules/ImageCleanupDialog.js';
 import { SearchManager } from './modules/SearchManager.js';
 import { createMarkdownClipboardHtml } from './modules/MarkdownClipboard.js';
-import { createImageClipboardSnapshot, writeImageClipboard } from './modules/ImageClipboard.js';
 import { imageRenderMaxWidthPx, parseImageAltSizeSpec } from './vendor/image-size.bundle.js';
 import { InsertCommandMenu, isInsertMenuShortcut } from './modules/InsertCommandMenu.js';
 import { CompositionUpdateGate } from './modules/CompositionUpdateGate.js';
@@ -66,6 +65,12 @@ const { DOMUtils } = await import(`./modules/DOMUtils.js${new URL(import.meta.ur
 const { TableManager } = await import(`./modules/TableManager.js${new URL(import.meta.url).search}`);
 const { CodeBlockManager } = await import(`./modules/CodeBlockManager.js${new URL(import.meta.url).search}`);
 const { BlockObjectSelection } = await import(`./modules/BlockObjectSelection.js${new URL(import.meta.url).search}`);
+const {
+    createImageClipboardSnapshot,
+    decodeImageSignatureFromFile,
+    imagesMatchSignature,
+    writeImageClipboard
+} = await import(`./modules/ImageClipboard.js${new URL(import.meta.url).search}`);
 const { captureEditorSelection, restoreEditorSelection } = await import(`./vendor/editor-selection.bundle.js${new URL(import.meta.url).search}`);
 
 (function () {
@@ -118,6 +123,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     let receiveLinkOpenState = () => false;
     let refreshLinkOpenState = () => {};
     let trustedClipboardPayload = null;
+    let trustedClipboardImage = null;
     let clipboardCopySequence = 0;
     let markdownCopyContextHtml = '';
     let markdownCopyEditorFocused = null;
@@ -3412,6 +3418,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             }
         }
 
+        trustedClipboardImage = null;
         if (payload.html) {
             const template = document.createElement('template');
             template.innerHTML = payload.html;
@@ -3447,6 +3454,19 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             Date.now() - candidate.createdAt > TRUSTED_CLIPBOARD_PAYLOAD_MAX_AGE_MS ||
             candidate.html !== html ||
             candidate.plainText !== normalizeClipboardPlainText(plainText || '')
+        ) {
+            return null;
+        }
+        return candidate;
+    }
+
+    function getActiveTrustedClipboardImage() {
+        const candidate = trustedClipboardImage;
+        if (
+            !candidate ||
+            !candidate.signature ||
+            candidate.sequence !== clipboardCopySequence ||
+            Date.now() - candidate.createdAt > TRUSTED_CLIPBOARD_PAYLOAD_MAX_AGE_MS
         ) {
             return null;
         }
@@ -22994,7 +23014,51 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                         e.preventDefault();
 
                         const file = items[i].getAsFile();
-                        saveImageFileToWorkspace(file);
+                        const activeTrustedImage = !pastedHtml && !rawExternalPastedText
+                            ? getActiveTrustedClipboardImage()
+                            : null;
+                        if (
+                            activeTrustedImage &&
+                            file &&
+                            typeof decodeImageSignatureFromFile === 'function' &&
+                            typeof imagesMatchSignature === 'function'
+                        ) {
+                            const pasteTargetRange = selection && selection.rangeCount
+                                ? selection.getRangeAt(0).cloneRange()
+                                : null;
+                            const revisionAtPaste = localUpdateRevision;
+                            void (async () => {
+                                try {
+                                    const pastedSignature = await decodeImageSignatureFromFile(file, window);
+                                    if (
+                                        !isUpdating &&
+                                        pastedSignature &&
+                                        localUpdateRevision === revisionAtPaste &&
+                                        getActiveTrustedClipboardImage() === activeTrustedImage &&
+                                        imagesMatchSignature(pastedSignature, activeTrustedImage.signature)
+                                    ) {
+                                        const liveSelection = window.getSelection();
+                                        if (liveSelection && pasteTargetRange && isEditorRange(pasteTargetRange)) {
+                                            liveSelection.removeAllRanges();
+                                            liveSelection.addRange(pasteTargetRange);
+                                        }
+                                        if (tryInsertInternalHtmlFromClipboard(
+                                            activeTrustedImage.html,
+                                            activeTrustedImage.images,
+                                            true,
+                                            true
+                                        )) {
+                                            return;
+                                        }
+                                    }
+                                } catch (_error) {
+                                    // Fall back to importing the pasted image file normally.
+                                }
+                                saveImageFileToWorkspace(file, pasteTargetRange);
+                            })();
+                        } else {
+                            saveImageFileToWorkspace(file);
+                        }
                         break;
                     }
                 }
@@ -23081,20 +23145,41 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
 
             let imageSnapshot = null;
             if (hasImages) {
-                payload.html = createMarkdownClipboardHtml(editor, anchorRange, footnoteManager) || payload.html;
-                imageSnapshot = createImageClipboardSnapshot(payload.html, {
+                const imageSnapshotOptions = {
                     document,
                     imageAltText: image => parseImageAltSizeSpec(image.getAttribute('alt') || '').altText,
                     serializePlainText: container => normalizeClipboardPlainText(fragmentToClipboardPlainText(container))
-                });
-                if (imageSnapshot) plainText = imageSnapshot.text;
+                };
+                // Keep a single selected image (including inside a task list or
+                // list item) as a standalone image copy rather than wrapping it
+                // in enclosing block/list/checkbox ancestors.
+                const directSnapshot = createImageClipboardSnapshot(payload.html, imageSnapshotOptions);
+                const clipboardHtmlOptions = directSnapshot?.singleImage
+                    ? { includeBlockAncestors: false, includeFootnoteDefinitions: false }
+                    : undefined;
+                payload.html = createMarkdownClipboardHtml(editor, anchorRange, footnoteManager, clipboardHtmlOptions) || payload.html;
+                imageSnapshot = createImageClipboardSnapshot(payload.html, imageSnapshotOptions);
+                if (imageSnapshot) plainText = imageSnapshot.singleImage ? '' : imageSnapshot.text;
             }
 
             e.preventDefault();
             // Leave a synchronous HTML/text fallback if PNG conversion or the
-            // Webview clipboard permission fails. Cut keeps its existing path.
-            writeClipboardPayload(e.clipboardData, payload, fallbackText, plainText);
+            // Webview clipboard permission fails. For a single image, omit
+            // text/plain so paste targets never prefer alt text over the image.
+            // Cut keeps its existing path.
+            const effectiveFallbackText = imageSnapshot?.singleImage ? '' : fallbackText;
+            writeClipboardPayload(e.clipboardData, payload, effectiveFallbackText, plainText);
             if (imageSnapshot) {
+                if (typeof document.hasFocus === 'function' && !document.hasFocus()) {
+                    try {
+                        window.focus?.();
+                    } catch (_focusError) {
+                        // Ignore focus failures in restricted webview contexts.
+                    }
+                    if (typeof focusEditorWithoutScroll === 'function') {
+                        focusEditorWithoutScroll();
+                    }
+                }
                 const sequence = clipboardCopySequence;
                 const isCurrent = () => sequence === clipboardCopySequence;
                 void writeImageClipboard(imageSnapshot, {
@@ -23105,12 +23190,26 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                     isCurrent
                 }).then(result => {
                     if (!isCurrent()) return;
-                    trustedClipboardPayload = {
-                        html: result.html,
-                        plainText,
-                        images: imageSnapshot.originalImages,
-                        createdAt: Date.now()
-                    };
+                    if (imageSnapshot.singleImage) {
+                        trustedClipboardPayload = null;
+                        trustedClipboardImage = result.signature
+                            ? {
+                                html: result.html,
+                                images: imageSnapshot.originalImages,
+                                signature: result.signature,
+                                createdAt: Date.now(),
+                                sequence
+                            }
+                            : null;
+                    } else {
+                        trustedClipboardImage = null;
+                        trustedClipboardPayload = {
+                            html: result.html,
+                            plainText,
+                            images: imageSnapshot.originalImages,
+                            createdAt: Date.now()
+                        };
+                    }
                 }).catch(error => {
                     if (!isCurrent()) return;
                     console.error('[clipboard] Failed to copy image data:', error);

@@ -146,7 +146,12 @@ function clipboardPasteFixture({ editor, document, window, range, copy, calloutM
         editor, document, window, Node: window.Node, NodeFilter: window.NodeFilter,
         cursorManager,
         createMarkdownClipboardHtml: (_editor, selection, _footnotes, options) => copy(selection, options),
-        createImageClipboardSnapshot: () => null,
+        createImageClipboardSnapshot: options.createImageClipboardSnapshot || (() => null),
+        writeImageClipboard: options.writeImageClipboard || (() => Promise.resolve({})),
+        decodeImageSignatureFromFile: options.decodeImageSignatureFromFile || null,
+        imagesMatchSignature: options.imagesMatchSignature || null,
+        parseImageAltSizeSpec: options.parseImageAltSizeSpec || (value => ({ altText: String(value || '') })),
+        navigator: options.navigator || { clipboard: {} },
         isUpdating: false,
         isComposing: false, compositionUpdateGate: { composing: false },
         currentLink: null,
@@ -273,10 +278,11 @@ function clipboardPasteFixture({ editor, document, window, range, copy, calloutM
     ].join('\n');
     const imageMessages = slice("            case 'insertImage':", "            case 'requestSync':");
     const imageImports = new Function(...Object.keys(env), `
-        let trustedClipboardPayload = null; let clipboardCopySequence = 0;
+        let trustedClipboardPayload = null; let trustedClipboardImage = null; let clipboardCopySequence = 0;
         ${declarations}
         return {
             prepareEditorForNotify,
+            incrementCopySequence() { clipboardCopySequence++; },
             receive(message) { switch (message.type) { ${imageMessages} } }
         };
         //# sourceURL=clipboard-paste-fixture.js
@@ -294,7 +300,8 @@ function clipboardPasteFixture({ editor, document, window, range, copy, calloutM
         return event;
     };
     return {
-        data, imagePolicyCalls, messages, nativeImages, receive: imageImports.receive,
+        data, clipboardData, imagePolicyCalls, messages, nativeImages, receive: imageImports.receive,
+        incrementCopySequence: imageImports.incrementCopySequence,
         copy(target = editor, start, end) { currentRange = range(target, start, end); return dispatch('copy'); },
         cut(target, start, end, eventTarget = editor) {
             currentRange = range(target, start, end);
@@ -1539,4 +1546,104 @@ test('native PNG file imports carry their target range and original image descri
         type: 'saveImage', requestId: 'image-insert-123-1',
         dataUrl: 'data:image/png;base64,cG5n', mimeType: 'image/png', altText: 'Original description',
     }]);
+});
+
+test('copying a single image inside a paragraph, list, or task list writes PNG only without alt text', async () => {
+    const imageClipboardSource = fs.readFileSync(path.join(__dirname, '..', 'media/modules/ImageClipboard.js'), 'utf8');
+    const {
+        createImageClipboardSnapshot,
+        imagesMatchSignature,
+        writeImageClipboard
+    } = await import(`data:text/javascript;base64,${Buffer.from(`${imageClipboardSource}\n//# sourceURL=ImageClipboard.js`).toString('base64')}`);
+    const { parseImageAltSizeSpec } = require('../out/editor/ImageSize');
+    const signature = {
+        width: 10,
+        height: 10,
+        sampleWidth: 2,
+        sampleHeight: 1,
+        rgba: new Uint8ClampedArray([10, 20, 30, 255, 40, 50, 60, 255])
+    };
+    const cases = [
+        ['paragraph', '<p><img src="https://local-resource/one.png" data-md-path="images/one.png" alt="Screenshot|120x60" width="120" height="60"></p>', editor => [editor.firstChild, 0, 1]],
+        ['bullet list', '<ul><li><img src="https://local-resource/one.png" data-md-path="images/one.png" alt="Screenshot|120x60" width="120" height="60"></li></ul>', editor => [editor.querySelector('li'), 0, 1]],
+        ['task list', '<ul><li><input type="checkbox"><img src="https://local-resource/one.png" data-md-path="images/one.png" alt="Screenshot|120x60" width="120" height="60"></li></ul>', editor => [editor.querySelector('li'), 1, 2]],
+    ];
+    for (const [label, html, selectTarget] of cases) {
+        await withFixture(html, async f => {
+            const writes = [];
+            f.window.ClipboardItem = class { constructor(items) { this.items = items; } };
+            f.window.Blob = Blob;
+            const clipboard = clipboardPasteFixture(f, {
+                createImageClipboardSnapshot,
+                parseImageAltSizeSpec,
+                imagesMatchSignature,
+                decodeImageSignatureFromFile: async file => file.name === 'copied.png'
+                    ? signature
+                    : { ...signature, width: 99 },
+                writeImageClipboard: (snapshot, opts) => writeImageClipboard(snapshot, {
+                    ...opts,
+                    rasterizeImage: async (image, rasterizeOptions) => {
+                        assert.equal(rasterizeOptions.includeDataUrl, false, label);
+                        return { blob: new Blob([image.getAttribute('src')], { type: 'image/png' }), dataUrl: null, signature };
+                    }
+                }),
+                navigator: {
+                    clipboard: {
+                        async write(items) {
+                            const output = await Promise.all(items.map(async item => Object.fromEntries(
+                                await Promise.all(Object.entries(item.items).map(async ([type, value]) => [type, await value]))
+                            )));
+                            writes.push(output);
+                        }
+                    }
+                }
+            });
+            const [target, start, end] = selectTarget(f.editor);
+            assert.equal(clipboard.copy(target, start, end).defaultPrevented, true, label);
+            // Synchronous fallback must not expose alt text in text/plain.
+            assert.equal(clipboard.data.get('text/plain'), undefined, label);
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(writes.length, 1, label);
+            assert.deepEqual(Object.keys(writes[0][0]), ['image/png'], label);
+            assert.equal(await writes[0][0]['image/png'].text(), 'https://local-resource/one.png', label);
+
+            // Pasting the copied pure-PNG image back into the same editor reuses
+            // the original local path and alt without duplicating the file.
+            clipboard.data.clear();
+            const copiedFile = new File(['png'], 'copied.png', { type: 'image/png' });
+            clipboard.clipboardData.items = [{ type: 'image/png', getAsFile: () => copiedFile }];
+            f.editor.innerHTML = '<p><br></p>';
+            assert.equal(clipboard.paste(f.editor.firstChild, 0, 0).defaultPrevented, true, label);
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(clipboard.nativeImages.length, 0, `${label}: matching PNG should reuse local path`);
+            const pastedImage = f.editor.querySelector('img');
+            assert.ok(pastedImage, label);
+            assert.equal(pastedImage.getAttribute('data-md-path'), 'images/one.png', label);
+            assert.equal(pastedImage.getAttribute('alt'), 'Screenshot|120x60', label);
+
+            // A different PNG (e.g., a new screenshot) must still be imported as a new file.
+            const otherFile = new File(['other'], 'other.png', { type: 'image/png' });
+            clipboard.clipboardData.items = [{ type: 'image/png', getAsFile: () => otherFile }];
+            f.editor.innerHTML = '<p><br></p>';
+            assert.equal(clipboard.paste(f.editor.firstChild, 0, 0).defaultPrevented, true, label);
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(clipboard.nativeImages.length, 1, `${label}: different PNG must import as a new file`);
+            assert.equal(clipboard.nativeImages[0].file, otherFile, label);
+        });
+    }
+});
+
+test('TableManager copy skips when a capture-phase copy handler already handled the event', async () => {
+    const tableSource = fs.readFileSync(path.join(__dirname, '..', 'media/modules/TableManager.js'), 'utf8');
+    const { TableManager } = await import(`data:text/javascript;base64,${Buffer.from(`${tableSource}\n//# sourceURL=TableManager.js`).toString('base64')}`);
+    const manager = Object.create(TableManager.prototype);
+    manager.hasCellSelection = () => true;
+    manager._getSelectedMatrix = () => [['cell']];
+    let setCalled = false;
+    manager._handleCopy({
+        defaultPrevented: true,
+        clipboardData: { setData() { setCalled = true; } },
+        preventDefault() {}
+    });
+    assert.equal(setCalled, false);
 });

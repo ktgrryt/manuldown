@@ -35,10 +35,22 @@ async function fixture(html, overrides = {}) {
         ClipboardItem: class { constructor(data) { this.data = data; } },
         Blob,
         markHtml: html => `<!--manuldown-clipboard-start-->${html}<!--manuldown-clipboard-end-->`,
-        rasterizeImage: async image => {
+        rasterizeImage: async (image, rasterizeOptions = {}) => {
             const src = image.getAttribute('src');
-            conversions.push(src);
-            return { blob: new Blob([src], { type: 'image/png' }), dataUrl: `data:image/png;base64,${Buffer.from(src).toString('base64')}` };
+            conversions.push({ src, includeDataUrl: rasterizeOptions.includeDataUrl });
+            return {
+                blob: new Blob([src], { type: 'image/png' }),
+                dataUrl: rasterizeOptions.includeDataUrl === false
+                    ? null
+                    : `data:image/png;base64,${Buffer.from(src).toString('base64')}`,
+                signature: {
+                    width: 2,
+                    height: 1,
+                    sampleWidth: 2,
+                    sampleHeight: 1,
+                    rgba: new Uint8ClampedArray([10, 20, 30, 255, 40, 50, 60, 255])
+                }
+            };
         },
         clipboard: {
             async write(items) {
@@ -55,22 +67,45 @@ async function fixture(html, overrides = {}) {
     return { snapshot, writes, conversions, write: () => writeImageClipboard(snapshot, options) };
 }
 
-test('a selected image offers original-size PNG, self-contained HTML and alt text without Markdown syntax', async () => {
-    const original = '<p><img src="https://local-resource/one.png" data-md-path="images/one.png" alt="one|120x60" width="120" height="60"></p>';
+test('a selected single image writes only original-size PNG without alt text or HTML wrappers', async () => {
+    const original = '<img src="https://local-resource/one.png" data-md-path="images/one.png" alt="one|120x60" width="120" height="60">';
     const f = await fixture(original);
     assert.equal(f.snapshot.singleImage, true);
-    assert.equal(f.snapshot.text, 'one');
+    assert.equal(f.snapshot.text, '');
     const result = await f.write();
     const formats = f.writes[0][0];
-    assert.deepEqual(Object.keys(formats).sort(), ['image/png', 'text/html', 'text/plain']);
+    assert.deepEqual(Object.keys(formats), ['image/png']);
     assert.equal(await formats['image/png'].text(), 'https://local-resource/one.png');
-    const html = await formats['text/html'].text();
-    assert.match(html, /<!--manuldown-clipboard-start--><p><img src="data:image\/png;base64,/);
-    assert.match(html, /width="120" height="60"/);
-    assert.doesNotMatch(html, /data-md-path|https:\/\/local-resource|!\[/);
-    assert.equal(await formats['text/plain'].text(), 'one');
-    assert.equal(result.html, f.snapshot.container.innerHTML);
+    assert.equal(formats['text/plain'], undefined);
+    assert.equal(formats['text/html'], undefined);
+    assert.deepEqual(f.conversions, [{ src: 'https://local-resource/one.png', includeDataUrl: false }]);
+    assert.equal(result.html, f.snapshot.originalHtml);
+    assert.ok(result.signature);
     assert.deepEqual(f.snapshot.originalImages, [{ alt: 'one|120x60', markdownPath: 'images/one.png' }]);
+});
+
+test('image signatures tolerate minor premultiplied-alpha rounding and reject different images', async () => {
+    const { imagesMatchSignature } = await clipboardModule;
+    const base = {
+        width: 100,
+        height: 50,
+        sampleWidth: 2,
+        sampleHeight: 1,
+        rgba: new Uint8ClampedArray([100, 150, 200, 255, 255, 0, 0, 0])
+    };
+    assert.equal(imagesMatchSignature(base, {
+        ...base,
+        rgba: new Uint8ClampedArray([101, 149, 200, 255, 0, 0, 0, 0])
+    }), true);
+    assert.equal(imagesMatchSignature(base, { ...base, width: 101 }), false);
+    assert.equal(imagesMatchSignature(base, {
+        ...base,
+        rgba: new Uint8ClampedArray([120, 150, 200, 255, 0, 0, 0, 0])
+    }), false);
+    assert.equal(imagesMatchSignature(base, {
+        ...base,
+        rgba: new Uint8ClampedArray([100, 150, 200, 240, 0, 0, 0, 0])
+    }), false);
 });
 
 test('mixed text and several images retain their order and formatting in one HTML item', async () => {
@@ -84,7 +119,10 @@ test('mixed text and several images retain their order and formatting in one HTM
     const html = await formats['text/html'].text();
     assert.match(html, /<strong>before<\/strong><img src="data:image\/png;base64,b25l"/);
     assert.match(html, /between<img src="data:image\/png;base64,dHdv" alt="second">after/);
-    assert.deepEqual(f.conversions, ['one', 'two']);
+    assert.deepEqual(f.conversions, [
+        { src: 'one', includeDataUrl: true },
+        { src: 'two', includeDataUrl: true }
+    ]);
 });
 
 test('multiple images without text are all embedded rather than copied as multiple native clipboard items', async () => {
@@ -106,7 +144,7 @@ test('one image alongside other nontext content is a rich selection', async () =
 test('several copies of the same source are decoded once and preserve their separate descriptions', async () => {
     const f = await fixture('<p><img src="one" alt="first"><img src="one" alt="second"></p>');
     await f.write();
-    assert.deepEqual(f.conversions, ['one']);
+    assert.deepEqual(f.conversions, [{ src: 'one', includeDataUrl: true }]);
     assert.equal(f.snapshot.originalImages.length, 2);
     assert.equal(f.snapshot.text, 'firstsecond');
 });
