@@ -20,5 +20,6 @@ node_modules/**
 out/**
 !out/extension.js
 
-# vsce links README images to the repository.
+# vsce links README images and docs to the repository.
 images/README/**
+docs/**

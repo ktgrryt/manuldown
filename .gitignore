@@ -2,4 +2,5 @@ out
 node_modules
 .vscode-test/
 *.vsix
-.DS_Storesites/two-stacks/
+.DS_Store
+sites/two-stacks/
