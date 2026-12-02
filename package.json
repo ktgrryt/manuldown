@@ -861,7 +861,7 @@
   "overrides": {
     "katex": "$katex",
     "tinyglobby": "$tinyglobby",
-    "minimatch@^10.0.0": "11.0.4"
+    "minimatch@^10.0.0": "^11.0.9"
   },
   "dependencies": {
     "@mixmark-io/domino": "^2.2.0",
