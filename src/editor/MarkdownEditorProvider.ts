@@ -6437,8 +6437,8 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         <button class="toolbar-btn" data-command="export" data-overflow-only title="Export" hidden>
             Export
         </button>
-        <button class="toolbar-btn" data-command="cleanupImages" data-overflow-only title="Clean Up Unused Images…" hidden>
-            Clean Up Unused Images…
+        <button class="toolbar-btn" data-command="cleanupImages" data-overflow-only title="Clean Up Unused Images…" aria-label="Unused Images…" hidden>
+            Unused Images…
         </button>
         <div class="toolbar-separator"></div>
         <button class="toolbar-btn" data-command="settings" data-overflow-only title="Settings" hidden>

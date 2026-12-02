@@ -88,7 +88,7 @@ When you move or rename a `.md` file inside VSCode, used images in that folder f
 
 Automatic image moves require both locations to be in trusted workspace folders and `markdown.updateLinksOnFileMove.enabled` to be `never`. Set `manulDown.images.moveWithDocument` to `false` to disable them.
 
-To clean up images no longer referenced by any Markdown file in the workspace, use **… → Clean Up Unused Images…**, right-click a `.md` file or folder in the Explorer, or run **ManulDown: Clean Up Unused Images** / **Clean Up Unused Images in Workspace** from the Command Palette. Review the candidates in the confirmation dialog (with thumbnails in ManulDown) before moving them to the Trash; empty image folders are also removed. Requires a trusted workspace.
+To clean up images no longer referenced by any Markdown file in the workspace, use **… → Unused Images…**, right-click a `.md` file or folder in the Explorer, or run **ManulDown: Clean Up Unused Images** / **Clean Up Unused Images in Workspace** from the Command Palette. Review the candidates in the confirmation dialog (with thumbnails in ManulDown) before moving them to the Trash; empty image folders are also removed. Requires a trusted workspace.
 
 ### Copying
 

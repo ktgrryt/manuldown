@@ -88,7 +88,7 @@ VSCode内で `.md` を移動・名前変更すると、そのフォルダ内の�
 
 画像の追随には、移動元・移動先がともに信頼済みワークスペース内にあり、`markdown.updateLinksOnFileMove.enabled` が `never` であることが必要です。`manulDown.images.moveWithDocument` を `false` にすると無効にできます。
 
-どのMarkdownファイルからも参照されていない画像は、**… → Clean Up Unused Images…**、エクスプローラーでの `.md`／フォルダ右クリック、またはコマンドパレット（**Clean Up Unused Images**／**Clean Up Unused Images in Workspace**）から確認のうえゴミ箱へ移動できます（空になった画像フォルダも整理します）。ManulDown上ではサムネイル付きの確認ポップアップが表示され、信頼済みワークスペース内でのみ動作します。
+どのMarkdownファイルからも参照されていない画像は、**… → Unused Images…**、エクスプローラーでの `.md`／フォルダ右クリック、またはコマンドパレット（**Clean Up Unused Images**／**Clean Up Unused Images in Workspace**）から確認のうえゴミ箱へ移動できます（空になった画像フォルダも整理します）。ManulDown上ではサムネイル付きの確認ポップアップが表示され、信頼済みワークスペース内でのみ動作します。
 
 ### コピー
 

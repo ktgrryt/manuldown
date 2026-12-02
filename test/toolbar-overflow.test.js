@@ -22,7 +22,7 @@ async function fixture(t, initialWidth, { withFootnote = false, withToc = false,
             ${withBacklinks ? '<button class="toolbar-btn" data-command="backlinks" data-overflow-only title="Backlinks" aria-label="Backlinks" hidden>Backlinks</button>' : ''}
             ${withFootnote || withToc || extraTools ? `<button class="toolbar-btn" data-command="settings" title="Settings"${extraTools ? ' data-overflow-only' : ''}>Settings</button>` : ''}
             ${withExport ? '<button class="toolbar-btn" data-command="export" data-overflow-only title="Export" hidden>Export</button>' : ''}
-            ${withCleanupImages ? '<button class="toolbar-btn" data-command="cleanupImages" data-overflow-only title="Clean Up Unused Images…" hidden>Clean Up Unused Images…</button>' : ''}
+            ${withCleanupImages ? '<button class="toolbar-btn" data-command="cleanupImages" data-overflow-only title="Clean Up Unused Images…" aria-label="Unused Images…" hidden>Unused Images…</button>' : ''}
             <button class="toolbar-btn toolbar-overflow-toggle" hidden>…</button>
             <div class="toolbar-overflow-menu" hidden></div>
         </div>
@@ -413,10 +413,13 @@ test('Clean Up Unused Images stays in the ellipsis menu and invokes its callback
     assert.ok(!f.visible().includes('cleanupImages'));
     assert.deepEqual(f.overflow(), ['cleanupImages']);
     assert.equal(f.manager.overflowToggle.hidden, false);
+    const cleanupMenuItem = f.manager.overflowButtons.get('cleanupImages');
+    assert.equal(cleanupMenuItem.textContent, 'Unused Images…');
+    assert.equal(cleanupMenuItem.title, 'Clean Up Unused Images…');
     let invoked = 0;
     f.manager.onCleanupImages = () => { invoked++; };
     f.event('click', f.manager.overflowToggle);
-    f.event('click', f.manager.overflowButtons.get('cleanupImages'));
+    f.event('click', cleanupMenuItem);
     assert.equal(invoked, 1);
     assert.equal(f.manager.overflowMenu.hidden, true);
 });
