@@ -6,6 +6,23 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-03
+
+### Added
+- Backlinks side panel listing workspace Markdown files that link to the active document (defaulting to the **…** menu, using the Carbon `text-link` icon when placed on the toolbar, automatically disabled when no backlinks exist, and switchable in place with the Transcription panel from the side-panel header title).
+- Modal reminder for long-running transcription recordings (`manulDown.transcription.reminderMinutes`).
+- Whole-block selection for callouts, blockquotes, footnotes, horizontal rules, and images.
+
+### Changed
+- Replace `manulDown.toolbar.visible` with per-item `toolbar`, `menu`, and `hidden` placement under `manulDown.toolbar.items`.
+- Copy single images as PNG without alt text or HTML wrappers.
+
+### Security
+- Harden remote image fetches, link handling, SVG sanitization, transcription, and exports.
+
+### Fixed
+- Preserve image render sizes across hidden or narrow editor layouts and remove async link preflight checks before enabling Open.
+
 ## [2.5.2] - 2026-11-28
 
 ### Added
