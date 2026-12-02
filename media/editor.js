@@ -1405,7 +1405,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         return true;
     }
 
-    function hasMeaningfulContentForSelectionBoundary(node) {
+    function hasMeaningfulContentForSelectionBoundary(node, options = null) {
         if (!node) return false;
         if (node.nodeType === Node.TEXT_NODE) {
             return !isIgnorableEditorTextValue(node.textContent || '');
@@ -1421,6 +1421,9 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         if (element.classList?.contains('md-table-insert-line')) {
             return false;
         }
+        if (options?.ignoreCalloutTitle && element.classList?.contains('mdw-callout-title')) {
+            return false;
+        }
         if (element.getAttribute?.('aria-hidden') === 'true') {
             return false;
         }
@@ -1433,21 +1436,22 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             element.tagName === 'TABLE' ||
             element.tagName === 'PRE' ||
             element.tagName === 'INPUT' ||
-            element.getAttribute('data-mdw-toc') === 'true'
+            element.getAttribute('data-mdw-toc') === 'true' ||
+            element.hasAttribute?.('data-mdw-math')
         ) {
             return true;
         }
         return Array.from(element.childNodes || []).some((child) =>
-            hasMeaningfulContentForSelectionBoundary(child)
+            hasMeaningfulContentForSelectionBoundary(child, options)
         );
     }
 
-    function rangeContainsRenderableContent(range) {
+    function rangeContainsRenderableContent(range, options = null) {
         if (!range) return false;
         try {
             const fragment = range.cloneContents();
             return Array.from(fragment.childNodes || []).some((node) =>
-                hasMeaningfulContentForSelectionBoundary(node)
+                hasMeaningfulContentForSelectionBoundary(node, options)
             );
         } catch (_e) {
             const text = (range.toString() || '').replace(/[\u200B\u2060\uFEFF\u00A0]/g, '').trim();
@@ -1461,18 +1465,23 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             if (range.commonAncestorContainer !== editor && !editor.contains(range.commonAncestorContainer)) {
                 return false;
             }
+            const commonElement = range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
+                ? range.commonAncestorContainer
+                : range.commonAncestorContainer.parentElement;
+            const insideSingleCalloutContent = !!commonElement?.closest?.('.mdw-callout-content');
+            const boundaryOptions = insideSingleCalloutContent ? null : { ignoreCalloutTitle: true };
 
             const beforeRange = document.createRange();
             beforeRange.setStart(editor, 0);
             beforeRange.setEnd(range.startContainer, range.startOffset);
-            if (rangeContainsRenderableContent(beforeRange)) {
+            if (rangeContainsRenderableContent(beforeRange, boundaryOptions)) {
                 return false;
             }
 
             const afterRange = document.createRange();
             afterRange.setStart(range.endContainer, range.endOffset);
             afterRange.setEnd(editor, editor.childNodes.length);
-            if (rangeContainsRenderableContent(afterRange)) {
+            if (rangeContainsRenderableContent(afterRange, boundaryOptions)) {
                 return false;
             }
 
@@ -23254,7 +23263,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         const clipboardPayloadHasStructure = (selection, payload, plainText) => (
             selectionContainsListStructure(selection) ||
             payload.hasInlineCode ||
-            /data-mdw-(?:footnote-(?:ref|definition)|math|toc)=/.test(payload.html || '') ||
+            /data-mdw-(?:callout|footnote-(?:ref|definition)|math|toc)=/.test(payload.html || '') ||
             plainText.includes('\n') ||
             (
                 typeof payload.html === 'string' &&

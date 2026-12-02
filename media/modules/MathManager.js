@@ -38,8 +38,9 @@ const SHADOW_STYLES = `
 .output.is-selected {
     background-color: var(--vscode-editor-selectionBackground, #add6ff);
 }
-/* Display formulas and formulas in a selected table share the object indicator. */
+/* Display formulas and formulas in a selected block/table share the object indicator. */
 :host(.md-block-whole-selected) .output.is-selected:not(.is-active),
+:host-context(.md-block-whole-selected) .output.is-selected:not(.is-active),
 :host-context(table.md-table-whole-selected) .output.is-selected:not(.is-active) {
     outline: none;
     background-color: transparent;
@@ -50,8 +51,8 @@ const SHADOW_STYLES = `
 .output.is-selected *::selection,
 :host(.md-block-whole-selected) .output::selection,
 :host(.md-block-whole-selected) .output *::selection,
-:host-context(pre.md-block-whole-selected) .output::selection,
-:host-context(pre.md-block-whole-selected) .output *::selection,
+:host-context(.md-block-whole-selected) .output::selection,
+:host-context(.md-block-whole-selected) .output *::selection,
 :host-context(table.md-table-whole-selected) .output::selection,
 :host-context(table.md-table-whole-selected) .output *::selection {
     background-color: transparent;

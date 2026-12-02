@@ -89,7 +89,12 @@ test('editor cleanup excludes transient cursor and selection classes', async () 
         '<p><img src="image.png" class="photo image-caret-left-edge image-caret-right-edge"></p>' +
         '<table class="md-table md-table-whole-selected"><tbody><tr><td>cell</td></tr></tbody></table>' +
         '<pre class="md-block-whole-selected"><code>const answer = 42;\n</code></pre>' +
-        '<p><span class="mdw-math md-block-whole-selected" data-mdw-math="display">x^2</span></p>'
+        '<p><span class="mdw-math md-block-whole-selected" data-mdw-math="display">x^2</span></p>' +
+        '<div class="mdw-callout md-block-whole-selected" data-mdw-callout="true"><div class="mdw-callout-title" contenteditable="false">NOTE</div><div class="mdw-callout-content"><p>Note</p></div></div>' +
+        '<blockquote class="md-block-whole-selected"><p>Quote</p></blockquote>' +
+        '<div class="mdw-footnote-definition md-block-whole-selected" data-mdw-footnote-definition="1"><div class="mdw-footnote-content"><p>Footnote</p></div></div>' +
+        '<hr class="md-block-whole-selected">' +
+        '<p><img src="a.png" class="md-block-whole-selected"></p>'
     );
 
     assert.doesNotMatch(cleanedHTML, /\bselected\b/);

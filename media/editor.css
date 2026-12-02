@@ -680,9 +680,18 @@ body[data-list-dash-style="true"] #editor ul ul ul {
 
 #editor pre.md-block-whole-selected,
 #editor [data-mdw-toc="true"].md-block-whole-selected,
-#editor span[data-mdw-math="display"].md-block-whole-selected {
+#editor span[data-mdw-math="display"].md-block-whole-selected,
+#editor [data-mdw-callout="true"].md-block-whole-selected,
+#editor blockquote.md-block-whole-selected,
+#editor [data-mdw-footnote-definition].md-block-whole-selected,
+#editor img.md-block-whole-selected {
     outline: 2px solid var(--vscode-focusBorder, #007fd4);
     outline-offset: 2px;
+}
+
+#editor hr.md-block-whole-selected {
+    border-top-color: var(--vscode-focusBorder, #007fd4);
+    box-shadow: 0 -1px 0 0 var(--vscode-focusBorder, #007fd4);
 }
 
 #editor table.md-table-whole-selected {
@@ -694,14 +703,28 @@ body[data-list-dash-style="true"] #editor ul ul ul {
     background-color: var(--vscode-editor-selectionBackground, #add6ff);
 }
 
+/* When an enclosing block or table already displays the whole-object frame,
+   avoid double outlines on nested blocks, images, rules, or tables. */
+#editor :is(.md-block-whole-selected, table.md-table-whole-selected, .md-opaque-selected) :is(pre, blockquote, hr, img, [data-mdw-toc="true"], [data-mdw-callout="true"], [data-mdw-footnote-definition], span[data-mdw-math="display"]).md-block-whole-selected,
+#editor .md-block-whole-selected table.md-table-whole-selected {
+    outline: none;
+    box-shadow: none;
+}
+
+#editor .md-block-whole-selected hr.md-block-whole-selected {
+    border-top-color: var(--md-divider-color);
+}
+
+#editor .md-block-whole-selected table.md-table-whole-selected > :is(thead, tbody, tfoot) > tr > :is(td, th) {
+    background-color: transparent;
+}
+
 /* The outer frame represents a whole-block selection. Keep the native range
    for copy/delete while hiding duplicate highlights on source and toolbar text. */
 #editor table.md-table-whole-selected::selection,
 #editor table.md-table-whole-selected *::selection,
-#editor pre.md-block-whole-selected::selection,
-#editor pre.md-block-whole-selected *::selection,
-#editor [data-mdw-toc="true"].md-block-whole-selected::selection,
-#editor [data-mdw-toc="true"].md-block-whole-selected *::selection {
+#editor .md-block-whole-selected::selection,
+#editor .md-block-whole-selected *::selection {
     background-color: transparent;
     color: inherit;
 }

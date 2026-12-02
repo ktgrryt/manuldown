@@ -403,3 +403,210 @@ test('a live TOC selects as one block, including when it has no headings', async
     f.update();
     assert.equal(f.selected(block), true);
 });
+
+for (const backward of [false, true]) {
+    test(`a ${backward ? 'backward' : 'forward'} full callout body selection outlines the complete callout`, async t => {
+        const f = await fixture(t, '<div class="mdw-callout" data-mdw-callout="true">' +
+            '<div class="mdw-callout-title" contenteditable="false">NOTE</div>' +
+            '<button class="mdw-callout-format-toggle" contenteditable="false" data-exclude-from-markdown="true"></button>' +
+            '<div class="mdw-callout-content">\n<p id="first">\u200B<strong>First</strong></p>\n<p id="last">Last\u2060</p>\n</div></div>');
+        const callout = f.node('[data-mdw-callout]');
+        const first = f.text('#first strong');
+        const last = f.text('#last');
+        f.select(first, 0, last, last.length - 1, backward);
+        f.update();
+        assert.equal(f.selected(callout), true);
+        assert.equal(f.selection.anchorNode, backward ? last : first);
+        assert.equal(f.selection.focusNode, backward ? first : last);
+    });
+}
+
+test('partial body selection and title-only selection do not outline a callout', async t => {
+    const f = await fixture(t, '<div class="mdw-callout" data-mdw-callout="true">' +
+        '<div class="mdw-callout-title" contenteditable="false">NOTE</div>' +
+        '<div class="mdw-callout-content"><p id="first">First</p><p id="last">Last</p></div></div>');
+    const callout = f.node('[data-mdw-callout]');
+    const first = f.text('#first');
+    const last = f.text('#last');
+    for (const [startNode, startOffset, endNode, endOffset] of [
+        [first, 1, last, last.length],
+        [first, 0, last, last.length - 1],
+        [first, 0, first, first.length],
+    ]) {
+        f.select(startNode, startOffset, endNode, endOffset);
+        f.update();
+        assert.equal(f.selected(callout), false);
+    }
+    f.selectNode(f.node('.mdw-callout-title'));
+    f.update();
+    assert.equal(f.selected(callout), false, 'keyboard type-label selection is not a whole-callout selection');
+});
+
+test('an empty callout requires outer containment rather than an internal placeholder or title selection', async t => {
+    const f = await fixture(t, '<p id="before">Before</p><div class="mdw-callout" data-mdw-callout="true">' +
+        '<div class="mdw-callout-title" contenteditable="false">NOTE</div>' +
+        '<div class="mdw-callout-content"><p><br></p></div></div><p id="after">After</p>');
+    const callout = f.node('[data-mdw-callout]');
+    f.selectContents(f.node('.mdw-callout-content p'));
+    f.update();
+    assert.equal(f.selected(callout), false);
+    f.selectNode(f.node('.mdw-callout-title'));
+    f.update();
+    assert.equal(f.selected(callout), false);
+    f.selectNode(callout);
+    f.update();
+    assert.equal(f.selected(callout), true);
+    f.select(f.text('#before'), 2, f.text('#after'), 2);
+    f.update();
+    assert.equal(f.selected(callout), true);
+});
+
+test('a callout with prose and a nested code block respects optional trailing code newline', async t => {
+    const f = await fixture(t, '<div class="mdw-callout" data-mdw-callout="true">' +
+        '<div class="mdw-callout-title" contenteditable="false">TIP</div>' +
+        '<div class="mdw-callout-content"><p id="intro">Intro</p><pre><code>const x = 1;\n</code></pre></div></div>');
+    const callout = f.node('[data-mdw-callout]');
+    const pre = f.node('pre');
+    const codeText = f.text('code');
+    f.select(codeText, 0, codeText, codeText.length - 1);
+    f.update();
+    assert.equal(f.selected(pre), true);
+    assert.equal(f.selected(callout), false);
+    f.select(f.text('#intro'), 0, codeText, codeText.length - 1);
+    f.update();
+    assert.equal(f.selected(pre), true);
+    assert.equal(f.selected(callout), true);
+});
+
+test('selecting a sole nested block or inline object inside a callout does not outline the callout itself', async t => {
+    const codeFixture = await fixture(t, '<p id="before">Before</p><div class="mdw-callout" data-mdw-callout="true">' +
+        '<div class="mdw-callout-title" contenteditable="false">NOTE</div>' +
+        '<div class="mdw-callout-content"><pre><code>const x = 1;</code></pre></div></div><p id="after">After</p>');
+    codeFixture.selectContents(codeFixture.node('code'));
+    codeFixture.update();
+    assert.equal(codeFixture.selected(codeFixture.node('pre')), true);
+    assert.equal(codeFixture.selected(codeFixture.node('[data-mdw-callout]')), false);
+    codeFixture.select(codeFixture.text('#before'), 0, codeFixture.text('#after'), 5);
+    codeFixture.update();
+    assert.equal(codeFixture.selected(codeFixture.node('[data-mdw-callout]')), true);
+
+    const imgFixture = await fixture(t, '<div class="mdw-callout" data-mdw-callout="true">' +
+        '<div class="mdw-callout-title" contenteditable="false">NOTE</div>' +
+        '<div class="mdw-callout-content"><p><img src="a.png"></p></div></div>');
+    imgFixture.selectNode(imgFixture.node('img'));
+    imgFixture.update();
+    assert.equal(imgFixture.selected(imgFixture.node('img')), true);
+    assert.equal(imgFixture.selected(imgFixture.node('[data-mdw-callout]')), false);
+    imgFixture.selectNode(imgFixture.node('[data-mdw-callout]'));
+    imgFixture.update();
+    assert.equal(imgFixture.selected(imgFixture.node('[data-mdw-callout]')), true);
+
+    const mathFixture = await fixture(t, '<div class="mdw-callout" data-mdw-callout="true">' +
+        '<div class="mdw-callout-title" contenteditable="false">NOTE</div>' +
+        '<div class="mdw-callout-content"><p><span data-mdw-math="inline" contenteditable="false">x+y</span></p></div></div>');
+    mathFixture.selectNode(mathFixture.node('[data-mdw-math]'));
+    mathFixture.update();
+    assert.equal(mathFixture.selected(mathFixture.node('[data-mdw-callout]')), false);
+    mathFixture.selectNode(mathFixture.node('[data-mdw-callout]'));
+    mathFixture.update();
+    assert.equal(mathFixture.selected(mathFixture.node('[data-mdw-callout]')), true);
+});
+
+test('blockquotes and nested blockquotes support whole-block selection accurately', async t => {
+    const f = await fixture(t, '<p id="before">Before</p><blockquote id="outer"><p id="first">First</p>' +
+        '<blockquote id="inner"><p id="nested">Nested</p></blockquote></blockquote><p id="after">After</p>');
+    const outer = f.node('#outer');
+    const inner = f.node('#inner');
+    const first = f.text('#first');
+    const nested = f.text('#nested');
+    f.select(nested, 0, nested, nested.length);
+    f.update();
+    assert.equal(f.selected(inner), true);
+    assert.equal(f.selected(outer), false);
+    f.select(first, 0, nested, nested.length - 1);
+    f.update();
+    assert.equal(f.selected(inner), false);
+    assert.equal(f.selected(outer), false);
+    f.select(first, 0, nested, nested.length, true);
+    f.update();
+    assert.equal(f.selected(inner), true);
+    assert.equal(f.selected(outer), true);
+
+    const empty = await fixture(t, '<blockquote><p><br></p></blockquote>');
+    empty.selectContents(empty.node('p'));
+    empty.update();
+    assert.equal(empty.selected(empty.node('blockquote')), false);
+    empty.selectNode(empty.node('blockquote'));
+    empty.update();
+    assert.equal(empty.selected(empty.node('blockquote')), true);
+});
+
+test('footnote definitions outline as one block while ignoring their backref control', async t => {
+    const f = await fixture(t, '<div class="mdw-footnote-definition" data-mdw-footnote-definition="1">' +
+        '<a class="mdw-footnote-backref" data-mdw-footnote-backref="1" data-exclude-from-markdown="true" contenteditable="false">1 ↩</a>' +
+        '<div class="mdw-footnote-content"><p id="first">Note one</p><p id="last">Note two</p></div></div>');
+    const def = f.node('[data-mdw-footnote-definition]');
+    const first = f.text('#first');
+    const last = f.text('#last');
+    f.selectContents(f.node('.mdw-footnote-backref'));
+    f.update();
+    assert.equal(f.selected(def), false);
+    f.select(first, 0, last, last.length - 1);
+    f.update();
+    assert.equal(f.selected(def), false);
+    f.select(first, 0, last, last.length);
+    f.update();
+    assert.equal(f.selected(def), true);
+});
+
+test('horizontal rules and images outline when selected directly or spanned by a range', async t => {
+    const f = await fixture(t, '<p id="before">Before</p><hr><p><img id="photo" src="photo.png"></p>' +
+        '<pre data-html-view="preview"><code>&lt;img&gt;</code><div class="html-preview"><img id="preview-img" src="x.png"></div></pre>' +
+        '<p id="after">After</p>');
+    const hr = f.node('hr');
+    const photo = f.node('#photo');
+    const previewImg = f.node('#preview-img');
+    f.selectNode(hr);
+    f.update();
+    assert.equal(f.selected(hr), true);
+    assert.equal(f.selected(photo), false);
+    f.selectNode(photo);
+    f.update();
+    assert.equal(f.selected(hr), false);
+    assert.equal(f.selected(photo), true);
+    f.select(f.text('#before'), 2, f.text('#after'), 2);
+    f.update();
+    assert.equal(f.selected(hr), true);
+    assert.equal(f.selected(photo), true);
+    assert.equal(f.selected(previewImg), false, 'images inside code previews are excluded');
+});
+
+test('front matter and select-all across all block types outline every eligible block independently', async t => {
+    const f = await fixture(t, '<pre class="mdw-front-matter" data-mdw-front-matter="yaml">' +
+        '<div class="code-block-toolbar" data-exclude-from-markdown="true">Front Matter (YAML)</div>' +
+        '<code class="language-yaml">title: Demo\n</code></pre>' +
+        '<div class="mdw-callout" data-mdw-callout="true"><div class="mdw-callout-title" contenteditable="false">NOTE</div>' +
+        '<div class="mdw-callout-content"><p>Callout text</p></div></div>' +
+        '<blockquote><p>Quote text</p></blockquote>' +
+        '<hr><p><img src="a.png"></p>' +
+        '<div class="mdw-footnote-definition" data-mdw-footnote-definition="1">' +
+        '<a class="mdw-footnote-backref" data-exclude-from-markdown="true">1 ↩</a>' +
+        '<div class="mdw-footnote-content"><p>Footnote text</p></div></div>');
+    const frontMatterCode = f.text('code');
+    f.select(frontMatterCode, 0, frontMatterCode, frontMatterCode.length - 1);
+    f.update();
+    assert.equal(f.selected(f.node('pre.mdw-front-matter')), true);
+    assert.equal(f.selected(f.node('[data-mdw-callout]')), false);
+
+    f.selectContents(f.editor);
+    f.update();
+    const targets = [
+        f.node('pre.mdw-front-matter'),
+        f.node('[data-mdw-callout]'),
+        f.node('blockquote'),
+        f.node('hr'),
+        f.node('img'),
+        f.node('[data-mdw-footnote-definition]'),
+    ];
+    assert.deepEqual(targets.map(f.selected), [true, true, true, true, true, true]);
+});
