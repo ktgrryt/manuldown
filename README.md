@@ -30,7 +30,7 @@ Switch between ManulDown and the Markdown source with the code/pencil buttons in
 
 Use the toolbar to format text and insert elements. Buttons that do not fit are available in the **…** menu.
 
-Open **… → Settings** and search for `manulDown.toolbar.items` (**Toolbar: Items**) to choose visible buttons. Changes apply immediately. Hidden tools remain available through slash commands and shortcuts. Export, Clean Up Unused Images, and Settings always stay in **…**.
+Open **… → Settings** (or `/settings`) and search for `manulDown.toolbar.items` (**Toolbar: Items**) to choose whether each button — including Transcription (microphone), Export, Clean Up Unused Images, and Settings — appears on the toolbar (`toolbar`), in the **…** menu (`menu`), or is hidden (`hidden`). Changes apply immediately, and setting every item to `hidden` hides the toolbar completely. Hidden tools remain available through slash commands, shortcuts, or the Command Palette.
 
 | Button | Action |
 | --- | --- |
@@ -221,8 +221,7 @@ Use **… → Settings** in the toolbar or `/settings` to open ManulDown setting
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `manulDown.toolbar.visible` | `true` | Show the toolbar |
-| `manulDown.toolbar.items` | Per-button defaults | Select toolbar buttons with checkboxes; H1–H6 are available |
+| `manulDown.toolbar.items` | Per-button defaults | Choose `toolbar`, `menu` (**…**), or `hidden` for each button (including H1–H6, Transcription, Export, Clean Up Unused Images, and Settings); hiding all items hides the toolbar |
 | `manulDown.toc.enabled` | `true` | Automatically show a table of contents when headings exist |
 | `manulDown.callout.defaultService` | `github` | Initial format for `/callout`. New callouts use the last service chosen in a callout’s **…** menu until the VS Code window restarts or reloads. [Supported services](docs/callouts.md) |
 | `manulDown.openByDefault` | `true` | Open Markdown with ManulDown by default |

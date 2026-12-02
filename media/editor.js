@@ -157,7 +157,6 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
 
     const initialSettings = window.__manulDownSettings || {};
     const settingsState = {
-        toolbarVisible: initialSettings.toolbarVisible !== false,
         toolbarItems: initialSettings.toolbarItems,
         tocEnabled: initialSettings.tocEnabled !== false,
         useVsCodeCtrlP: initialSettings.useVsCodeCtrlP !== false,
@@ -1539,7 +1538,6 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
 
 
     const syncBodySettings = () => {
-        document.body.dataset.toolbarVisible = settingsState.toolbarVisible ? 'true' : 'false';
         document.body.dataset.tocEnabled = settingsState.tocEnabled ? 'true' : 'false';
         document.body.dataset.listDashStyle = settingsState.listDashStyle ? 'true' : 'false';
         document.body.dataset.platform = isMac ? 'mac' : 'other';
@@ -2157,9 +2155,6 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         const shouldRefreshImagePolicy =
             typeof nextSettings.allowRemoteImages === 'boolean' &&
             nextSettings.allowRemoteImages !== settingsState.allowRemoteImages;
-        if (typeof nextSettings.toolbarVisible === 'boolean') {
-            settingsState.toolbarVisible = nextSettings.toolbarVisible;
-        }
         if (nextSettings.toolbarItems && typeof nextSettings.toolbarItems === 'object' &&
             !Array.isArray(nextSettings.toolbarItems)) {
             settingsState.toolbarItems = nextSettings.toolbarItems;

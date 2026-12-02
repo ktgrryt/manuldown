@@ -30,7 +30,7 @@ ManulDownは、Markdownの表示結果を見ながら編集できるVSCode拡張
 
 ツールバーから書式の変更や要素の挿入ができます。幅に収まらないボタンは **…** メニューに表示します。
 
-**… → Settings** で `manulDown.toolbar.items`（**Toolbar: Items**）を検索すると、表示するボタンを選べます。変更は即時反映され、非表示の機能もスラッシュコマンドやショートカットで利用できます。Export、Clean Up Unused Images、Settingsは常に **…** に表示します。
+**… → Settings**（または `/settings`）で `manulDown.toolbar.items`（**Toolbar: Items**）を検索すると、文字起こし（マイク）・Export・Clean Up Unused Images・Settingsを含む各ボタンの表示位置を `toolbar`（ツールバーに表示）・`menu`（常に **…** メニューに表示）・`hidden`（非表示）から選べます。変更は即時反映され、すべての項目を `hidden` にするとツールバー自体が非表示になります。非表示の機能もスラッシュコマンド、ショートカット、またはコマンドパレットから利用できます。
 
 | ボタン | 操作 |
 | --- | --- |
@@ -221,8 +221,7 @@ PDF出力にはVSCode DesktopのローカルワークスペースとGoogle Chrom
 
 | 設定 | 既定値 | 説明 |
 | --- | --- | --- |
-| `manulDown.toolbar.visible` | `true` | ツールバーを表示 |
-| `manulDown.toolbar.items` | 項目ごとの初期値 | チェックボックスで表示項目を選択。H1〜H6に対応 |
+| `manulDown.toolbar.items` | 項目ごとの初期値 | 各ボタンの表示位置を `toolbar`・`menu`（**…**）・`hidden` から選択（H1〜H6・文字起こし・Export・Clean Up Unused Images・Settingsを含む）。すべて `hidden` にするとツールバーを非表示 |
 | `manulDown.toc.enabled` | `true` | 見出しがある場合に目次を自動表示 |
 | `manulDown.callout.defaultService` | `github` | 起動時に `/callout` で使う形式。コールアウトの **…** でサービスを選ぶと、VS Codeのウィンドウを再起動・再読み込みするまで、そのウィンドウ内の新しいコールアウトに使われます。[対応サービス](docs/callouts.md) |
 | `manulDown.openByDefault` | `true` | Markdownを既定でManulDownで開く |

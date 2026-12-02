@@ -418,151 +418,314 @@
           "default": true,
           "markdownDescription": "Automatically move referenced images in the folder configured by `#manulDown.images.directory#` (default: `images/<document-name>/`) when moving or renaming a Markdown file in VS Code. Turn this off to keep images in their original location. Shared images are copied, existing destination files are preserved, and empty source image folders are removed. Requires `#markdown.updateLinksOnFileMove.enabled#` to be `never`."
         },
-        "manulDown.toolbar.visible": {
-          "type": "boolean",
-          "default": true,
-          "description": "Show the toolbar."
-        },
         "manulDown.toolbar.items": {
           "type": "object",
           "additionalProperties": false,
           "default": {
-            "bold": true,
-            "italic": true,
-            "strikethrough": true,
-            "inlinecode": true,
-            "h1": true,
-            "h2": true,
-            "h3": true,
-            "h4": false,
-            "h5": false,
-            "h6": false,
-            "ul": true,
-            "ol": true,
-            "checkbox": true,
-            "quote": true,
-            "codeblock": true,
-            "table": true,
-            "link": false,
-            "image": false,
-            "footnote": false,
-            "math": false,
-            "mathblock": false,
-            "transcribe": true
+            "bold": "toolbar",
+            "italic": "toolbar",
+            "strikethrough": "toolbar",
+            "inlinecode": "toolbar",
+            "h1": "toolbar",
+            "h2": "toolbar",
+            "h3": "toolbar",
+            "h4": "hidden",
+            "h5": "hidden",
+            "h6": "hidden",
+            "ul": "toolbar",
+            "ol": "toolbar",
+            "checkbox": "toolbar",
+            "quote": "toolbar",
+            "codeblock": "toolbar",
+            "table": "toolbar",
+            "link": "hidden",
+            "image": "hidden",
+            "footnote": "hidden",
+            "math": "hidden",
+            "mathblock": "hidden",
+            "transcribe": "toolbar",
+            "export": "menu",
+            "cleanupImages": "menu",
+            "settings": "menu"
           },
           "properties": {
             "bold": {
-              "type": "boolean",
-              "default": true,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "toolbar",
               "description": "Bold"
             },
             "italic": {
-              "type": "boolean",
-              "default": true,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "toolbar",
               "description": "Italic"
             },
             "strikethrough": {
-              "type": "boolean",
-              "default": true,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "toolbar",
               "description": "Strikethrough"
             },
             "inlinecode": {
-              "type": "boolean",
-              "default": true,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "toolbar",
               "description": "Inline Code"
             },
             "h1": {
-              "type": "boolean",
-              "default": true,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "toolbar",
               "description": "H1"
             },
             "h2": {
-              "type": "boolean",
-              "default": true,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "toolbar",
               "description": "H2"
             },
             "h3": {
-              "type": "boolean",
-              "default": true,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "toolbar",
               "description": "H3"
             },
             "h4": {
-              "type": "boolean",
-              "default": false,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "hidden",
               "description": "H4"
             },
             "h5": {
-              "type": "boolean",
-              "default": false,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "hidden",
               "description": "H5"
             },
             "h6": {
-              "type": "boolean",
-              "default": false,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "hidden",
               "description": "H6"
             },
             "ul": {
-              "type": "boolean",
-              "default": true,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "toolbar",
               "description": "Bullet List"
             },
             "ol": {
-              "type": "boolean",
-              "default": true,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "toolbar",
               "description": "Numbered List"
             },
             "checkbox": {
-              "type": "boolean",
-              "default": true,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "toolbar",
               "description": "Task List"
             },
             "quote": {
-              "type": "boolean",
-              "default": true,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "toolbar",
               "description": "Quote"
             },
             "codeblock": {
-              "type": "boolean",
-              "default": true,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "toolbar",
               "description": "Code Block"
             },
             "table": {
-              "type": "boolean",
-              "default": true,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "toolbar",
               "description": "Table"
             },
             "link": {
-              "type": "boolean",
-              "default": false,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "hidden",
               "description": "Link"
             },
             "image": {
-              "type": "boolean",
-              "default": false,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "hidden",
               "description": "Image"
             },
             "footnote": {
-              "type": "boolean",
-              "default": false,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "hidden",
               "description": "Footnote"
             },
             "math": {
-              "type": "boolean",
-              "default": false,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "hidden",
               "description": "Inline Math"
             },
             "mathblock": {
-              "type": "boolean",
-              "default": false,
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "hidden",
               "description": "Math Block"
             },
             "transcribe": {
-              "type": "boolean",
-              "default": true,
-              "description": "Transcription"
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "toolbar",
+              "description": "Transcription (Microphone)"
+            },
+            "export": {
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "menu",
+              "description": "Export"
+            },
+            "cleanupImages": {
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "menu",
+              "description": "Clean Up Unused Images"
+            },
+            "settings": {
+              "type": "string",
+              "enum": ["toolbar", "menu", "hidden"],
+              "enumDescriptions": [
+                "Show on the toolbar (moves to … when narrow)",
+                "Always place in the … menu",
+                "Hide from the toolbar and … menu"
+              ],
+              "default": "menu",
+              "description": "Settings"
             }
           },
-          "markdownDescription": "Choose the buttons shown in the toolbar. Changes apply immediately. Unchecked buttons are also hidden from the **…** menu; their slash commands and keyboard shortcuts remain available. Export, Clean Up Unused Images, and Settings always remain in **…**."
+          "markdownDescription": "Choose where each toolbar button appears: `toolbar` (on the toolbar, moving to **…** when narrow), `menu` (always in the **…** menu), or `hidden` (hidden from both). Setting every item to `hidden` hides the toolbar completely. Hidden tools remain available through slash commands, keyboard shortcuts, or the Command Palette."
         },
         "manulDown.callout.defaultService": {
           "type": "string",

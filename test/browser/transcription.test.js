@@ -684,7 +684,9 @@ test('recording input remains reachable with the narrow or hidden toolbar', { ti
     assert.ok(await evaluate(popup + '.hidden'));
     await evaluate("document.querySelector('[data-transcript-action=close]').click()");
     await waitFor("document.body.dataset.transcriptVisible === 'false'");
-    await evaluate("window.postMessage({type:'settings',settings:{toolbarVisible:false}},'*')");
+    const { toolbarItemDefaults } = require('../../out/editor/ToolbarItems');
+    const allHiddenToolbarItems = Object.fromEntries(Object.keys(toolbarItemDefaults).map(key => [key, 'hidden']));
+    await evaluate(`window.postMessage(${JSON.stringify({ type: 'settings', settings: { toolbarItems: allHiddenToolbarItems } })}, '*')`);
     await waitFor("!document.querySelector('.toolbar').checkVisibility()");
     await evaluate("window.postMessage({type:'openTranscription'},'*')");
     await waitFor("document.body.dataset.transcriptVisible === 'true'");
@@ -698,7 +700,7 @@ test('recording input remains reachable with the narrow or hidden toolbar', { ti
     const sidebarClock = "document.querySelector('#transcript-clock')";
     await waitFor(sidebarStatus + ".textContent === 'Preparing'");
     assert.ok(await evaluate(sidebarStatus + '.checkVisibility()'));
-    await evaluate("window.postMessage({type:'settings',settings:{toolbarVisible:true}},'*')");
+    await evaluate(`window.postMessage(${JSON.stringify({ type: 'settings', settings: { toolbarItems: toolbarItemDefaults } })}, '*')`);
     await waitFor(mic + '.checkVisibility()');
     assert.equal(await evaluate(mic + '.textContent.trim()'), '');
     assert.ok(await evaluate(sidebarStatus + '.checkVisibility()'));
@@ -717,21 +719,22 @@ test('recording input remains reachable with the narrow or hidden toolbar', { ti
     // but still surfaces the live recording indicator if recording starts via command palette.
     await connection.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false }, sessionId);
     await waitFor('!' + mic + '.hidden');
-    await evaluate("window.postMessage({type:'settings',settings:{toolbarVisible:true,toolbarItems:{transcribe:false}}},'*')");
+    await evaluate("window.postMessage({type:'settings',settings:{toolbarItems:{transcribe:'hidden'}}},'*')");
     await waitFor(mic + '.hidden');
     assert.equal(await evaluate("document.querySelector('#toolbar-overflow-menu [data-command=transcribe]').hidden"), true);
     await evaluate("window.postMessage({type:'transcriptionState',phase:'recording',session:{id:'live2',elapsedMs:1000,entries:[]}},'*')");
     await waitFor('!' + mic + '.hidden');
     await evaluate("window.postMessage({type:'transcriptionState',phase:'idle'},'*')");
     await waitFor(mic + '.hidden');
-    await evaluate("window.postMessage({type:'settings',settings:{toolbarVisible:true,toolbarItems:{transcribe:false}}},'*')");
+    await evaluate("window.postMessage({type:'settings',settings:{toolbarItems:{transcribe:'menu'}}},'*')");
     await waitFor(mic + '.hidden');
-    assert.equal(await evaluate("document.querySelector('#toolbar-overflow-menu [data-command=transcribe]').hidden"), true);
-    // Active recording surfaces the microphone indicator even when hidden in toolbar settings, then hides it again when idle.
+    assert.equal(await evaluate("document.querySelector('#toolbar-overflow-menu [data-command=transcribe]').hidden"), false);
+    // Active recording surfaces the microphone indicator even when in menu/hidden in toolbar settings, then returns it when idle.
     await evaluate("window.postMessage({type:'transcriptionState',phase:'recording',session:{id:'hidden-mic',elapsedMs:1000,entries:[]}},'*')");
     await waitFor(mic + '.checkVisibility()');
     await evaluate("window.postMessage({type:'transcriptionState',phase:'idle'},'*')");
     await waitFor(mic + '.hidden');
+    assert.equal(await evaluate("document.querySelector('#toolbar-overflow-menu [data-command=transcribe]').hidden"), false);
     assert.deepEqual(await evaluate('editorErrors'), []);
 });
 

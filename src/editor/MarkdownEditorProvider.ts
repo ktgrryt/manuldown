@@ -8,7 +8,7 @@ import { MarkdownDocument } from './MarkdownDocument';
 import { EditorTextSelection, isEditorTextSelection } from './EditorSelection';
 import { MarkdownSelectionMap } from './MarkdownSelection';
 import { WorkspaceLinkPicker } from './WorkspaceLinkPicker';
-import { resolveToolbarItems, ToolbarItems } from './ToolbarItems';
+import { hasVisibleToolbarItems, resolveToolbarItems, ToolbarItems } from './ToolbarItems';
 import { getNonce } from '../utils/getNonce';
 import { getLoadingSpinnerCss } from '../utils/loadingSpinner';
 import { decodeImageDataUrl, imageExtension, imageMatchesMimeType, normalizeImageMimeType } from '../utils/importedImages';
@@ -5957,7 +5957,6 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     }
 
     private getWebviewSettings(): {
-        toolbarVisible: boolean;
         toolbarItems: ToolbarItems;
         tocEnabled: boolean;
         tocPanelWidth: number;
@@ -5970,7 +5969,6 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         dateFormat: DateFormat;
     } {
         return {
-            toolbarVisible: this.getBooleanSetting('toolbar.visible', true),
             toolbarItems: resolveToolbarItems(vscode.workspace.getConfiguration('manulDown').get<unknown>('toolbar.items')),
             tocEnabled: this.getBooleanSetting('toc.enabled', true),
             tocPanelWidth: this.tocPanelWidthPx,
@@ -6012,7 +6010,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             ? `${webview.cspSource} https: data:`
             : `${webview.cspSource} data:`;
         const transcription = transcriptionHtml();
-        const toolbarVisibleAttr = settings.toolbarVisible ? 'true' : 'false';
+        const toolbarVisibleAttr = hasVisibleToolbarItems(settings.toolbarItems) ? 'true' : 'false';
         const tocEnabledAttr = settings.tocEnabled ? 'true' : 'false';
 
         // Keep assets cacheable between editor opens while still invalidating

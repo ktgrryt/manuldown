@@ -147,7 +147,7 @@ test('Webview CSP refuses remote images unless the user allows them', () => {
 
 test('non-boolean settings fall back to their defaults', () => {
     const provider = loadProviderWithConfiguration({
-        'toolbar.visible': '</script><img src=https://evil.example/p.png>',
+        'toc.enabled': '</script><img src=https://evil.example/p.png>',
         'security.allowRemoteImages': 'true',
         'security.allowRemoteImageImport': 1,
         'security.allowFileLinks': 'yes',
@@ -157,7 +157,7 @@ test('non-boolean settings fall back to their defaults', () => {
     assert.doesNotMatch(html, /evil\.example/);
     assert.equal(getImageSources(html), 'https://*.vscode-cdn.net data:');
     const settings = getInlineSettings(html);
-    assert.equal(settings.toolbarVisible, true);
+    assert.equal(settings.tocEnabled, true);
     assert.equal(settings.allowRemoteImages, false);
     assert.equal(settings.allowRemoteImageImport, false);
     assert.equal(settings.allowFileLinks, false);
@@ -196,21 +196,38 @@ test('callout default service settings expose only supported services and fall b
     }
 });
 
-test('toolbar checkbox preferences reach the Webview without carrying unknown setting values', () => {
+test('toolbar placement preferences reach the Webview without carrying unknown setting values', () => {
     const provider = loadProviderWithConfiguration({
-        'toolbar.items': { bold: false, h4: true, link: true, math: 'true',
-            unknown: '</script><img src=https://evil.example/p.png>' },
+        'toolbar.items': {
+            bold: 'hidden',
+            italic: 'menu',
+            h4: 'toolbar',
+            link: true,
+            export: 'toolbar',
+            math: 'true',
+            unknown: '</script><img src=https://evil.example/p.png>',
+        },
     });
     const html = renderWebviewHtml(provider);
     const settings = getInlineSettings(html);
-    assert.equal(settings.toolbarItems.bold, false);
-    assert.equal(settings.toolbarItems.h4, true);
-    assert.equal(settings.toolbarItems.link, true);
-    assert.equal(settings.toolbarItems.math, false);
-    assert.equal(settings.toolbarItems.image, false);
+    assert.equal(settings.toolbarItems.bold, 'hidden');
+    assert.equal(settings.toolbarItems.italic, 'menu');
+    assert.equal(settings.toolbarItems.h4, 'toolbar');
+    assert.equal(settings.toolbarItems.link, 'toolbar');
+    assert.equal(settings.toolbarItems.export, 'toolbar');
+    assert.equal(settings.toolbarItems.math, 'hidden');
+    assert.equal(settings.toolbarItems.image, 'hidden');
     assert.equal(settings.toolbarItems.unknown, undefined);
     assert.doesNotMatch(html, /evil\.example/);
+    assert.match(html, /data-toolbar-visible="true"/);
     assert.match(html, /data-command="h4"/);
+
+    const allHidden = Object.fromEntries(
+        Object.keys(packageJson.contributes.configuration.properties['manulDown.toolbar.items'].properties)
+            .map(key => [key, 'hidden'])
+    );
+    const hiddenHtml = renderWebviewHtml(loadProviderWithConfiguration({ 'toolbar.items': allHidden }));
+    assert.match(hiddenHtml, /data-toolbar-visible="false"/);
 });
 
 test('security settings can only be configured in user settings', () => {

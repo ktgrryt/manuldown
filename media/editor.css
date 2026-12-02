@@ -139,7 +139,8 @@ body.toc-resizing {
     white-space: nowrap;
 }
 
-.toolbar-btn:hover {
+.toolbar-btn:hover,
+.toolbar-btn[aria-haspopup="menu"][aria-expanded="true"] {
     background-color: var(--vscode-list-hoverBackground);
     border-color: var(--vscode-editorGroup-border);
 }

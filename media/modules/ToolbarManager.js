@@ -11,7 +11,6 @@ const exportFormats = new Map([
     ['exportMarkdownZip', 'Markdown (ZIP)'],
 ]);
 const documentCommands = new Set(['settings', 'transcribe', 'export', 'cleanupImages', ...exportFormats.keys()]);
-const alwaysVisibleCommands = new Set(['settings', 'export', 'cleanupImages', ...exportFormats.keys()]);
 
 function shouldRefocusEditor(command) {
     return command !== 'table' && command !== 'link' && command !== 'image' && command !== 'footnote' &&
@@ -175,28 +174,59 @@ export class ToolbarManager {
                 this.exportMenu.setAttribute('role', 'menu');
                 this.exportMenu.setAttribute('aria-label', 'Export format');
                 this.exportMenu.hidden = true;
-                menuItem.setAttribute('aria-haspopup', 'menu');
-                menuItem.setAttribute('aria-controls', this.exportMenu.id);
-                menuItem.setAttribute('aria-expanded', 'false');
+                for (const trigger of [item, menuItem]) {
+                    trigger.setAttribute('aria-haspopup', 'menu');
+                    trigger.setAttribute('aria-controls', this.exportMenu.id);
+                    trigger.setAttribute('aria-expanded', 'false');
+                }
                 for (const [format, label] of exportFormats) {
                     this.exportMenu.appendChild(this.createOverflowItem(format, label));
                 }
                 this.overflowMenu.appendChild(this.exportMenu);
 
                 const scheduleClose = (event) => {
-                    if (event.pointerType === 'touch' || this.exportMenu.hidden) return;
+                    if (event.pointerType === 'touch' || this.exportMenu.hidden || this.isExportOnToolbarBar()) return;
                     // Give the pointer time to cross the menu edges.
                     clearTimeout(this.exportMenuCloseTimer);
                     this.exportMenuCloseTimer = setTimeout(() => {
                         if (!this.exportMenu.contains(document.activeElement)) this.setExportMenuOpen(false);
                     }, 150);
                 };
+                item.addEventListener('keydown', (event) => {
+                    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+                    if (item.hidden || item.disabled) return;
+                    event.preventDefault();
+                    this.closeOverflowMenu();
+                    this.setExportMenuOpen(true);
+                    this.focusOverflowItem(
+                        event.key === 'ArrowUp' ? -1 : 0,
+                        this.getEnabledOverflowItems(this.exportMenu)
+                    );
+                });
                 menuItem.addEventListener('pointerenter', (event) => {
                     if (event.pointerType !== 'touch' && !menuItem.disabled) this.setExportMenuOpen(true);
                 });
                 menuItem.addEventListener('pointerleave', scheduleClose);
                 this.exportMenu.addEventListener('pointerenter', () => clearTimeout(this.exportMenuCloseTimer));
                 this.exportMenu.addEventListener('pointerleave', scheduleClose);
+                this.exportMenu.addEventListener('keydown', (event) => {
+                    if (!this.isExportOnToolbarBar()) return;
+                    if (event.key === 'Escape') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        this.setExportMenuOpen(false, { focus: true });
+                    } else if (event.key === 'Tab') {
+                        this.setExportMenuOpen(false, { focus: true });
+                    } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const items = this.getEnabledOverflowItems(this.exportMenu);
+                        const current = items.indexOf(document.activeElement);
+                        const index = event.key === 'Home' ? 0 : event.key === 'End' ? -1 :
+                            (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+                        this.focusOverflowItem(index, items);
+                    }
+                });
             }
         });
 
@@ -242,11 +272,19 @@ export class ToolbarManager {
                 !this.overflowToggle.contains(event.target)) {
                 this.closeOverflowMenu();
             }
+            if (this.exportMenu && !this.exportMenu.hidden && this.isExportOnToolbarBar() &&
+                !this.exportMenu.contains(event.target) && !this.commandButtons.get('export')?.contains(event.target)) {
+                this.setExportMenuOpen(false);
+            }
         });
         document.addEventListener('keydown', (event) => {
-            if (event.key === 'Escape' && !this.overflowMenu.hidden) {
+            if (event.key !== 'Escape') return;
+            if (!this.overflowMenu.hidden) {
                 event.preventDefault();
                 this.closeOverflowMenu({ restoreSelection: true, focusToggle: true });
+            } else if (this.exportMenu && !this.exportMenu.hidden) {
+                event.preventDefault();
+                this.setExportMenuOpen(false, { focus: true });
             }
         });
 
@@ -279,19 +317,71 @@ export class ToolbarManager {
         item.addEventListener('click', event => {
             event.preventDefault();
             if (item.disabled) return;
-            if (command !== 'export') this.closeOverflowMenu({ restoreSelection: true });
+            if (command !== 'export') {
+                this.setExportMenuOpen(false);
+                this.closeOverflowMenu({ restoreSelection: true });
+            }
             this.executeCommand(command, event);
             if (shouldRefocusEditor(command)) setTimeout(() => this.editor.focus(), 0);
         });
         return item;
     }
 
-    isToolbarCommandEnabled(command) {
-        if (alwaysVisibleCommands.has(command)) return true;
-        if (command === 'transcribe' && this.commandButtons.get('transcribe')?.hasAttribute('data-recording-phase')) {
-            return true;
+    getToolbarItemPlacement(command) {
+        if (exportFormats.has(command)) {
+            return this.getToolbarItemPlacement('export') === 'hidden' ? 'hidden' : 'menu';
         }
-        return this.toolbarItemVisibility?.[command] !== false;
+        const visibility = this.toolbarItemVisibility;
+        if (visibility && Object.prototype.hasOwnProperty.call(visibility, command)) {
+            const value = visibility[command];
+            if (value === 'toolbar' || value === 'menu' || value === 'hidden') return value;
+            if (typeof value === 'boolean') return value ? 'toolbar' : 'hidden';
+        }
+        const button = this.commandButtons.get(command);
+        return button?.hasAttribute('data-overflow-only') ? 'menu' : 'toolbar';
+    }
+
+    hasConfiguredVisibleItems() {
+        return (this.toolbarItems || []).some((item) =>
+            item.hasAttribute('data-command') &&
+            this.getToolbarItemPlacement(item.getAttribute('data-command')) !== 'hidden'
+        );
+    }
+
+    isToolbarCommandEnabled(command) {
+        if (exportFormats.has(command)) return this.getToolbarItemPlacement('export') !== 'hidden';
+        if (command === 'transcribe' && this.commandButtons.get('transcribe')?.hasAttribute('data-recording-phase')) {
+            return this.hasConfiguredVisibleItems();
+        }
+        return this.getToolbarItemPlacement(command) !== 'hidden';
+    }
+
+    isToolbarCommandOverflowOnly(command) {
+        if (command === 'transcribe' && this.commandButtons.get('transcribe')?.hasAttribute('data-recording-phase')) {
+            return false;
+        }
+        return this.getToolbarItemPlacement(command) === 'menu';
+    }
+
+    isExportOnToolbarBar() {
+        const button = this.commandButtons.get('export');
+        return Boolean(button && !button.hidden);
+    }
+
+    syncExportMenuHost() {
+        if (!this.exportMenu) return;
+        if (this.isExportOnToolbarBar()) {
+            if (this.exportMenu.parentNode !== this.toolbar) {
+                this.setExportMenuOpen(false);
+                this.toolbar.appendChild(this.exportMenu);
+            }
+            return;
+        }
+        const overflowTrigger = this.overflowButtons.get('export');
+        if (overflowTrigger && overflowTrigger.nextElementSibling !== this.exportMenu) {
+            this.setExportMenuOpen(false);
+            this.overflowMenu.insertBefore(this.exportMenu, overflowTrigger.nextSibling);
+        }
     }
 
     setToolbarItems(visibility) {
@@ -299,8 +389,14 @@ export class ToolbarManager {
             ? visibility : {};
         const focused = document.activeElement;
         this.updateOverflowLayout();
-        if (focused?.hidden && this.toolbar?.contains(focused)) {
-            this.closeOverflowMenu({ focusToggle: true });
+        if (focused && this.toolbar?.contains(focused) && (focused.hidden || !this.hasConfiguredVisibleItems())) {
+            if (!this.hasConfiguredVisibleItems()) {
+                this.closeOverflowMenu();
+                this.setExportMenuOpen(false);
+                this.editor?.focus?.({ preventScroll: true });
+            } else {
+                this.closeOverflowMenu({ focusToggle: true });
+            }
         }
     }
 
@@ -326,21 +422,37 @@ export class ToolbarManager {
 
     updateOverflowLayout() {
         if (!this.overflowToggle) return;
-        this.toolbarButtons = this.toolbarItems.filter((item) =>
-            item.hasAttribute('data-command') && !item.hasAttribute('data-overflow-only') &&
-            this.isToolbarCommandEnabled(item.getAttribute('data-command'))
-        );
+        const toolbarVisible = this.hasConfiguredVisibleItems();
+        document.body?.setAttribute('data-toolbar-visible', toolbarVisible ? 'true' : 'false');
+        if (!toolbarVisible) {
+            this.toolbarButtons = [];
+            this.toolbarItems.forEach((item) => { item.hidden = true; });
+            this.overflowToggle.hidden = true;
+            this.syncExportMenuHost();
+            this.updateOverflowMenuState();
+            this.closeOverflowMenu();
+            this.setExportMenuOpen(false);
+            return;
+        }
+        this.toolbarButtons = this.toolbarItems.filter((item) => {
+            if (!item.hasAttribute('data-command')) return false;
+            const command = item.getAttribute('data-command');
+            return !this.isToolbarCommandOverflowOnly(command) && this.isToolbarCommandEnabled(command);
+        });
         // Give the live recording readout space before moving other tools into the menu.
         // getGroupedToolbarItems still lays out the chosen buttons in their original order.
         const microphone = this.commandButtons.get('transcribe');
         if (microphone?.hasAttribute('data-recording-phase')) {
             this.toolbarButtons = [microphone, ...this.toolbarButtons.filter(button => button !== microphone)];
         }
-        const hasOverflowOnlyCommands = this.toolbarItems.some((item) =>
-            item.hasAttribute('data-overflow-only') && this.isToolbarCommandEnabled(item.getAttribute('data-command'))
-        );
+        const hasOverflowOnlyCommands = this.toolbarItems.some((item) => {
+            if (!item.hasAttribute('data-command')) return false;
+            const command = item.getAttribute('data-command');
+            return this.isToolbarCommandOverflowOnly(command) && this.isToolbarCommandEnabled(command);
+        });
         if (this.toolbar.clientWidth === 0) {
             this.closeOverflowMenu();
+            this.setExportMenuOpen(false);
             return;
         }
         const style = window.getComputedStyle(this.toolbar);
@@ -348,8 +460,9 @@ export class ToolbarManager {
         const gap = parseFloat(style.columnGap) || 0;
         const widths = new Map();
         this.toolbarItems.forEach((item) => {
-            item.hidden = item.hasAttribute('data-overflow-only') ||
-                (item.hasAttribute('data-command') && !this.isToolbarCommandEnabled(item.getAttribute('data-command')));
+            const command = item.getAttribute('data-command');
+            item.hidden = Boolean(command) &&
+                (this.isToolbarCommandOverflowOnly(command) || !this.isToolbarCommandEnabled(command));
             if (item.hidden) return;
             const itemStyle = window.getComputedStyle(item);
             widths.set(item, item.getBoundingClientRect().width +
@@ -369,9 +482,14 @@ export class ToolbarManager {
         }
         const visible = new Set(this.getVisibleToolbarItems(count));
         this.toolbarItems.forEach((item) => { item.hidden = !visible.has(item); });
+        this.syncExportMenuHost();
         this.updateOverflowMenuState();
         if (!needsOverflow) this.closeOverflowMenu({ restoreSelection: !this.overflowMenu.hidden });
         else if (!this.overflowMenu.hidden) this.positionOverflowMenu();
+        if (this.exportMenu && !this.exportMenu.hidden) {
+            if (!this.isToolbarCommandEnabled('export')) this.setExportMenuOpen(false);
+            else if (this.isExportOnToolbarBar()) this.positionExportMenu();
+        }
     }
 
     updateOverflowMenuState() {
@@ -402,6 +520,7 @@ export class ToolbarManager {
 
     openOverflowMenu(focusFirst = false) {
         if (this.overflowToggle.hidden || this.overflowToggle.disabled) return;
+        this.setExportMenuOpen(false);
         const selection = window.getSelection();
         const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
         this.overflowSelection = range && this.editor.contains(range.startContainer) &&
@@ -415,7 +534,7 @@ export class ToolbarManager {
 
     closeOverflowMenu({ restoreSelection = false, focusToggle = false } = {}) {
         if (!this.overflowMenu) return;
-        this.setExportMenuOpen(false);
+        if (!this.isExportOnToolbarBar()) this.setExportMenuOpen(false);
         this.overflowMenu.hidden = true;
         this.overflowToggle.setAttribute('aria-expanded', 'false');
         const range = this.overflowSelection;
@@ -443,6 +562,24 @@ export class ToolbarManager {
         const menu = this.exportMenu;
         if (!menu || menu.hidden) return;
 
+        const margin = 8;
+        menu.style.maxHeight = '';
+        const { width, height } = menu.getBoundingClientRect();
+        if (this.isExportOnToolbarBar()) {
+            const anchor = this.commandButtons.get('export').getBoundingClientRect();
+            const gap = 4;
+            const below = window.innerHeight - margin - anchor.bottom - gap;
+            const above = anchor.top - gap - margin;
+            const openBelow = below >= height || below >= above;
+            const availableHeight = Math.max(0, openBelow ? below : above);
+            menu.style.maxHeight = `${availableHeight}px`;
+            const top = openBelow ? anchor.bottom + gap : anchor.top - gap - Math.min(height, availableHeight);
+            const left = Math.max(margin, Math.min(anchor.left, window.innerWidth - margin - width));
+            menu.style.left = `${left}px`;
+            menu.style.top = `${Math.max(margin, top)}px`;
+            return;
+        }
+
         const parent = this.overflowMenu.getBoundingClientRect();
         const anchor = this.overflowButtons.get('export').getBoundingClientRect();
         if (anchor.bottom <= parent.top || anchor.top >= parent.bottom) {
@@ -450,10 +587,7 @@ export class ToolbarManager {
             return;
         }
 
-        const margin = 8;
         const overlap = 6;
-        menu.style.maxHeight = '';
-        const { width, height } = menu.getBoundingClientRect();
         const right = parent.right - overlap;
         let left = right + width <= window.innerWidth - margin ? right : parent.left + overlap - width;
         let top = Math.min(Math.max(parent.top, anchor.top), window.innerHeight - margin - height);
@@ -476,16 +610,20 @@ export class ToolbarManager {
     setExportMenuOpen(open, { focus = false } = {}) {
         if (!this.exportMenu) return;
         clearTimeout(this.exportMenuCloseTimer);
-        const trigger = this.overflowButtons.get('export');
-        trigger.setAttribute('aria-expanded', String(open));
+        const onBar = this.isExportOnToolbarBar();
+        const toolbarTrigger = this.commandButtons.get('export');
+        const overflowTrigger = this.overflowButtons.get('export');
+        const trigger = onBar ? toolbarTrigger : overflowTrigger;
+        toolbarTrigger?.setAttribute('aria-expanded', String(onBar && open));
+        overflowTrigger?.setAttribute('aria-expanded', String(!onBar && open));
         this.exportMenu.hidden = !open;
         if (open) {
-            if (focus) trigger.scrollIntoView({ block: 'nearest' });
+            if (focus && !onBar) trigger?.scrollIntoView({ block: 'nearest' });
             this.positionExportMenu();
         }
         if (focus) {
             const target = this.exportMenu.hidden ? trigger : this.exportMenu.firstElementChild;
-            target.focus({ preventScroll: true });
+            target?.focus({ preventScroll: true });
         }
     }
 
@@ -505,6 +643,12 @@ export class ToolbarManager {
      */
     executeCommand(command, event) {
         if (command === 'export') {
+            if (this.isExportOnToolbarBar()) {
+                this.closeOverflowMenu();
+                const open = this.exportMenu?.hidden;
+                this.setExportMenuOpen(open, { focus: open });
+                return;
+            }
             if (this.overflowMenu?.hidden) this.openOverflowMenu();
             // Clicking Export moves focus into the submenu if it opened on hover.
             const open = this.exportMenu?.hidden || !this.exportMenu?.contains(document.activeElement);

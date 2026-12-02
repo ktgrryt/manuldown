@@ -8,7 +8,7 @@ const { toolbarItemDefaults } = require('../out/editor/ToolbarItems');
 const source = fs.readFileSync(path.join(__dirname, '..', 'media/modules/ToolbarManager.js'), 'utf8');
 const modulePromise = import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
-async function fixture(t, initialWidth, { withFootnote = false, withToc = false, withExport = false, withCleanupImages = false, extraTools = false, toolbarItems } = {}) {
+async function fixture(t, initialWidth, { withFootnote = false, withToc = false, withExport = false, withCleanupImages = false, withTranscribe = false, extraTools = false, toolbarItems } = {}) {
     const window = domino.createWindow(`
         <div class="toolbar">
             <button class="toolbar-btn" data-command="bold" title="Bold (Ctrl+B)">B</button>
@@ -18,6 +18,7 @@ async function fixture(t, initialWidth, { withFootnote = false, withToc = false,
             ${extraTools ? ['h2', 'h3', 'h4', 'h5', 'h6'].map(command => `<button class="toolbar-btn" data-command="${command}" title="Heading ${command.slice(1)}">${command}</button>`).join('') + '<div class="toolbar-separator"></div><div class="toolbar-separator"></div>' : ''}
             <button class="toolbar-btn" data-command="image" title="Insert Image">Image</button>
             ${extraTools ? ['link', 'footnote', 'math', 'mathblock'].map(command => `<button class="toolbar-btn" data-command="${command}" title="${command}">${command}</button>`).join('') + '<div class="toolbar-separator"></div>' : ''}
+            ${withTranscribe ? '<button class="toolbar-btn" data-command="transcribe" title="Transcription" aria-label="Transcription">Mic</button>' : ''}
             ${withFootnote || withToc || extraTools ? `<button class="toolbar-btn" data-command="settings" title="Settings"${extraTools ? ' data-overflow-only' : ''}>Settings</button>` : ''}
             ${withExport ? '<button class="toolbar-btn" data-command="export" data-overflow-only title="Export" hidden>Export</button>' : ''}
             ${withCleanupImages ? '<button class="toolbar-btn" data-command="cleanupImages" data-overflow-only title="Clean Up Unused Images…" hidden>Clean Up Unused Images…</button>' : ''}
@@ -79,6 +80,12 @@ async function fixture(t, initialWidth, { withFootnote = false, withToc = false,
         manager.overflowMenu.getBoundingClientRect = () => ({
             width: 220, left: 8, right: 228, top: 44, bottom: 240,
         });
+        manager.commandButtons.get('export').getBoundingClientRect = () => ({
+            width: 48, height: 28, left: 100, right: 148, top: 8, bottom: 36,
+        });
+        Object.defineProperty(manager.commandButtons.get('export'), 'focus', {
+            value: () => { activeElement = manager.commandButtons.get('export'); },
+        });
         manager.overflowButtons.get('export').getBoundingClientRect = () => ({
             left: 12, right: 224, top: 48, bottom: 76,
         });
@@ -118,31 +125,84 @@ test('default preferences hide optional insertions and higher headings from the 
     assert.deepEqual(f.visible(), ['bold', 'italic', 'h1', 'h2', 'h3']);
 });
 
-test('checkbox changes show only chosen headings and keep their narrow-width commands reachable', async t => {
-    const allHidden = Object.fromEntries(Object.keys(toolbarItemDefaults).map(key => [key, false]));
+test('placement changes show only chosen headings and keep their narrow-width commands reachable', async t => {
+    const allHidden = Object.fromEntries(Object.keys(toolbarItemDefaults).map(key => [key, 'hidden']));
     const f = await fixture(t, 2000, { extraTools: true, withExport: true, toolbarItems: toolbarItemDefaults });
     const original = f.editor.innerHTML;
-    f.manager.setToolbarItems({ ...allHidden, h1: true, h2: true, h3: true, h4: true });
+    f.manager.setToolbarItems({ ...allHidden, h1: 'toolbar', h2: 'toolbar', h3: 'toolbar', h4: 'toolbar', export: 'menu', settings: 'menu' });
     assert.deepEqual(f.visible(), ['h1', 'h2', 'h3', 'h4']);
     assert.equal(f.toolbar.querySelectorAll('.toolbar-separator:not([hidden])').length, 0);
     f.resize(80);
     assert.deepEqual(f.overflow(), ['h1', 'h2', 'h3', 'h4', 'settings', 'export']);
     f.resize(2000);
-    f.manager.setToolbarItems({ ...allHidden, link: true, image: true, footnote: true, math: true, mathblock: true });
+    f.manager.setToolbarItems({ ...allHidden, link: 'toolbar', image: 'toolbar', footnote: 'toolbar', math: 'toolbar', mathblock: 'toolbar', export: 'menu', settings: 'menu' });
     assert.deepEqual(f.visible(), ['image', 'link', 'footnote', 'math', 'mathblock']);
     assert.deepEqual(f.overflow(), ['settings', 'export']);
     assert.equal(f.editor.innerHTML, original, 'Toolbar customization never changes the document');
 });
 
-test('hiding every editing tool leaves Export and Settings available with no empty separators', async t => {
-    const allHidden = Object.fromEntries(Object.keys(toolbarItemDefaults).map(key => [key, false]));
-    const f = await fixture(t, 2000, { extraTools: true, withExport: true });
-    f.manager.setToolbarItems({ ...allHidden, export: false, settings: false });
+test('hiding every item hides the toolbar completely and re-enabling any item restores it', async t => {
+    const allHidden = Object.fromEntries(Object.keys(toolbarItemDefaults).map(key => [key, 'hidden']));
+    const f = await fixture(t, 2000, { extraTools: true, withExport: true, withCleanupImages: true, toolbarItems: toolbarItemDefaults });
+    assert.equal(f.toolbar.ownerDocument.body.getAttribute('data-toolbar-visible'), 'true');
+    f.manager.openOverflowMenu(true);
+    f.manager.setToolbarItems(allHidden);
+    assert.equal(f.toolbar.ownerDocument.body.getAttribute('data-toolbar-visible'), 'false');
+    assert.deepEqual(f.visible(), []);
+    assert.deepEqual(f.overflow(), []);
+    assert.equal(f.manager.overflowToggle.hidden, true);
+    assert.equal(f.manager.overflowMenu.hidden, true);
+    assert.equal(f.focused, f.editor);
+    assert.equal(f.toolbar.querySelectorAll('.toolbar-separator:not([hidden])').length, 0);
+
+    // Keeping only menu items leaves the toolbar visible with just the ellipsis and no empty separators.
+    f.manager.setToolbarItems({ ...allHidden, export: 'menu', settings: 'menu' });
+    assert.equal(f.toolbar.ownerDocument.body.getAttribute('data-toolbar-visible'), 'true');
     assert.deepEqual(f.visible(), []);
     assert.deepEqual(f.overflow(), ['settings', 'export']);
     assert.equal(f.manager.overflowToggle.hidden, false);
     assert.equal(f.toolbar.querySelectorAll('.toolbar-separator:not([hidden])').length, 0);
     assert.equal(f.manager.overflowMenu.querySelectorAll('.toolbar-overflow-separator:not([hidden])').length, 0);
+});
+
+test('items configured with menu placement stay in the ellipsis menu even on a wide toolbar', async t => {
+    const allHidden = Object.fromEntries(Object.keys(toolbarItemDefaults).map(key => [key, 'hidden']));
+    const f = await fixture(t, 2000, { extraTools: true, withExport: true, toolbarItems: toolbarItemDefaults });
+    f.manager.setToolbarItems({ ...allHidden, bold: 'toolbar', italic: 'menu', h4: 'menu' });
+    assert.deepEqual(f.visible(), ['bold']);
+    assert.deepEqual(f.overflow(), ['italic', 'h4']);
+    assert.equal(f.manager.overflowToggle.hidden, false);
+});
+
+test('Export, Clean Up Unused Images, and Settings can be placed on the toolbar bar or hidden', async t => {
+    const allHidden = Object.fromEntries(Object.keys(toolbarItemDefaults).map(key => [key, 'hidden']));
+    const f = await fixture(t, 2000, { extraTools: true, withExport: true, withCleanupImages: true, toolbarItems: toolbarItemDefaults });
+    f.manager.setToolbarItems({ ...allHidden, export: 'toolbar', cleanupImages: 'toolbar', settings: 'toolbar' });
+    assert.deepEqual(f.visible(), ['settings', 'export', 'cleanupImages']);
+    assert.deepEqual(f.overflow(), []);
+    assert.equal(f.manager.overflowToggle.hidden, true);
+
+    let exported = 0;
+    f.manager.onExportPdf = () => { exported++; };
+    const exportBarBtn = f.manager.commandButtons.get('export');
+    f.event('click', exportBarBtn);
+    assert.equal(f.manager.overflowMenu.hidden, true, 'Toolbar Export opens its dropdown without opening the overflow menu');
+    assert.equal(f.manager.exportMenu.hidden, false);
+    assert.equal(exportBarBtn.getAttribute('aria-expanded'), 'true');
+    assert.equal(f.manager.exportMenu.parentNode, f.toolbar);
+    f.event('keydown', f.manager.exportMenu, 'Escape');
+    assert.equal(f.manager.exportMenu.hidden, true);
+    assert.equal(f.focused, exportBarBtn);
+
+    f.event('click', exportBarBtn);
+    f.event('click', f.manager.exportMenu.querySelector('[data-command="exportPdf"]'));
+    assert.equal(exported, 1);
+    assert.equal(f.manager.exportMenu.hidden, true);
+
+    // Narrowing moves Export back into the overflow menu and re-attaches the submenu there.
+    f.resize(80);
+    assert.ok(f.overflow().includes('export'));
+    assert.equal(f.manager.overflowButtons.get('export').nextElementSibling, f.manager.exportMenu);
 });
 
 test('empty toolbar groups collapse to one separator on the bar and in the overflow', async t => {
@@ -335,7 +395,6 @@ test('Escape closes a mouse-opened menu while focus is still in the editor', asy
 
 test('Export remains available from the overflow menu on a read-only selection', async t => {
     const f = await fixture(t, 1000, { withExport: true, withFootnote: true });
-    f.manager.setToolbarItems({ export: false });
     f.focus(f.editor.querySelector('[data-mdw-footnote-backref]'));
     assert.ok(f.overflow().includes('export'));
     let exported = 0;
@@ -359,4 +418,36 @@ test('Clean Up Unused Images stays in the ellipsis menu and invokes its callback
     f.event('click', f.manager.overflowButtons.get('cleanupImages'));
     assert.equal(invoked, 1);
     assert.equal(f.manager.overflowMenu.hidden, true);
+});
+
+test('Transcription microphone supports toolbar, menu, and hidden placement while respecting hidden-toolbar recording', async t => {
+    const allHidden = Object.fromEntries(Object.keys(toolbarItemDefaults).map(key => [key, 'hidden']));
+    const f = await fixture(t, 2000, { withTranscribe: true, toolbarItems: toolbarItemDefaults });
+    const mic = f.manager.commandButtons.get('transcribe');
+    assert.ok(f.visible().includes('transcribe'));
+
+    f.manager.setToolbarItems({ ...allHidden, bold: 'toolbar', transcribe: 'menu' });
+    assert.deepEqual(f.visible(), ['bold']);
+    assert.deepEqual(f.overflow(), ['transcribe']);
+
+    mic.setAttribute('data-recording-phase', 'recording');
+    f.manager.updateOverflowLayout();
+    assert.deepEqual(f.visible(), ['transcribe', 'bold']);
+    assert.deepEqual(f.overflow(), []);
+    mic.removeAttribute('data-recording-phase');
+    f.manager.updateOverflowLayout();
+    assert.deepEqual(f.visible(), ['bold']);
+    assert.deepEqual(f.overflow(), ['transcribe']);
+
+    f.manager.setToolbarItems({ ...allHidden, bold: 'toolbar', transcribe: 'hidden' });
+    assert.deepEqual(f.visible(), ['bold']);
+    assert.deepEqual(f.overflow(), []);
+
+    // When every item is hidden, active recording keeps the entire toolbar hidden.
+    f.manager.setToolbarItems(allHidden);
+    mic.setAttribute('data-recording-phase', 'recording');
+    f.manager.updateOverflowLayout();
+    assert.equal(f.toolbar.ownerDocument.body.getAttribute('data-toolbar-visible'), 'false');
+    assert.deepEqual(f.visible(), []);
+    assert.deepEqual(f.overflow(), []);
 });
