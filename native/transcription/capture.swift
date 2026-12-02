@@ -99,6 +99,7 @@ final class Recorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, SC
     func append(_ sample: CMSampleBuffer, system: Bool) {
         guard let desc = sample.formatDescription, sample.numSamples > 0 else { return }
         let inputFormat = AVAudioFormat(cmAudioFormatDescription: desc)
+        guard inputFormat.sampleRate > 0 && inputFormat.sampleRate.isFinite else { return }
         guard let input = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: AVAudioFrameCount(sample.numSamples)) else { return }
         input.frameLength = input.frameCapacity
         guard CMSampleBufferCopyPCMDataIntoAudioBufferList(sample, at: 0, frameCount: Int32(input.frameLength),
@@ -148,8 +149,13 @@ func die(_ message: String) -> Never {
 }
 @main struct Capture {
     static func main() async {
-        guard #available(macOS 13.0, *), CommandLine.arguments.count == 2 else { die("macOS 13 or later is required.") }
-        let recorder = Recorder(CommandLine.arguments[1])
+        guard #available(macOS 13.0, *) else { die("macOS 13 or later is required.") }
+        guard CommandLine.arguments.count == 2 else { die("Usage: capture <mic|system|both>") }
+        let source = CommandLine.arguments[1]
+        guard source == "mic" || source == "system" || source == "both" else {
+            die("Invalid audio source.")
+        }
+        let recorder = Recorder(source)
         // EOF also releases the devices if the extension host disappears.
         let stop = DispatchSemaphore(value: 0)
         DispatchQueue.global().async {

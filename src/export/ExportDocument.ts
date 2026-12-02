@@ -1,6 +1,7 @@
 import type * as vscode from 'vscode';
 import { MarkdownDocument } from '../editor/MarkdownDocument';
 import { imageRenderMaxWidthPx, parseImageAltSizeSpec } from '../editor/ImageSize';
+import { sanitizeSvgDataUrl } from '../utils/svgSanitizer';
 import { normalizeExternalLinkHref } from '../utils/workspaceLinks';
 
 const { createWindow } = require('@mixmark-io/domino');
@@ -51,6 +52,9 @@ export async function prepareExportDocument(
         if (!resources.has(path)) { resources.set(path, resolveImage(path)); }
         let resolved: string | null = null;
         try { resolved = await resources.get(path)!; } catch { /* Report a bounded placeholder below. */ }
+        if (resolved && /^data:image\/svg\+xml[;,]/i.test(resolved)) {
+            resolved = sanitizeSvgDataUrl(resolved, 20 * 1024 * 1024);
+        }
         if (resolved && /^data:image\/[a-z0-9.+-]+[;,]/i.test(resolved) && resolved.length <= 30 * 1024 * 1024) {
             image.setAttribute('src', resolved);
         } else {

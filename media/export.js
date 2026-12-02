@@ -49,18 +49,67 @@ window.manulPdfReady = (async () => {
             if (id) container.setAttribute('data-export-block', id);
             try {
                 const { svg } = await deadline(window.mermaid.render(`pdf-diagram-${sequence++}`, code.textContent), 'Diagram rendering');
-                container.innerHTML = svg;
-                // Diagram directives must not introduce external links, scripts, or event handlers.
-                for (const element of container.querySelectorAll('*')) {
+                const forbiddenTags = new Set([
+                    'script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet',
+                    'base', 'link', 'meta', 'form', 'input', 'button', 'select', 'textarea',
+                    'audio', 'video', 'source', 'track', 'animate', 'animatemotion',
+                    'animatetransform', 'set', 'handler', 'listener', 'portal', 'noscript',
+                ]);
+                const forbiddenAttrs = new Set([
+                    'target', 'src', 'srcset', 'poster', 'action', 'formaction',
+                    'ping', 'background', 'dynsrc', 'lowsrc', 'data', 'codebase',
+                    'cite', 'archive',
+                ]);
+                const sanitizeCss = cssText => {
+                    let sanitized = String(cssText || '').replace(/\/\*[\s\S]*?\*\//g, '');
+                    if (sanitized.includes('\\')) {
+                        const decoded = sanitized.replace(/\\([0-9a-f]{1,6})[\t\r\n\f ]?|\\([^\r\n\f])/gi, (_m, hex, lit) => {
+                            if (hex) {
+                                const cp = Number.parseInt(hex, 16);
+                                return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+                            }
+                            return lit || '';
+                        });
+                        if (/@import\b|url\s*\(|expression\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(decoded)) {
+                            sanitized = decoded;
+                        }
+                    }
+                    return sanitized
+                        .replace(/@import\b[\s\S]*?(?:;|$)/gi, '')
+                        .replace(/url\s*\(([^)]*)\)/gi, (_m, rawArg) => {
+                            const cleaned = String(rawArg || '').trim().replace(/^['"]|['"]$/g, '').trim();
+                            return /^#[A-Za-z0-9_.:-]+$/.test(cleaned) ? `url(${cleaned})` : 'none';
+                        })
+                        .replace(/expression\s*\([^)]*\)/gi, 'none')
+                        .replace(/(?:-moz-binding|behavior)\s*:[^;{}]+/gi, '')
+                        .replace(/javascript\s*:/gi, '');
+                };
+                // Parse and sanitize in an inert <template> before attaching to the DOM.
+                const template = document.createElement('template');
+                template.innerHTML = typeof svg === 'string' ? svg : '';
+                for (const element of Array.from(template.content.querySelectorAll('*'))) {
+                    const tagName = String(element.tagName || '').toLowerCase();
+                    if (forbiddenTags.has(tagName)) {
+                        element.remove();
+                        continue;
+                    }
                     for (const attribute of Array.from(element.attributes)) {
                         const lowerName = attribute.name.toLowerCase();
-                        if (lowerName.startsWith('on') || lowerName === 'target') {
+                        if (lowerName.startsWith('on') || forbiddenAttrs.has(lowerName)) {
                             element.removeAttribute(attribute.name);
                         } else if ((lowerName === 'href' || lowerName === 'xlink:href') && !attribute.value.trim().startsWith('#')) {
                             element.removeAttribute(attribute.name);
+                        } else if (lowerName === 'style') {
+                            const cleaned = sanitizeCss(attribute.value);
+                            if (cleaned.trim()) element.setAttribute(attribute.name, cleaned);
+                            else element.removeAttribute(attribute.name);
                         }
                     }
+                    if (tagName === 'style') {
+                        element.textContent = sanitizeCss(element.textContent || '');
+                    }
                 }
+                container.replaceChildren(template.content);
                 code.parentElement.replaceWith(container);
             } catch {
                 warnings.push(`Diagram could not be rendered: ${code.textContent.slice(0, 80)}`);

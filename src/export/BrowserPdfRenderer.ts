@@ -92,6 +92,36 @@ export class ChromiumConnection {
     }
 }
 
+export interface PdfBrowserConfigReader {
+    inspect?: <T>(section: string) => {
+        defaultValue?: T;
+        globalValue?: T;
+        globalLocalValue?: T;
+        globalRemoteValue?: T;
+    } | undefined;
+    get: <T>(section: string, defaultValue: T) => T;
+}
+
+/** Read pdf.browserPath from user/application scope only, ignoring workspace overrides. */
+export function readApplicationPdfBrowserPath(config: PdfBrowserConfigReader): string {
+    if (typeof config.inspect === 'function') {
+        const inspected = config.inspect<unknown>('pdf.browserPath');
+        for (const candidate of [
+            inspected?.globalValue,
+            inspected?.globalRemoteValue,
+            inspected?.globalLocalValue,
+            inspected?.defaultValue,
+        ]) {
+            if (typeof candidate === 'string') {
+                return candidate;
+            }
+        }
+        return '';
+    }
+    const fallback = config.get<unknown>('pdf.browserPath', '');
+    return typeof fallback === 'string' ? fallback : '';
+}
+
 export async function findPdfBrowser(configuredPath = ''): Promise<string> {
     let configured = configuredPath.trim();
     if (process.platform === 'darwin') {

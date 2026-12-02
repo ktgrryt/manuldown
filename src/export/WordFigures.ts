@@ -1,6 +1,7 @@
 import type { HtmlImage } from 'docx/html';
 import { buildHtmlPage, findPdfBrowser, loadPrintPage, openPdfBrowser } from './BrowserPdfRenderer';
 import { escapePdfHtml } from './PdfHtmlBuilder';
+import { sanitizeSvgDataUrl } from '../utils/svgSanitizer';
 
 export type WordFigure = {
     kind: 'diagram' | 'image' | 'inline-math' | 'display-math';
@@ -99,20 +100,24 @@ export async function embedWordFigures(
         const key = `word-figure-${index}`;
         for (const { kind, source, element } of group) {
             const svg = kind === 'image' && /^data:image\/svg\+xml[;,]/i.test(source);
+            const sanitizedSvg = svg ? sanitizeSvgDataUrl(source, 20 * 1024 * 1024) : null;
             if (!picture) {
                 if (kind === 'diagram') { warnings.add(`Mermaid source kept: ${source.trim().slice(0, 80)}`); }
                 else if (kind !== 'image') {
                     warnings.add(element.querySelector('math') ? 'A formula keeps its editable equation with simplified styling.'
                         : `Formula source kept: ${source.trim().slice(0, 80)}`);
                 }
-                else if (!svg) {
+                else if (svg && sanitizedSvg) {
+                    element.setAttribute('src', sanitizedSvg);
+                }
+                else {
                     const alt = element.getAttribute('alt') || 'Image';
                     element.replaceWith(element.ownerDocument.createTextNode(`[Image unavailable: ${alt}]`));
                     warnings.add(`Image could not be converted for Word: ${alt.slice(0, 160)}`);
                 }
                 continue;
             }
-            images[key] = svg ? { data: source, fallback: picture.png } : picture.png;
+            images[key] = svg && sanitizedSvg ? { data: sanitizedSvg, fallback: picture.png } : picture.png;
             const image = kind === 'image' ? element : element.ownerDocument.createElement('img');
             image.setAttribute('src', key);
             if (!image.hasAttribute('width') && !image.hasAttribute('height')) {

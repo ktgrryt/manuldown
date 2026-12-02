@@ -2,6 +2,44 @@
 
 let viewerId = 0;
 
+const VIEWER_FORBIDDEN_TAGS = new Set([
+    'script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet',
+    'base', 'link', 'meta', 'form', 'input', 'button', 'select', 'textarea',
+    'audio', 'video', 'source', 'track', 'animate', 'animatemotion',
+    'animatetransform', 'set', 'handler', 'listener', 'portal', 'noscript',
+]);
+
+const VIEWER_FORBIDDEN_ATTRS = new Set([
+    'target', 'src', 'srcset', 'poster', 'action', 'formaction',
+    'ping', 'background', 'dynsrc', 'lowsrc', 'data', 'codebase',
+    'cite', 'archive',
+]);
+
+function sanitizeViewerCssText(cssText) {
+    let sanitized = String(cssText || '').replace(/\/\*[\s\S]*?\*\//g, '');
+    if (sanitized.includes('\\')) {
+        const decoded = sanitized.replace(/\\([0-9a-f]{1,6})[\t\r\n\f ]?|\\([^\r\n\f])/gi, (_m, hex, lit) => {
+            if (hex) {
+                const cp = Number.parseInt(hex, 16);
+                return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+            }
+            return lit || '';
+        });
+        if (/@import\b|url\s*\(|expression\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(decoded)) {
+            sanitized = decoded;
+        }
+    }
+    return sanitized
+        .replace(/@import\b[\s\S]*?(?:;|$)/gi, '')
+        .replace(/url\s*\(([^)]*)\)/gi, (_m, rawArg) => {
+            const cleaned = String(rawArg || '').trim().replace(/^['"]|['"]$/g, '').trim();
+            return /^#[A-Za-z0-9_.:-]+$/.test(cleaned) ? `url(${cleaned})` : 'none';
+        })
+        .replace(/expression\s*\([^)]*\)/gi, 'none')
+        .replace(/(?:-moz-binding|behavior)\s*:[^;{}]+/gi, '')
+        .replace(/javascript\s*:/gi, '');
+}
+
 /** A modal canvas for inspecting a rendered Mermaid block without editing it. */
 export class MermaidViewer {
     constructor(editor) {
@@ -194,13 +232,22 @@ export class MermaidViewer {
             if (node.id) ids.set(node.id, `${this.id}-${node.id}`);
         });
         const replaceIds = text => text.replace(/#([\w-]+)/g, (match, id) => ids.has(id) ? `#${ids.get(id)}` : match);
-        [clone, ...clone.querySelectorAll('*')].forEach(node => {
+        [clone, ...Array.from(clone.querySelectorAll('*'))].forEach(node => {
+            const tagName = String(node.tagName || '').toLowerCase();
+            if (node !== clone && VIEWER_FORBIDDEN_TAGS.has(tagName)) {
+                node.remove();
+                return;
+            }
             for (const attribute of Array.from(node.attributes)) {
                 const lowerName = attribute.name.toLowerCase();
-                if (lowerName.startsWith('on') || lowerName === 'target') {
+                if (lowerName.startsWith('on') || VIEWER_FORBIDDEN_ATTRS.has(lowerName)) {
                     node.removeAttribute(attribute.name);
                 } else if ((lowerName === 'href' || lowerName === 'xlink:href') && !attribute.value.trim().startsWith('#')) {
                     node.removeAttribute(attribute.name);
+                } else if (lowerName === 'style') {
+                    const cleaned = replaceIds(sanitizeViewerCssText(attribute.value));
+                    if (cleaned.trim()) node.setAttribute(attribute.name, cleaned);
+                    else node.removeAttribute(attribute.name);
                 } else if (attribute.name === 'id') {
                     const mapped = ids.get(attribute.value);
                     if (mapped) node.id = mapped;
@@ -210,8 +257,8 @@ export class MermaidViewer {
                     node.setAttribute(attribute.name, attribute.value.split(/\s+/).map(id => ids.get(id) || id).join(' '));
                 }
             }
-            if (node.tagName.toLowerCase() === 'style') node.textContent = replaceIds(node.textContent);
-            if (node.hasAttribute('tabindex') || node.tagName.toLowerCase() === 'a') node.setAttribute('tabindex', '-1');
+            if (tagName === 'style') node.textContent = replaceIds(sanitizeViewerCssText(node.textContent));
+            if (node.hasAttribute('tabindex') || tagName === 'a') node.setAttribute('tabindex', '-1');
         });
         // Mermaid often sets width="100%". The viewBox supplies its real size.
         const viewBox = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);

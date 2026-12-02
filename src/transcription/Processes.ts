@@ -6,10 +6,44 @@ import { wave } from './Audio';
 
 export type InputSource = 'mic' | 'system';
 export type Source = InputSource | 'both';
+
+const STRIPPED_NATIVE_ENV_KEYS = new Set([
+    'ld_preload',
+    'ld_audit',
+    'ld_library_path',
+    'ld_debug',
+    'ld_dynamic_weak',
+    'gconv_path',
+]);
+
+export function sanitizedNativeEnv(
+    extra?: Record<string, string>,
+    baseEnv: NodeJS.ProcessEnv = process.env
+): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(baseEnv)) {
+        const lower = key.toLowerCase();
+        if (lower.startsWith('dyld_') || STRIPPED_NATIVE_ENV_KEYS.has(lower)) {
+            continue;
+        }
+        if (value !== undefined) {
+            env[key] = value;
+        }
+    }
+    if (extra) {
+        for (const [key, value] of Object.entries(extra)) {
+            env[key] = value;
+        }
+    }
+    return env;
+}
+
 function launch(file: string, args: string[]) {
     const cwd = path.dirname(file);
-    const env = { ...process.env };
-    if (process.platform === 'linux' && path.basename(file) === 'whisper-cli') { env.LD_LIBRARY_PATH = cwd; }
+    const env = sanitizedNativeEnv();
+    if (process.platform === 'linux' && path.basename(file) === 'whisper-cli') {
+        env.LD_LIBRARY_PATH = cwd;
+    }
     return spawn(file, args, { cwd, windowsHide: true, stdio: 'pipe', env });
 }
 
@@ -18,7 +52,10 @@ export async function captureCommand(runtime: Runtime, source: Source) {
     const args = ['-hide_banner', '-loglevel', 'error', '-nostats'];
     if (source !== 'system') { args.push('-thread_queue_size', '256', '-f', 'pulse', '-i', 'default'); }
     if (source !== 'mic') {
-        const { stdout } = await promisify(execFile)('/usr/bin/pactl', ['get-default-sink'], { timeout: 5000 });
+        const { stdout } = await promisify(execFile)('/usr/bin/pactl', ['get-default-sink'], {
+            timeout: 5000,
+            env: sanitizedNativeEnv(),
+        });
         const sink = stdout.trim();
         if (!sink) { throw new Error('No default PulseAudio output.'); }
         args.push('-thread_queue_size', '256', '-f', 'pulse', '-i', sink + '.monitor');

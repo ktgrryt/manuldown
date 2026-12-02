@@ -7,8 +7,150 @@ import { pipeline } from 'stream/promises';
 import { Transform } from 'stream';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { sanitizedNativeEnv } from './Processes';
 
 const run = promisify(execFile);
+const RUNTIME_MANIFEST_NAME = 'manifest.sha256.json';
+const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
+
+export function resolveWindowsSystemRoot(rawEnv: string | undefined = process.env.SystemRoot): string {
+    const fallback = 'C:\\Windows';
+    if (typeof rawEnv !== 'string') {
+        return fallback;
+    }
+    const trimmed = rawEnv.trim();
+    if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+        return fallback;
+    }
+    // Must be a local drive root path (e.g. C:\Windows), never a UNC share or relative path.
+    if (!/^[A-Za-z]:\\/.test(trimmed) || trimmed.startsWith('\\\\')) {
+        return fallback;
+    }
+    const rawSegments = trimmed.slice(3).split(/[\\/]+/).filter(Boolean);
+    if (rawSegments.some(segment => segment === '.' || segment === '..')) {
+        return fallback;
+    }
+    const normalized = path.win32.normalize(trimmed).replace(/\\+$/, '');
+    return normalized;
+}
+
+async function hashFileSha256(filePath: string, signal?: AbortSignal): Promise<string> {
+    const hash = createHash('sha256');
+    for await (const chunk of createReadStream(filePath, signal ? { signal } : undefined)) {
+        hash.update(chunk);
+    }
+    return hash.digest('hex');
+}
+
+async function collectRuntimeFiles(
+    rootDir: string,
+    currentDir: string,
+    entries: Record<string, string>,
+    signal?: AbortSignal
+): Promise<void> {
+    const dirEntries = await fs.readdir(currentDir, { withFileTypes: true });
+    for (const entry of dirEntries) {
+        if (currentDir === rootDir && entry.name === RUNTIME_MANIFEST_NAME) {
+            continue;
+        }
+        const fullPath = path.join(currentDir, entry.name);
+        const relPath = path.relative(rootDir, fullPath).replace(/\\/g, '/');
+        if (!relPath || relPath === '..' || relPath.startsWith('../') || path.posix.isAbsolute(relPath)) {
+            continue;
+        }
+        if (entry.isSymbolicLink()) {
+            // Allow only internal framework symlinks that resolve inside the runtime root.
+            const [realTarget, realRoot] = await Promise.all([fs.realpath(fullPath), fs.realpath(rootDir)]);
+            const relTarget = path.relative(realRoot, realTarget);
+            if (!relTarget || relTarget === '..' || relTarget.startsWith(`..${path.sep}`) || path.isAbsolute(relTarget)) {
+                throw new Error('Runtime directory contains an unsafe symbolic link.');
+            }
+            continue;
+        }
+        if (entry.isDirectory()) {
+            await collectRuntimeFiles(rootDir, fullPath, entries, signal);
+        } else if (entry.isFile()) {
+            entries[relPath] = await hashFileSha256(fullPath, signal);
+        }
+    }
+}
+
+export async function writeRuntimeManifest(rootDir: string, signal?: AbortSignal): Promise<Record<string, string>> {
+    const files: Record<string, string> = {};
+    await collectRuntimeFiles(rootDir, rootDir, files, signal);
+    const payload = JSON.stringify({ version: 1, files }, null, 2);
+    const manifestPath = path.join(rootDir, RUNTIME_MANIFEST_NAME);
+    const handle = await fs.open(manifestPath, 'w', 0o600);
+    try {
+        await handle.writeFile(payload, 'utf8');
+        await handle.sync();
+    } finally {
+        await handle.close();
+    }
+    return files;
+}
+
+export async function verifyRuntimeManifest(
+    rootDir: string,
+    requiredRelativePaths: readonly string[],
+    signal?: AbortSignal
+): Promise<boolean> {
+    const manifestPath = path.join(rootDir, RUNTIME_MANIFEST_NAME);
+    let parsed: { version?: unknown; files?: unknown };
+    try {
+        const stat = await fs.lstat(manifestPath);
+        if (stat.isSymbolicLink() || !stat.isFile()) {
+            return false;
+        }
+        parsed = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+    } catch {
+        return false;
+    }
+    if (!parsed || parsed.version !== 1 || !parsed.files || typeof parsed.files !== 'object' || Array.isArray(parsed.files)) {
+        return false;
+    }
+    const manifestFiles = parsed.files as Record<string, unknown>;
+    const normalizedRequired = requiredRelativePaths.map(item => item.replace(/\\/g, '/'));
+    for (const required of normalizedRequired) {
+        if (!Object.prototype.hasOwnProperty.call(manifestFiles, required)) {
+            return false;
+        }
+    }
+    const entries = Object.entries(manifestFiles);
+    if (entries.length === 0) {
+        return false;
+    }
+    for (const [relPath, expectedHash] of entries) {
+        if (
+            typeof expectedHash !== 'string' ||
+            !SHA256_HEX_PATTERN.test(expectedHash) ||
+            !relPath ||
+            relPath.includes('\\') ||
+            path.posix.isAbsolute(relPath) ||
+            relPath.split('/').some(seg => !seg || seg === '.' || seg === '..')
+        ) {
+            return false;
+        }
+        const fullPath = path.resolve(rootDir, relPath);
+        const relCheck = path.relative(rootDir, fullPath);
+        if (!relCheck || relCheck === '..' || relCheck.startsWith(`..${path.sep}`) || path.isAbsolute(relCheck)) {
+            return false;
+        }
+        try {
+            const stat = await fs.lstat(fullPath);
+            if (stat.isSymbolicLink() || !stat.isFile()) {
+                return false;
+            }
+            const actualHash = await hashFileSha256(fullPath, signal);
+            if (actualHash !== expectedHash) {
+                return false;
+            }
+        } catch {
+            return false;
+        }
+    }
+    return true;
+}
 export const models = {
     tiny: { size: 77691713, hash: 'be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21' },
     base: { size: 147951465, hash: '60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe' },
@@ -96,23 +238,33 @@ export class Assets {
         const key = platform + '-' + process.arch;
         const asset = binaries.get(key);
         if (!asset) { throw new Error('Unsupported recording platform: ' + key); }
-        // Native helpers built before stereo output / expanded macOS buffer cannot be reused.
-        const captureVersion = platform === 'darwin' ? 3 : platform === 'win32' ? 2 : 1;
+        // Native helpers built before stereo output / expanded macOS buffer / input hardening cannot be reused.
+        const captureVersion = platform === 'darwin' ? 4 : platform === 'win32' ? 3 : 1;
         const dir = path.join(this.root, 'runtime', `${release}-${captureVersion}-${key}`);
         const info = (root: string) => ({
             executable: path.join(root, platform === 'darwin' ? 'recognize' : platform === 'win32' ? 'Release/whisper-cli.exe' : `whisper-bin-ubuntu-${process.arch}/whisper-cli`),
             capture: platform === 'linux' ? '/usr/bin/ffmpeg' : path.join(root, platform === 'win32' ? 'capture.exe' : 'capture'),
         });
+        const requiredManifestFiles = [
+            path.relative(dir, info(dir).executable).replace(/\\/g, '/'),
+            ...(platform === 'linux' ? [] : [path.relative(dir, info(dir).capture).replace(/\\/g, '/')]),
+        ];
         if (platform === 'linux' && !await exists(info(dir).capture)) {
             throw new Error('Install FFmpeg with PulseAudio support (/usr/bin/ffmpeg) before recording.');
         }
-        if (await exists(info(dir).executable) && await exists(info(dir).capture)) { return info(dir); }
+        if (await exists(info(dir).executable) && await exists(info(dir).capture)) {
+            if (await verifyRuntimeManifest(dir, requiredManifestFiles, signal)) {
+                return info(dir);
+            }
+            // Cached runtime is missing a valid SHA-256 manifest or was altered; rebuild cleanly.
+            await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+        }
         await fs.mkdir(path.dirname(dir), { recursive: true, mode: 0o700 });
         const stage = await fs.mkdtemp(dir + '.install-');
         const archive = path.join(stage, 'download');
-        const winRoot = process.env.SystemRoot || 'C:\\Windows';
+        const winRoot = resolveWindowsSystemRoot(process.env.SystemRoot);
         const tar = platform === 'win32' ? path.join(winRoot, 'System32', 'tar.exe') : '/usr/bin/tar';
-        const options = { cwd: stage, signal, timeout: 240000, windowsHide: true };
+        const options = { cwd: stage, signal, timeout: 240000, windowsHide: true, env: sanitizedNativeEnv() };
         try {
             if (platform === 'darwin') {
                 const { stdout } = await run('/usr/bin/sw_vers', ['-productVersion'], options);
@@ -151,7 +303,7 @@ export class Assets {
             }
             if (platform !== 'darwin') {
                 const cli = info(stage).executable;
-                const env = { ...process.env };
+                const env = sanitizedNativeEnv();
                 if (platform === 'linux') { env.LD_LIBRARY_PATH = path.dirname(cli); }
                 try { await run(cli, ['--version'], { ...options, env, cwd: path.dirname(cli) }); }
                 catch (error) {
@@ -163,17 +315,20 @@ export class Assets {
             await fs.access(info(stage).executable);
             await fs.access(info(stage).capture);
             await fs.rm(archive);
+            await writeRuntimeManifest(stage, signal);
             try { await fs.rename(stage, dir); }
             catch (error) {
-                if (await exists(info(dir).executable) && await exists(info(dir).capture)) {
+                if (await exists(info(dir).executable) && await exists(info(dir).capture) &&
+                    await verifyRuntimeManifest(dir, requiredManifestFiles, signal)) {
                     return info(dir);
                 }
-                // Replace an incomplete previous runtime directory (e.g., missing capture binary).
+                // Replace an incomplete or unverified previous runtime directory.
                 await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
                 try {
                     await fs.rename(stage, dir);
                 } catch {
-                    if (!(await exists(info(dir).executable) && await exists(info(dir).capture))) {
+                    if (!(await exists(info(dir).executable) && await exists(info(dir).capture) &&
+                        await verifyRuntimeManifest(dir, requiredManifestFiles, signal))) {
                         throw error;
                     }
                 }

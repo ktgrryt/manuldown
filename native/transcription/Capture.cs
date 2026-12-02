@@ -17,6 +17,10 @@ class Capture {
         readonly ManualResetEvent stopped = new ManualResetEvent(false);
         public Track(bool loopback) {
             device = loopback ? new WasapiLoopbackCapture() : new WasapiCapture();
+            if (device.WaveFormat.SampleRate <= 0 || device.WaveFormat.Channels <= 0) {
+                device.Dispose();
+                throw new InvalidOperationException("Invalid audio device format.");
+            }
             buffer = new BufferedWaveProvider(device.WaveFormat);
             buffer.BufferDuration = TimeSpan.FromSeconds(2);
             samples = new WdlResamplingSampleProvider(buffer.ToSampleProvider(), 16000);
@@ -66,8 +70,12 @@ class Capture {
     static int Main(string[] args) {
         var tracks = new List<Track>();
         try {
-            if (args[0] != "system") tracks.Add(new Track(false));
-            if (args[0] != "mic") tracks.Add(new Track(true));
+            if (args.Length != 1) throw new ArgumentException("Usage: capture <mic|system|both>");
+            var source = args[0];
+            if (source != "mic" && source != "system" && source != "both")
+                throw new ArgumentException("Invalid audio source.");
+            if (source != "system") tracks.Add(new Track(false));
+            if (source != "mic") tracks.Add(new Track(true));
             var end = new ManualResetEvent(false);
             var reader = new Thread(() => { if (Console.OpenStandardInput().ReadByte() < 0) Environment.Exit(0); end.Set(); });
             reader.IsBackground = true;

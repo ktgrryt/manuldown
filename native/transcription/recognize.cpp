@@ -29,8 +29,11 @@ int main(int argc, char **argv) {
         params.greedy.best_of = 1;
         if (whisper_full(context, params, samples.data(), (int)samples.size())) return 4;
         std::string text;
-        for (int i = 0; i < whisper_full_n_segments(context); ++i)
-            text += whisper_full_get_segment_text(context, i);
+        for (int i = 0; i < whisper_full_n_segments(context); ++i) {
+            if (const char *segment = whisper_full_get_segment_text(context, i)) {
+                text += segment;
+            }
+        }
         uint32_t length = (uint32_t)text.size();
         fwrite(&length, sizeof(length), 1, stdout);
         fwrite(text.data(), 1, length, stdout);

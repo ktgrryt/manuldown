@@ -991,7 +991,38 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                     return;
                 }
 
-                if (attrName === 'title' || attrName === 'lang' || attrName === 'dir' || attrName === 'id') {
+                if (attrName === 'title' || attrName === 'lang' || attrName === 'dir') {
+                    return;
+                }
+
+                if (attrName === 'id') {
+                    const idValue = String(attr.value || '').trim();
+                    const lowerId = idValue.toLowerCase();
+                    const reservedUiIds = new Set([
+                        'editor',
+                        'editor-loading',
+                        'editor-sync-warning',
+                        'editor-scrollbar-indicator',
+                        'editor-scrollbar-thumb',
+                        'toc-resizer',
+                        'toc-container',
+                        'toc-content',
+                        'toc-empty',
+                        'toolbar-overflow-menu',
+                        'manuldown-editor-styles',
+                    ]);
+                    const reservedPrefix = /^(?:editor-|toc-|toolbar-|manuldown-|transcript-)/i;
+                    const existingOutsideEditor = idValue && typeof document !== 'undefined' &&
+                        typeof document.getElementById === 'function'
+                        ? document.getElementById(idValue)
+                        : null;
+                    const collidesWithChrome = Boolean(
+                        existingOutsideEditor &&
+                        (!editor || !editor.contains(existingOutsideEditor))
+                    );
+                    if (!idValue || reservedUiIds.has(lowerId) || reservedPrefix.test(idValue) || collidesWithChrome) {
+                        element.removeAttribute(attr.name);
+                    }
                     return;
                 }
 
@@ -1293,7 +1324,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         if (!src) return false;
         if (/^data:image\//i.test(src)) return true;
         if (isWebviewResourceUrl(src)) return false;
-        if (settingsState.allowRemoteImageImport && /^https?:\/\//i.test(src)) return true;
+        if (settingsState.allowRemoteImageImport && /^https:\/\//i.test(src)) return true;
         return false;
     }
 

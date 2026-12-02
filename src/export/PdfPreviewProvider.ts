@@ -3,7 +3,7 @@ import * as path from 'path';
 import { getNonce } from '../utils/getNonce';
 import { buildPdfContent } from './PdfHtmlBuilder';
 import { PdfExportSession } from './PdfExportSession';
-import { renderPdf } from './BrowserPdfRenderer';
+import { readApplicationPdfBrowserPath, renderPdf } from './BrowserPdfRenderer';
 import { getPdfPreviewHtml } from './PdfPreviewHtml';
 import { createBreakAnchors, pdfBreakStorageKey, restoreBreakAnchors } from './PdfBreakAnchors';
 
@@ -221,7 +221,7 @@ export class PdfPreviewProvider implements vscode.Disposable {
                 mediaRoot: vscode.Uri.joinPath(this.context.extensionUri, 'media').fsPath,
                 html: session.content.html, title: path.basename(entry.document.uri.path),
                 layout: { ...session.layout }, breaks: [...session.breaks], signal: controller.signal,
-                browserPath: vscode.workspace.getConfiguration('manulDown').get<string>('pdf.browserPath', ''),
+                browserPath: readApplicationPdfBrowserPath(vscode.workspace.getConfiguration('manulDown')),
             });
             if (!entry.disposed && !controller.signal.aborted && entry.session === session &&
                 session.acceptPdf(revision, result.bytes, result.warnings, result.boundaries)) { this.postPdf(entry); }

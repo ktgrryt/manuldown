@@ -9,6 +9,24 @@ type PrismHighlighter = {
 };
 
 const prismCache = new Map<string, Promise<PrismHighlighter>>();
+const MAX_PRISM_HIGHLIGHT_CHARS = 100_000;
+const MAX_PRISM_HIGHLIGHT_LINE_CHARS = 4096;
+
+function canSafelyHighlightWithPrism(source: string): boolean {
+    if (source.length > MAX_PRISM_HIGHLIGHT_CHARS) {
+        return false;
+    }
+    let lineStart = 0;
+    while (lineStart < source.length) {
+        const nextBreak = source.indexOf('\n', lineStart);
+        const lineEnd = nextBreak === -1 ? source.length : nextBreak;
+        if (lineEnd - lineStart > MAX_PRISM_HIGHLIGHT_LINE_CHARS) {
+            return false;
+        }
+        lineStart = lineEnd + 1;
+    }
+    return true;
+}
 
 function getPrismHighlighter(mediaRoot: string): Promise<PrismHighlighter> {
     let cached = prismCache.get(mediaRoot);
@@ -125,7 +143,7 @@ export async function prepareWordContent(root: any, mediaRoot: string): Promise<
         const language = /\blanguage-([\w-]+)/i.exec(code.className)?.[1].toLowerCase();
         if (language === 'mermaid') {
             figures.push({ kind: 'diagram', source, element: code.parentElement });
-        } else if (language && !code.parentElement.hasAttribute('data-mdw-opaque-kind')) {
+        } else if (language && !code.parentElement.hasAttribute('data-mdw-opaque-kind') && canSafelyHighlightWithPrism(source)) {
             prism ??= await getPrismHighlighter(mediaRoot);
             const grammar = prism.languages[language];
             if (grammar && typeof grammar === 'object' && Object.prototype.hasOwnProperty.call(prism.languages, language)) {

@@ -4,6 +4,55 @@
  * コードブロックのシンタックスハイライト、言語選択、コピー機能を提供
  */
 
+const MERMAID_FORBIDDEN_TAGS = new Set([
+    'script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet',
+    'base', 'link', 'meta', 'form', 'input', 'button', 'select', 'textarea',
+    'audio', 'video', 'source', 'track', 'animate', 'animatemotion',
+    'animatetransform', 'set', 'handler', 'listener', 'portal', 'noscript',
+]);
+
+const MERMAID_FORBIDDEN_ATTRS = new Set([
+    'target', 'src', 'srcset', 'poster', 'action', 'formaction',
+    'ping', 'background', 'dynsrc', 'lowsrc', 'data', 'codebase',
+    'cite', 'archive',
+]);
+
+function decodeMermaidCssEscapes(cssText) {
+    return String(cssText || '').replace(/\\([0-9a-f]{1,6})[\t\r\n\f ]?|\\([^\r\n\f])/gi, (_match, hex, literal) => {
+        if (hex) {
+            const codePoint = Number.parseInt(hex, 16);
+            if (Number.isFinite(codePoint) && codePoint > 0 && codePoint <= 0x10ffff) {
+                return String.fromCodePoint(codePoint);
+            }
+            return '';
+        }
+        return literal || '';
+    });
+}
+
+function sanitizeMermaidCssText(cssText) {
+    let sanitized = String(cssText || '').replace(/\/\*[\s\S]*?\*\//g, '');
+    if (sanitized.includes('\\')) {
+        const decoded = decodeMermaidCssEscapes(sanitized);
+        if (/@import\b|url\s*\(|expression\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(decoded)) {
+            sanitized = decoded;
+        }
+    }
+    sanitized = sanitized
+        .replace(/@import\b[\s\S]*?(?:;|$)/gi, '')
+        .replace(/url\s*\(([^)]*)\)/gi, (match, rawArg) => {
+            const cleaned = String(rawArg || '').trim().replace(/^['"]|['"]$/g, '').trim();
+            if (/^#[A-Za-z0-9_.:-]+$/.test(cleaned)) {
+                return `url(${cleaned})`;
+            }
+            return 'none';
+        })
+        .replace(/expression\s*\([^)]*\)/gi, 'none')
+        .replace(/(?:-moz-binding|behavior)\s*:[^;{}]+/gi, '')
+        .replace(/javascript\s*:/gi, '');
+    return sanitized;
+}
+
 const CODE_BLOCK_TOOLBAR_ICONS = {
     copy: 'copy',
     download: 'download',
@@ -643,22 +692,37 @@ export class CodeBlockManager {
         if (!preview || typeof preview.querySelectorAll !== 'function') {
             return;
         }
-        // Diagram directives must not introduce external resource loads or
-        // bypass the editor's link security gate.
-        preview.querySelectorAll('*').forEach((element) => {
-            for (const name of ['href', 'xlink:href']) {
-                const value = element.getAttribute(name);
-                if (value !== null && !value.trim().startsWith('#')) {
-                    element.removeAttribute(name);
-                }
+        // Diagram directives must not introduce active content, external
+        // resource loads, or bypass the editor's link security gate.
+        const elements = Array.from(preview.querySelectorAll('*'));
+        for (const element of elements) {
+            const tagName = String(element.tagName || '').toLowerCase();
+            if (MERMAID_FORBIDDEN_TAGS.has(tagName)) {
+                element.remove();
+                continue;
             }
             for (const attr of Array.from(element.attributes || [])) {
                 const lower = String(attr.name || '').toLowerCase();
-                if (lower.startsWith('on') || lower === 'target') {
+                if (lower.startsWith('on') || MERMAID_FORBIDDEN_ATTRS.has(lower)) {
                     element.removeAttribute(attr.name);
+                } else if (lower === 'href' || lower === 'xlink:href') {
+                    const value = String(attr.value || '').trim();
+                    if (!value.startsWith('#')) {
+                        element.removeAttribute(attr.name);
+                    }
+                } else if (lower === 'style') {
+                    const cleanedStyle = sanitizeMermaidCssText(attr.value);
+                    if (cleanedStyle.trim()) {
+                        element.setAttribute(attr.name, cleanedStyle);
+                    } else {
+                        element.removeAttribute(attr.name);
+                    }
                 }
             }
-        });
+            if (tagName === 'style') {
+                element.textContent = sanitizeMermaidCssText(element.textContent || '');
+            }
+        }
     }
 
     _applyMermaidSvg(preview, svg, bindFunctions) {
@@ -666,8 +730,16 @@ export class CodeBlockManager {
             return;
         }
         preview.classList.remove('mermaid-error');
-        preview.innerHTML = svg;
-        this._sanitizeMermaidPreview(preview);
+        const ownerDoc = preview.ownerDocument || document;
+        const template = ownerDoc.createElement('template');
+        template.innerHTML = typeof svg === 'string' ? svg : '';
+        this._sanitizeMermaidPreview(template.content);
+        if (typeof preview.replaceChildren === 'function') {
+            preview.replaceChildren(template.content);
+        } else {
+            preview.textContent = '';
+            preview.appendChild(template.content);
+        }
         if (typeof bindFunctions === 'function') {
             try {
                 bindFunctions(preview);

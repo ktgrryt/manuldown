@@ -2,7 +2,11 @@ import * as vscode from 'vscode';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { collectMarkdownFilePaths } from '../utils/markdownImagePaths';
-import { isUriLexicallyWithinDirectory } from '../utils/workspaceLinks';
+import {
+    isUriLexicallyWithinDirectory,
+    relativeUriPathWithinDirectory,
+    sanitizeWorkspaceLinkDisplayText,
+} from '../utils/workspaceLinks';
 import {
     DEFAULT_IMAGES_DIRECTORY,
     describeImageScanHints,
@@ -171,10 +175,11 @@ async function safePath(
     allowMissing: boolean,
     requireDirectory = false
 ): Promise<boolean> {
-    if (!isUriLexicallyWithinDirectory(uri, root)) {
+    const relative = relativeUriPathWithinDirectory(uri, root);
+    if (relative === null) {
         return false;
     }
-    const segments = path.posix.relative(root.path, uri.path).split('/').filter(Boolean);
+    const segments = relative.split('/').filter(Boolean);
     let current = root;
     for (let index = 0; index < segments.length; index++) {
         current = vscode.Uri.joinPath(current, segments[index]);
@@ -216,7 +221,10 @@ async function resolveCanonicalKey(uri: vscode.Uri, cache: Map<string, Promise<s
 }
 
 function boundaryInsideWorkspace(imageUri: vscode.Uri, root: vscode.Uri): vscode.Uri | undefined {
-    const relative = path.posix.relative(root.path, imageUri.path);
+    const relative = relativeUriPathWithinDirectory(imageUri, root);
+    if (relative === null) {
+        return undefined;
+    }
     const parts = relative.split('/').filter(Boolean);
     if (parts.length < 2) {
         return undefined;
@@ -804,7 +812,8 @@ function buildQuickPickTitle(
 ): string {
     const selectedBytes = selected.reduce((sum, item) => sum + item.candidate.size, 0);
     const sizeText = selected.length > 0 ? ` · ${formatByteSize(selectedBytes)}` : '';
-    return `Clean Up Unused Images — ${scopeLabel} (${selected.length}/${totalCount} selected${sizeText})`;
+    const safeScope = sanitizeWorkspaceLinkDisplayText(scopeLabel, 120) || 'workspace';
+    return `Clean Up Unused Images — ${safeScope} (${selected.length}/${totalCount} selected${sizeText})`;
 }
 
 async function pickUnusedImages(
@@ -817,12 +826,16 @@ async function pickUnusedImages(
         tooltip: 'Preview image',
     };
     const items: CleanupQuickPickItem[] = candidates.map(candidate => {
-        const filename = path.posix.basename(candidate.relativePath);
+        const filename = sanitizeWorkspaceLinkDisplayText(
+            path.posix.basename(candidate.relativePath),
+            160
+        ) || 'image';
         const dir = path.posix.dirname(candidate.relativePath);
         const dirLabel = dir === '.' ? '' : dir;
-        const location = multiRoot
+        const rawLocation = multiRoot
             ? (dirLabel ? `${candidate.workspaceName}/${dirLabel}` : candidate.workspaceName)
             : dirLabel;
+        const location = rawLocation ? sanitizeWorkspaceLinkDisplayText(rawLocation, 200) : '';
         const sizeLabel = formatByteSize(candidate.size);
         return {
             label: `$(file-media) ${filename}`,

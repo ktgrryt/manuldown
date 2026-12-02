@@ -210,6 +210,32 @@ export function isUriLexicallyWithinDirectory(
     );
 }
 
+export function relativeUriPathWithinDirectory(
+    candidate: Uri,
+    directory: Uri
+): string | null {
+    if (!isUriLexicallyWithinDirectory(candidate, directory)) {
+        return null;
+    }
+    const candidateNormalized = path.posix.normalize(candidate.path).replace(/\/+$/, '');
+    const directoryNormalized = path.posix.normalize(directory.path).replace(/\/+$/, '');
+    const caseInsensitive = candidate.scheme === 'file' && (
+        process.platform === 'win32' ||
+        /^\/[A-Za-z]:(?:\/|$)/.test(directoryNormalized) ||
+        /^\/[A-Za-z]:(?:\/|$)/.test(candidateNormalized)
+    );
+    const compareCandidate = caseInsensitive ? candidateNormalized.toLowerCase() : candidateNormalized;
+    const compareDirectory = caseInsensitive ? directoryNormalized.toLowerCase() : directoryNormalized;
+    if (compareCandidate === compareDirectory) {
+        return '';
+    }
+    const prefix = compareDirectory === '' ? '/' : `${compareDirectory}/`;
+    if (compareCandidate.startsWith(prefix)) {
+        return candidateNormalized.slice(prefix.length);
+    }
+    return null;
+}
+
 export function isNativePathWithinDirectory(candidatePath: string, directoryPath: string): boolean {
     const normalizeForComparison = (value: string) =>
         process.platform === 'win32' ? value.toLowerCase() : value;

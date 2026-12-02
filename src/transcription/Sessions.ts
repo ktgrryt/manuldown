@@ -185,7 +185,18 @@ export function parseTranscriptRecord(
     let document = '';
     if (documentPath) {
         if (/^[a-z][a-z0-9+.-]*:/i.test(documentPath)) {
-            document = documentPath;
+            try {
+                const parsedUri = new URL(documentPath);
+                if (
+                    parsedUri.protocol === 'file:' &&
+                    !parsedUri.hostname &&
+                    !/[\u0000-\u001f\u007f]/.test(documentPath)
+                ) {
+                    document = parsedUri.href;
+                }
+            } catch {
+                // Reject malformed or unsupported document URI schemes.
+            }
         } else if (options.documentUriForRelative) {
             document = options.documentUriForRelative(documentPath);
         }
@@ -454,7 +465,12 @@ export async function scanWorkspaceTranscripts(
 }
 
 async function removeEmptyDir(directory: string, boundary: string): Promise<boolean> {
-    if (!isNativePathWithinDirectory(directory, boundary) || directory === boundary) { return false; }
+    if (!isNativePathWithinDirectory(directory, boundary)) { return false; }
+    const normalizePath = (value: string): string => {
+        const resolved = path.resolve(value);
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    };
+    if (normalizePath(directory) === normalizePath(boundary)) { return false; }
     try {
         const stat = await fs.lstat(directory);
         if (stat.isSymbolicLink() || !stat.isDirectory()) { return false; }

@@ -119,7 +119,7 @@ export class TranscriptionController {
         const live = this.active?.session.document === doc ? this.active : undefined;
         const session = live?.session ?? this.selected.get(doc);
         const ctx = this.docContext(doc);
-        const canAutoSave = this.autoSave && Boolean(ctx.docFsPath) && (!ctx.workspaceFsPath || this.workspaceTrusted);
+        const canAutoSave = this.autoSave && Boolean(ctx.docFsPath) && this.workspaceTrusted;
         const autoSave = canAutoSave && (!session || !session.completed || Boolean(session.transcriptFile));
         this.send(doc, { type: 'transcriptionState', phase: live?.phase || (this.setupDoc === doc ? 'preparing' : 'idle'),
             busy: !!live?.busy, session, model: this.model, autoSave });
@@ -225,7 +225,7 @@ export class TranscriptionController {
         const ctx = this.docContext(doc);
         const byId = new Map<string, Session>();
 
-        if (ctx.scanRoot && (!ctx.workspaceFsPath || this.workspaceTrusted)) {
+        if (ctx.scanRoot && this.workspaceTrusted) {
             const workspaceSessions = await scanWorkspaceTranscripts(ctx.scanRoot, {
                 workspace: ctx.workspaceUri,
                 workspaceFsPath: ctx.workspaceFsPath,
@@ -293,8 +293,7 @@ export class TranscriptionController {
         }
 
         const ctx = this.docContext(session.document);
-        const canSaveToWorkspace = this.autoSave && Boolean(ctx.docFsPath) &&
-            (!ctx.workspaceFsPath || this.workspaceTrusted);
+        const canSaveToWorkspace = this.autoSave && Boolean(ctx.docFsPath) && this.workspaceTrusted;
         if (canSaveToWorkspace && ctx.docFsPath) {
             try {
                 const filePath = await saveWorkspaceTranscript(session, ctx.docFsPath, {
@@ -350,7 +349,7 @@ export class TranscriptionController {
             if (action === 'open' && item) { this.selected.set(doc, item); }
             if (action === 'discard' && item) {
                 const ctx = this.docContext(doc);
-                if (item.transcriptFile && ctx.scanRoot && (!ctx.workspaceFsPath || this.workspaceTrusted)) {
+                if (item.transcriptFile && ctx.scanRoot && this.workspaceTrusted) {
                     await discardWorkspaceTranscript(item.transcriptFile, ctx.scanRoot);
                 }
                 await this.store.discard(item);

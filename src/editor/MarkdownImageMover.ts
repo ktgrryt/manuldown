@@ -2,7 +2,11 @@ import * as vscode from 'vscode';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { collectMarkdownFilePaths, collectMarkdownImagePaths } from '../utils/markdownImagePaths';
-import { encodeMarkdownRelativePath, isUriLexicallyWithinDirectory } from '../utils/workspaceLinks';
+import {
+    encodeMarkdownRelativePath,
+    isUriLexicallyWithinDirectory,
+    relativeUriPathWithinDirectory,
+} from '../utils/workspaceLinks';
 import { DEFAULT_IMAGES_DIRECTORY, ResolvedAssetUri, resolveAssetDirectoryUri } from '../utils/assetDirectory';
 
 type FileMove = { readonly oldUri: vscode.Uri; readonly newUri: vscode.Uri };
@@ -428,7 +432,14 @@ export class MarkdownImageMover {
     private relocatedUri(uri: vscode.Uri, files: readonly FileMove[]): vscode.Uri {
         const parent = files.filter(move => isUriLexicallyWithinDirectory(uri, move.oldUri))
             .sort((a, b) => b.oldUri.path.length - a.oldUri.path.length)[0];
-        return parent ? vscode.Uri.joinPath(parent.newUri, path.posix.relative(parent.oldUri.path, uri.path)) : uri;
+        if (!parent) {
+            return uri;
+        }
+        const relative = relativeUriPathWithinDirectory(uri, parent.oldUri);
+        if (relative === null) {
+            return uri;
+        }
+        return relative ? vscode.Uri.joinPath(parent.newUri, relative) : parent.newUri;
     }
 
     private async reserveTarget(desired: vscode.Uri, reserved: Set<string>, token: vscode.CancellationToken):
@@ -471,10 +482,11 @@ export class MarkdownImageMover {
 
     private async safePath(uri: vscode.Uri, root: vscode.Uri, allowMissing: boolean,
         requireDirectory = false): Promise<boolean> {
-        if (!isUriLexicallyWithinDirectory(uri, root)) {
+        const relative = relativeUriPathWithinDirectory(uri, root);
+        if (relative === null) {
             return false;
         }
-        const segments = path.posix.relative(root.path, uri.path).split('/').filter(Boolean);
+        const segments = relative.split('/').filter(Boolean);
         let current = root;
         for (let index = 0; index < segments.length; index++) {
             current = vscode.Uri.joinPath(current, segments[index]);

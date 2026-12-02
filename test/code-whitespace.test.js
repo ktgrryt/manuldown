@@ -1530,8 +1530,10 @@ test('link preflight disables outside paths and missing files using the same pol
     allowFileLinks = true;
     await webview.sendMessage({ type: 'openLink', url: '../outside/notes.md' });
     assert.equal(vscodeMockState.executedCommands.at(-1)[1].path, outsidePath);
+    const externalOpensBeforeFile = vscodeMockState.externalOpens.length;
     await webview.sendMessage({ type: 'openLink', url: `file://${outsidePath}` });
-    assert.equal(vscodeMockState.externalOpens.at(-1).path, outsidePath);
+    assert.equal(vscodeMockState.externalOpens.length, externalOpensBeforeFile);
+    assert.equal(vscodeMockState.executedCommands.at(-1)[1].path, outsidePath);
     const homeTargetPath = path.join(os.homedir(), 'notes.md');
     vscodeMockState.stats.set(homeTargetPath, { size: 5, type: 1 });
     await webview.sendMessage({ type: 'openLink', url: '~/notes.md' });
@@ -1545,6 +1547,7 @@ test('link preflight disables outside paths and missing files using the same pol
     assert.equal(vscodeMockState.executedCommands.length, commandsBefore);
     assert.match(vscodeMockState.errors.at(-1), /does not exist/);
     await webview.sendMessage({ type: 'openLink', url: `file://${outsidePath}` });
+    assert.equal(vscodeMockState.executedCommands.length, commandsBefore);
     assert.equal(vscodeMockState.externalOpens.length, externalOpensBefore);
     assert.match(vscodeMockState.errors.at(-1), /does not exist/);
 });
@@ -3412,7 +3415,6 @@ test('local image URL imports are rejected before their contents are read', asyn
 test('remote image downloads enforce declared, streamed, and time limits', async () => {
     const provider = new MarkdownEditorProvider({});
     provider.resolveRemoteHostAddresses = async () => ['93.184.216.34'];
-    const originalFetch = globalThis.fetch;
     const originalLimit = MarkdownEditorProvider.maxImportedImageBytes;
     const originalTimeout = MarkdownEditorProvider.remoteImageTimeoutMs;
     const sourceUri = { toString: () => 'https://example.com/image.png' };
@@ -3422,8 +3424,9 @@ test('remote image downloads enforce declared, streamed, and time limits', async
     MarkdownEditorProvider.maxImportedImageBytes = 4;
 
     try {
-        let arrayBufferCalled = false;
-        globalThis.fetch = async () => ({
+        let bodyConsumed = false;
+        let declaredCancelled = false;
+        provider.sendRemoteImageRequest = async () => ({
             ok: true,
             status: 200,
             statusText: 'OK',
@@ -3431,64 +3434,59 @@ test('remote image downloads enforce declared, streamed, and time limits', async
                 'content-type': 'image/png',
                 'content-length': '5',
             }),
-            arrayBuffer: async () => {
-                arrayBufferCalled = true;
-                return new ArrayBuffer(0);
+            body: {
+                async *[Symbol.asyncIterator]() {
+                    bodyConsumed = true;
+                    yield new Uint8Array(5);
+                },
+            },
+            cancel: async () => {
+                declaredCancelled = true;
             },
         });
         await assert.rejects(provider.fetchRemoteImage(sourceUri), /Image is too large/);
-        assert.equal(arrayBufferCalled, false);
+        assert.equal(bodyConsumed, false);
+        assert.equal(declaredCancelled, true);
 
-        let readIndex = 0;
         let readerCancelled = false;
-        globalThis.fetch = async () => ({
+        provider.sendRemoteImageRequest = async () => ({
             ok: true,
             status: 200,
             statusText: 'OK',
             headers: createHeaders({ 'content-type': 'image/png' }),
             body: {
-                getReader: () => ({
-                    read: async () => {
-                        const chunks = [new Uint8Array(3), new Uint8Array(2)];
-                        return readIndex < chunks.length
-                            ? { done: false, value: chunks[readIndex++] }
-                            : { done: true };
-                    },
-                    cancel: async () => {
-                        readerCancelled = true;
-                    },
-                }),
+                async *[Symbol.asyncIterator]() {
+                    yield new Uint8Array(3);
+                    yield new Uint8Array(2);
+                },
             },
-            arrayBuffer: async () => new ArrayBuffer(0),
+            cancel: async () => {
+                readerCancelled = true;
+            },
         });
         await assert.rejects(provider.fetchRemoteImage(sourceUri), /Image is too large/);
         assert.equal(readerCancelled, true);
 
-        readIndex = 0;
-        globalThis.fetch = async () => ({
+        provider.sendRemoteImageRequest = async () => ({
             ok: true,
             status: 200,
             statusText: 'OK',
             headers: createHeaders({ 'content-type': 'image/png' }),
             body: {
-                getReader: () => ({
-                    read: async () => {
-                        const chunks = [new Uint8Array([1, 2]), new Uint8Array([3, 4])];
-                        return readIndex < chunks.length
-                            ? { done: false, value: chunks[readIndex++] }
-                            : { done: true };
-                    },
-                    cancel: async () => {},
-                }),
+                async *[Symbol.asyncIterator]() {
+                    yield new Uint8Array([1, 2]);
+                    yield new Uint8Array([3, 4]);
+                },
             },
+            cancel: async () => {},
         });
         const downloaded = await provider.fetchRemoteImage(sourceUri);
         assert.deepEqual(Array.from(downloaded.bytes), [1, 2, 3, 4]);
         assert.equal(downloaded.mimeType, 'image/png');
 
         MarkdownEditorProvider.remoteImageTimeoutMs = 10;
-        globalThis.fetch = (_url, options) => new Promise((_resolve, reject) => {
-            options.signal.addEventListener('abort', () => {
+        provider.sendRemoteImageRequest = (_url, _addresses, signal) => new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => {
                 const error = new Error('aborted');
                 error.name = 'AbortError';
                 reject(error);
@@ -3496,7 +3494,6 @@ test('remote image downloads enforce declared, streamed, and time limits', async
         });
         await assert.rejects(provider.fetchRemoteImage(sourceUri), /timed out/);
     } finally {
-        globalThis.fetch = originalFetch;
         MarkdownEditorProvider.maxImportedImageBytes = originalLimit;
         MarkdownEditorProvider.remoteImageTimeoutMs = originalTimeout;
     }

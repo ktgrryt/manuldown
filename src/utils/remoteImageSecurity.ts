@@ -149,6 +149,18 @@ export function isPrivateOrReservedIp(ip: string): boolean {
         if (groups[0] === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) {
             return true;
         }
+        // Teredo (2001::/32)
+        if (groups[0] === 0x2001 && groups[1] === 0x0000) {
+            return true;
+        }
+        // Benchmarking (2001:2::/48)
+        if (groups[0] === 0x2001 && groups[1] === 0x0002 && groups[2] === 0x0000) {
+            return true;
+        }
+        // ORCHID (2001:10::/28) and ORCHIDv2 (2001:20::/28)
+        if (groups[0] === 0x2001 && ((groups[1] & 0xfff0) === 0x0010 || (groups[1] & 0xfff0) === 0x0020)) {
+            return true;
+        }
         // Documentation (2001:db8::/32)
         if (groups[0] === 0x2001 && groups[1] === 0x0db8) {
             return true;
@@ -217,13 +229,13 @@ export async function defaultResolveRemoteHostAddresses(hostname: string): Promi
 export async function assertSafeRemoteImageHost(
     url: URL,
     resolveHost: (hostname: string) => Promise<string[]> = defaultResolveRemoteHostAddresses
-): Promise<void> {
+): Promise<string[]> {
     const host = stripBracketsAndTrailingDots(url.hostname);
     if (isBlockedRemoteHostname(host)) {
         throw new Error('Remote image requests to local or private network addresses are blocked.');
     }
     if (net.isIP(host) !== 0) {
-        return;
+        return [host];
     }
     let addresses: string[];
     try {
@@ -234,9 +246,64 @@ export async function assertSafeRemoteImageHost(
     if (!Array.isArray(addresses) || addresses.length === 0) {
         throw new Error('Could not resolve the remote image host.');
     }
+    const validated: string[] = [];
     for (const address of addresses) {
-        if (typeof address !== 'string' || net.isIP(stripBracketsAndTrailingDots(address)) === 0 || isPrivateOrReservedIp(address)) {
+        if (typeof address !== 'string') {
             throw new Error('Remote image requests to local or private network addresses are blocked.');
         }
+        const cleanAddress = stripBracketsAndTrailingDots(address);
+        if (net.isIP(cleanAddress) === 0 || isPrivateOrReservedIp(cleanAddress)) {
+            throw new Error('Remote image requests to local or private network addresses are blocked.');
+        }
+        validated.push(cleanAddress);
     }
+    return validated;
+}
+
+export function createPinnedRemoteImageLookup(
+    expectedHostname: string,
+    validatedAddresses: readonly string[]
+): net.LookupFunction {
+    const normalizedExpected = stripBracketsAndTrailingDots(expectedHostname);
+    const records: dns.LookupAddress[] = [];
+    for (const rawAddress of validatedAddresses) {
+        const cleanAddress = stripBracketsAndTrailingDots(rawAddress);
+        const family = net.isIP(cleanAddress);
+        if (family === 0 || isPrivateOrReservedIp(cleanAddress)) {
+            throw new Error('Remote image requests to local or private network addresses are blocked.');
+        }
+        records.push({ address: cleanAddress, family });
+    }
+    if (records.length === 0) {
+        throw new Error('Could not resolve the remote image host.');
+    }
+
+    return (
+        hostname: string,
+        options: dns.LookupOptions,
+        callback: (err: NodeJS.ErrnoException | null, address: string | dns.LookupAddress[], family?: number) => void
+    ): void => {
+        const requested = stripBracketsAndTrailingDots(hostname);
+        if (requested !== normalizedExpected) {
+            callback(new Error('Unexpected DNS lookup hostname for pinned remote image request.'), '');
+            return;
+        }
+        const requestedFamily = options && (options.family === 4 || options.family === 6) ? options.family : 0;
+        const matching = requestedFamily
+            ? records.filter(record => record.family === requestedFamily)
+            : records;
+        if (matching.length === 0) {
+            const error = Object.assign(
+                new Error(`No validated IPv${requestedFamily} address available for remote image host.`),
+                { code: 'ENOTFOUND' }
+            );
+            callback(error, '');
+            return;
+        }
+        if (options && options.all) {
+            callback(null, matching.map(record => ({ address: record.address, family: record.family })));
+            return;
+        }
+        callback(null, matching[0].address, matching[0].family);
+    };
 }

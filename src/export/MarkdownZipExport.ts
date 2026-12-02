@@ -1,7 +1,8 @@
 import * as path from 'path';
 import type * as vscode from 'vscode';
-import { strToU8, zipSync, type Zippable } from 'fflate';
+import { strToU8, zip, type Zippable } from 'fflate';
 import { decodeImageDataUrl, imageExtension } from '../utils/importedImages';
+import { sanitizeSvgBytes } from '../utils/svgSanitizer';
 import { collectMarkdownImagePaths, rewriteMarkdownImagePaths } from '../utils/markdownImagePaths';
 import { encodeMarkdownRelativePath } from '../utils/workspaceLinks';
 import { exportDocumentFile } from './ExportFile';
@@ -208,17 +209,32 @@ export async function buildMarkdownZip(
             continue;
         }
 
-        if (totalImageBytes + decoded.bytes.byteLength > maxTotalZipImageBytes) {
+        let imageBytes: Uint8Array = new Uint8Array(
+            decoded.bytes.buffer,
+            decoded.bytes.byteOffset,
+            decoded.bytes.byteLength
+        );
+        if (decoded.mimeType === 'image/svg+xml') {
+            const sanitized = sanitizeSvgBytes(imageBytes);
+            if (!sanitized) {
+                bundledImages.set(parsed.dedupeKey, null);
+                warnings.add(`Image unavailable or blocked: ${parsed.raw.slice(0, 160)}`);
+                continue;
+            }
+            imageBytes = sanitized;
+        }
+
+        if (totalImageBytes + imageBytes.byteLength > maxTotalZipImageBytes) {
             bundledImages.set(parsed.dedupeKey, null);
             warnings.add(`Image skipped because the ZIP image size limit was exceeded: ${parsed.raw.slice(0, 160)}`);
             continue;
         }
 
-        totalImageBytes += decoded.bytes.byteLength;
+        totalImageBytes += imageBytes.byteLength;
         const entryPath = allocateImageEntryPath(parsed.candidateName, decoded.mimeType, usedEntryKeys);
         bundledImages.set(parsed.dedupeKey, {
             entryPath,
-            bytes: new Uint8Array(decoded.bytes.buffer, decoded.bytes.byteOffset, decoded.bytes.byteLength),
+            bytes: imageBytes,
             mimeType: decoded.mimeType,
         });
     }
@@ -247,7 +263,15 @@ export async function buildMarkdownZip(
         entries[bundled.entryPath] = [bundled.bytes, { level }];
     }
 
-    const archive = zipSync(entries);
+    const archive = await new Promise<Uint8Array>((resolve, reject) => {
+        zip(entries, (error, data) => {
+            if (error) {
+                reject(error);
+            } else {
+                resolve(data);
+            }
+        });
+    });
     return {
         bytes: Buffer.from(archive.buffer, archive.byteOffset, archive.byteLength),
         warnings: [...warnings],

@@ -542,12 +542,14 @@ test('remoteImageSecurity and fetchRemoteImage block SSRF targets, private DNS, 
         isBlockedRemoteHostname,
         validateRemoteImageUrl,
         assertSafeRemoteImageHost,
+        createPinnedRemoteImageLookup,
     } = require('../out/utils/remoteImageSecurity');
 
     for (const ip of [
         '127.0.0.1', '10.0.0.1', '172.16.0.1', '192.168.1.1', '169.254.169.254',
         '100.64.0.1', '0.0.0.0', '224.0.0.1', '::1', '::', 'fc00::1', 'fe80::1',
         '::ffff:127.0.0.1', '::ffff:169.254.169.254', '64:ff9b::10.0.0.1', '2002:7f00:0001::1',
+        '2001::1', '2001:2::1', '2001:10::1', '2001:20::1',
     ]) {
         assert.equal(isPrivateOrReservedIp(ip), true, ip);
     }
@@ -565,105 +567,132 @@ test('remoteImageSecurity and fetchRemoteImage block SSRF targets, private DNS, 
         assertSafeRemoteImageHost(new URL('https://rebind.example/a.png'), async () => ['93.184.216.34', '10.0.0.5']),
         /local or private/
     );
+    const verified = await assertSafeRemoteImageHost(new URL('https://example.com/a.png'), async () => ['93.184.216.34']);
+    assert.deepEqual(verified, ['93.184.216.34']);
+    const lookup = createPinnedRemoteImageLookup('example.com', verified);
+    await new Promise((resolve, reject) => {
+        lookup('example.com', { all: true }, (err, addresses) => {
+            if (err) { reject(err); return; }
+            assert.deepEqual(addresses, [{ address: '93.184.216.34', family: 4 }]);
+            resolve();
+        });
+    });
 
     const f = await fixture(t);
-    const originalFetch = globalThis.fetch;
     const createHeaders = (values) => ({
         get: (name) => values[String(name).toLowerCase()] ?? null,
     });
-    try {
-        let fetchCalls = 0;
-        globalThis.fetch = async () => { fetchCalls++; throw new Error('should not fetch'); };
-        f.provider.resolveRemoteHostAddresses = async (host) =>
-            host === 'internal.example' ? ['127.0.0.1'] : ['93.184.216.34'];
+    const streamBody = (buf) => ({
+        async *[Symbol.asyncIterator]() {
+            yield new Uint8Array(buf);
+        },
+    });
+    let requestCalls = 0;
+    f.provider.sendRemoteImageRequest = async () => { requestCalls++; throw new Error('should not fetch'); };
+    f.provider.resolveRemoteHostAddresses = async (host) =>
+        host === 'internal.example' ? ['127.0.0.1'] : ['93.184.216.34'];
 
-        await assert.rejects(f.provider.fetchRemoteImage('https://127.0.0.1/a.png'), /local or private/);
-        await assert.rejects(f.provider.fetchRemoteImage('https://internal.example/a.png'), /local or private/);
-        assert.equal(fetchCalls, 0);
+    await assert.rejects(f.provider.fetchRemoteImage('https://127.0.0.1/a.png'), /local or private/);
+    await assert.rejects(f.provider.fetchRemoteImage('https://internal.example/a.png'), /local or private/);
+    await assert.rejects(f.provider.fetchRemoteImage('http://example.com/plain.png'), /Only HTTPS/);
+    assert.equal(requestCalls, 0);
 
-        // Redirect to a private host is rejected and response body is cancelled.
-        let cancelled = false;
-        globalThis.fetch = async (url, options) => {
-            assert.equal(options.redirect, 'manual');
-            return {
-                ok: false,
-                status: 302,
-                statusText: 'Found',
-                headers: createHeaders({ location: 'https://169.254.169.254/latest/meta-data/' }),
-                body: { cancel: async () => { cancelled = true; } },
-            };
-        };
-        await assert.rejects(f.provider.fetchRemoteImage('https://example.com/start.png'), /local or private/);
-        assert.equal(cancelled, true);
-
-        // Redirect downgrade from https to http is rejected.
-        globalThis.fetch = async () => ({
+    // Redirect to a private host is rejected and response body is cancelled.
+    let cancelled = false;
+    f.provider.sendRemoteImageRequest = async (url, addresses) => {
+        assert.deepEqual(addresses, ['93.184.216.34']);
+        return {
             ok: false,
-            status: 301,
-            statusText: 'Moved Permanently',
-            headers: createHeaders({ location: 'http://example.com/downgraded.png' }),
-            body: { cancel: async () => {} },
+            status: 302,
+            statusText: 'Found',
+            headers: createHeaders({ location: 'https://169.254.169.254/latest/meta-data/' }),
+            body: streamBody(Buffer.alloc(0)),
+            cancel: async () => { cancelled = true; },
+        };
+    };
+    await assert.rejects(f.provider.fetchRemoteImage('https://example.com/start.png'), /local or private/);
+    assert.equal(cancelled, true);
+
+    // Redirect downgrade from https to http is rejected.
+    f.provider.sendRemoteImageRequest = async () => ({
+        ok: false,
+        status: 301,
+        statusText: 'Moved Permanently',
+        headers: createHeaders({ location: 'http://example.com/downgraded.png' }),
+        body: streamBody(Buffer.alloc(0)),
+        cancel: async () => {},
+    });
+    await assert.rejects(f.provider.fetchRemoteImage('https://example.com/start.png'), /Only HTTPS/);
+
+    // Too many redirects are rejected.
+    let hops = 0;
+    f.provider.sendRemoteImageRequest = async () => {
+        hops++;
+        return {
+            ok: false,
+            status: 302,
+            statusText: 'Found',
+            headers: createHeaders({ location: `https://example.com/hop-${hops}.png` }),
+            body: streamBody(Buffer.alloc(0)),
+            cancel: async () => {},
+        };
+    };
+    await assert.rejects(f.provider.fetchRemoteImage('https://example.com/start.png'), /too many redirects/i);
+    assert.equal(hops, 6);
+
+    // Error responses release their streams cleanly.
+    for (const scenario of [
+        { ok: false, status: 404, statusText: 'Not Found', headers: {} },
+        { ok: true, status: 200, statusText: 'OK', headers: { 'content-type': 'text/html' } },
+        { ok: true, status: 200, statusText: 'OK', headers: { 'content-type': 'image/png', 'content-length': String(100 * 1024 * 1024) } },
+    ]) {
+        let released = false;
+        f.provider.sendRemoteImageRequest = async () => ({
+            ...scenario,
+            headers: createHeaders(scenario.headers),
+            body: streamBody(Buffer.from('ignored')),
+            cancel: async () => { released = true; },
         });
-        await assert.rejects(f.provider.fetchRemoteImage('https://example.com/start.png'), /Only HTTPS/);
+        await assert.rejects(f.provider.fetchRemoteImage('https://example.com/error.png'));
+        assert.equal(released, true);
+    }
 
-        // Too many redirects are rejected.
-        let hops = 0;
-        globalThis.fetch = async () => {
-            hops++;
-            return {
-                ok: false,
-                status: 302,
-                statusText: 'Found',
-                headers: createHeaders({ location: `https://example.com/hop-${hops}.png` }),
-                body: { cancel: async () => {} },
-            };
-        };
-        await assert.rejects(f.provider.fetchRemoteImage('https://example.com/start.png'), /too many redirects/i);
-        assert.equal(hops, 6);
-
-        // Signed URL query parameters remain intact without percent-encoding '=' or '&'.
-        const streamBody = (buf) => {
-            let sent = false;
-            return {
-                getReader: () => ({
-                    read: async () => sent ? { done: true } : ((sent = true), { done: false, value: new Uint8Array(buf) }),
-                    cancel: async () => {},
-                }),
-            };
-        };
-        const requestedUrls = [];
-        globalThis.fetch = async (url) => {
-            requestedUrls.push(url);
-            return {
-                ok: true,
-                status: 200,
-                statusText: 'OK',
-                headers: createHeaders({ 'content-type': 'image/png' }),
-                body: streamBody(imageBytes),
-            };
-        };
-        const signedUrl = 'https://example.com/photo.png?token=abc&w=100';
-        const fetched = await f.provider.fetchRemoteImage(signedUrl);
-        assert.equal(requestedUrls[0], signedUrl);
-        assert.deepEqual(Buffer.from(fetched.bytes), imageBytes);
-
-        // resolveRemoteExportImage preserves signed query params and rejects spoofed remote content.
-        f.state.settings['security.allowRemoteImages'] = true;
-        const exported = await f.provider.resolveRemoteExportImage(signedUrl);
-        assert.equal(exported, dataUrl);
-        assert.equal(requestedUrls[1], signedUrl);
-
-        globalThis.fetch = async () => ({
+    // Signed URL query parameters remain intact without percent-encoding '=' or '&'.
+    const requestedUrls = [];
+    const pinnedSets = [];
+    f.provider.sendRemoteImageRequest = async (url, addresses) => {
+        requestedUrls.push(url.href);
+        pinnedSets.push(addresses);
+        return {
             ok: true,
             status: 200,
             statusText: 'OK',
             headers: createHeaders({ 'content-type': 'image/png' }),
-            body: streamBody(Buffer.from('<html>not a png</html>')),
-        });
-        assert.equal(await f.provider.resolveRemoteExportImage('https://example.com/spoof.png'), null);
-    } finally {
-        globalThis.fetch = originalFetch;
-    }
+            body: streamBody(imageBytes),
+            cancel: async () => {},
+        };
+    };
+    const signedUrl = 'https://example.com/photo.png?token=abc&w=100';
+    const fetched = await f.provider.fetchRemoteImage(signedUrl);
+    assert.equal(requestedUrls[0], signedUrl);
+    assert.deepEqual(pinnedSets[0], ['93.184.216.34']);
+    assert.deepEqual(Buffer.from(fetched.bytes), imageBytes);
+
+    // resolveRemoteExportImage preserves signed query params and rejects spoofed remote content.
+    f.state.settings['security.allowRemoteImages'] = true;
+    const exported = await f.provider.resolveRemoteExportImage(signedUrl);
+    assert.equal(exported, dataUrl);
+    assert.equal(requestedUrls[1], signedUrl);
+
+    f.provider.sendRemoteImageRequest = async () => ({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        headers: createHeaders({ 'content-type': 'image/png' }),
+        body: streamBody(Buffer.from('<html>not a png</html>')),
+        cancel: async () => {},
+    });
+    assert.equal(await f.provider.resolveRemoteExportImage('https://example.com/spoof.png'), null);
 });
 
 test('MarkdownDocument recognizes case-insensitive HTTPS and DATA image URLs', async t => {

@@ -1,6 +1,9 @@
 import { transcriptionHtml } from '../transcription/PanelHtml';
 import { TranscriptionController } from '../transcription/Controller';
 import * as vscode from 'vscode';
+import * as http from 'http';
+import * as https from 'https';
+import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs/promises';
@@ -14,6 +17,7 @@ import { getLoadingSpinnerCss } from '../utils/loadingSpinner';
 import { decodeImageDataUrl, imageExtension, imageMatchesMimeType, normalizeImageMimeType } from '../utils/importedImages';
 import {
     assertSafeRemoteImageHost,
+    createPinnedRemoteImageLookup,
     defaultResolveRemoteHostAddresses,
     validateRemoteImageUrl,
 } from '../utils/remoteImageSecurity';
@@ -5358,53 +5362,98 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         return defaultResolveRemoteHostAddresses(hostname);
     }
 
+    private sendRemoteImageRequest(
+        url: URL,
+        resolvedAddresses: readonly string[],
+        signal: AbortSignal
+    ): Promise<{
+        ok: boolean;
+        status: number;
+        statusText: string;
+        headers: { get(name: string): string | null };
+        body: AsyncIterable<Uint8Array>;
+        cancel: () => Promise<void>;
+    }> {
+        return new Promise((resolve, reject) => {
+            const protocol = url.protocol.toLowerCase();
+            if (protocol !== 'https:' && protocol !== 'http:') {
+                reject(new ImageImportError('Only HTTPS image URLs are allowed.'));
+                return;
+            }
+            const transport = protocol === 'https:' ? https : http;
+            const cleanHost = url.hostname.replace(/^\[|\]$/g, '');
+            const pinnedLookup = createPinnedRemoteImageLookup(url.hostname, resolvedAddresses);
+            const requestOptions: https.RequestOptions = {
+                method: 'GET',
+                headers: {
+                    accept: 'image/*,*/*;q=0.8',
+                },
+                lookup: pinnedLookup,
+                agent: false,
+                signal,
+            };
+            if (protocol === 'https:' && net.isIP(cleanHost) === 0) {
+                requestOptions.servername = cleanHost;
+            }
+            let settled = false;
+            const req = transport.request(url, requestOptions, (res) => {
+                if (settled) {
+                    res.destroy();
+                    return;
+                }
+                settled = true;
+                const status = res.statusCode ?? 0;
+                const statusText = res.statusMessage ?? '';
+                const cancel = async (): Promise<void> => {
+                    if (!res.destroyed) {
+                        res.destroy();
+                    }
+                    if (!req.destroyed) {
+                        req.destroy();
+                    }
+                };
+                resolve({
+                    ok: status >= 200 && status < 300,
+                    status,
+                    statusText,
+                    headers: {
+                        get(name: string): string | null {
+                            const raw = res.headers[String(name).toLowerCase()];
+                            if (Array.isArray(raw)) {
+                                return raw.join(', ');
+                            }
+                            return typeof raw === 'string' ? raw : null;
+                        },
+                    },
+                    body: res,
+                    cancel,
+                });
+            });
+            req.on('error', (error) => {
+                if (!settled) {
+                    settled = true;
+                    reject(error);
+                }
+            });
+            req.end();
+        });
+    }
+
     private async fetchRemoteImage(
         sourceUri: vscode.Uri | string,
-        httpsOnly = false
+        httpsOnly = true
     ): Promise<{ bytes: Uint8Array; mimeType: string | null }> {
-        type SimpleBodyReader = {
-            read(): Promise<{ done: boolean; value?: Uint8Array }>;
-            cancel(reason?: unknown): Promise<void>;
-        };
-        type SimpleFetchResponse = {
-            ok: boolean;
-            status: number;
-            statusText: string;
-            headers: { get(name: string): string | null };
-            body?: {
-                getReader?: () => SimpleBodyReader;
-                cancel?: (reason?: unknown) => Promise<void>;
-            } | null;
-        };
-        const cancelResponseBody = async (response: SimpleFetchResponse): Promise<void> => {
-            if (!response.body) {
-                return;
-            }
-            if (typeof response.body.cancel === 'function') {
-                await response.body.cancel().catch(() => {});
-                return;
-            }
-            if (typeof response.body.getReader === 'function') {
-                await response.body.getReader().cancel().catch(() => {});
-            }
-        };
-        type SimpleFetch = (
-            input: string,
-            init?: { headers?: Record<string, string>; signal?: AbortSignal; redirect?: 'manual' }
-        ) => Promise<SimpleFetchResponse>;
-
-        const fetchFn = (globalThis as unknown as { fetch?: SimpleFetch }).fetch;
-        if (!fetchFn) {
-            throw new Error('Fetch API is unavailable.');
-        }
-
         const rawUrl = typeof sourceUri === 'string'
             ? sourceUri
             : sourceUri.toString(true);
         let currentUrl: URL;
+        let currentAddresses: string[];
         try {
             currentUrl = validateRemoteImageUrl(rawUrl, { httpsOnly });
-            await assertSafeRemoteImageHost(currentUrl, host => this.resolveRemoteHostAddresses(host));
+            currentAddresses = await assertSafeRemoteImageHost(
+                currentUrl,
+                host => this.resolveRemoteHostAddresses(host)
+            );
         } catch (error) {
             throw new ImageImportError(error instanceof Error ? error.message : 'Blocked remote image URL.');
         }
@@ -5416,39 +5465,51 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             controller.abort();
         }, MarkdownEditorProvider.remoteImageTimeoutMs);
 
+        let activeResponse: { cancel: () => Promise<void> } | null = null;
+        const releaseResponse = async (response: { cancel: () => Promise<void> } | null): Promise<void> => {
+            if (!response) {
+                return;
+            }
+            await response.cancel().catch(() => {});
+            if (activeResponse === response) {
+                activeResponse = null;
+            }
+        };
+
         try {
-            const requestOptions = {
-                headers: {
-                    accept: 'image/*,*/*;q=0.8'
-                },
-                signal: controller.signal,
-                redirect: 'manual' as const,
-            };
-            let response = await fetchFn(currentUrl.href, requestOptions);
+            let response = await this.sendRemoteImageRequest(currentUrl, currentAddresses, controller.signal);
+            activeResponse = response;
             for (let redirects = 0; [301, 302, 303, 307, 308].includes(response.status); redirects++) {
                 const location = response.headers.get('location');
                 if (!location || redirects >= 5) {
-                    await cancelResponseBody(response);
+                    await releaseResponse(response);
                     throw new ImageImportError('The remote image has too many redirects.');
                 }
                 const nextRaw = new URL(location, currentUrl).href;
                 const hopHttpsOnly = httpsOnly || currentUrl.protocol === 'https:';
                 let nextUrl: URL;
+                let nextAddresses: string[];
                 try {
                     nextUrl = validateRemoteImageUrl(nextRaw, { httpsOnly: hopHttpsOnly });
-                    await assertSafeRemoteImageHost(nextUrl, host => this.resolveRemoteHostAddresses(host));
+                    nextAddresses = await assertSafeRemoteImageHost(
+                        nextUrl,
+                        host => this.resolveRemoteHostAddresses(host)
+                    );
                 } catch (error) {
-                    await cancelResponseBody(response);
+                    await releaseResponse(response);
                     throw new ImageImportError(
                         error instanceof Error ? error.message : 'Blocked remote image redirect.'
                     );
                 }
-                await cancelResponseBody(response);
+                await releaseResponse(response);
                 currentUrl = nextUrl;
-                response = await fetchFn(currentUrl.href, requestOptions);
+                currentAddresses = nextAddresses;
+                response = await this.sendRemoteImageRequest(currentUrl, currentAddresses, controller.signal);
+                activeResponse = response;
             }
 
             if (!response.ok) {
+                await releaseResponse(response);
                 throw new Error(`Request failed: ${response.status} ${response.statusText}`);
             }
 
@@ -5458,6 +5519,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 : '';
 
             if (mimeType && !mimeType.startsWith('image/')) {
+                await releaseResponse(response);
                 throw new ImageImportError(`The downloaded file is not an image (${mimeType}).`);
             }
 
@@ -5466,50 +5528,51 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 const contentLength = Number(contentLengthHeader);
                 if (contentLength > MarkdownEditorProvider.maxImportedImageBytes) {
                     controller.abort();
+                    await releaseResponse(response);
                     throw new ImageImportError(this.getImageTooLargeMessage());
                 }
             }
 
-            let bytes: Uint8Array;
-            if (response.body && typeof response.body.getReader === 'function') {
-                const reader = response.body.getReader();
-                const chunks: Uint8Array[] = [];
-                let totalBytes = 0;
-                while (true) {
-                    const { done, value } = await reader.read();
-                    if (done) {
-                        break;
-                    }
-                    if (!value || value.byteLength === 0) {
+            const chunks: Uint8Array[] = [];
+            let totalBytes = 0;
+            if (response.body && typeof (response.body as AsyncIterable<Uint8Array>)[Symbol.asyncIterator] === 'function') {
+                for await (const rawChunk of response.body) {
+                    if (!rawChunk || rawChunk.byteLength === 0) {
                         continue;
                     }
-                    totalBytes += value.byteLength;
+                    const chunk = rawChunk instanceof Uint8Array
+                        ? rawChunk
+                        : new Uint8Array(rawChunk);
+                    totalBytes += chunk.byteLength;
                     if (totalBytes > MarkdownEditorProvider.maxImportedImageBytes) {
                         controller.abort();
-                        void reader.cancel('Image exceeds the import size limit.').catch(() => {});
+                        await releaseResponse(response);
                         throw new ImageImportError(this.getImageTooLargeMessage());
                     }
-                    chunks.push(value);
-                }
-
-                bytes = new Uint8Array(totalBytes);
-                let offset = 0;
-                for (const chunk of chunks) {
-                    bytes.set(chunk, offset);
-                    offset += chunk.byteLength;
+                    chunks.push(chunk);
                 }
             } else {
+                await releaseResponse(response);
                 throw new ImageImportError(
                     'The remote image response cannot be read with a safe size limit.'
                 );
             }
 
+            const bytes = new Uint8Array(totalBytes);
+            let offset = 0;
+            for (const chunk of chunks) {
+                bytes.set(chunk, offset);
+                offset += chunk.byteLength;
+            }
+
             this.assertImportedImageSize(bytes.byteLength);
+            activeResponse = null;
             return {
                 bytes,
                 mimeType: mimeType || null
             };
         } catch (error) {
+            await releaseResponse(activeResponse);
             if (timedOut) {
                 const seconds = MarkdownEditorProvider.remoteImageTimeoutMs / 1000;
                 throw new ImageImportError(
@@ -5560,13 +5623,16 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             const allowRemoteImageImport = this.getBooleanSetting('security.allowRemoteImageImport', false);
 
             const sourceUri = this.resolveImageSourceUri(raw, document);
-            if (sourceUri.scheme !== 'http' && sourceUri.scheme !== 'https') {
+            if (sourceUri.scheme === 'http') {
+                throw new ImageImportError('Only HTTPS image URLs are allowed.');
+            }
+            if (sourceUri.scheme !== 'https') {
                 throw new ImageImportError('Local image URLs cannot be imported. Drop an image file or use Insert Image.');
             }
             if (!allowRemoteImageImport) {
                 throw new Error('Remote image import is disabled.');
             }
-            const remoteImage = await this.fetchRemoteImage(raw, false);
+            const remoteImage = await this.fetchRemoteImage(raw, true);
             const mimeType = remoteImage.mimeType || this.getImageMimeTypeFromPath(sourceUri.path);
 
             await this.saveImageBytes(
@@ -5628,7 +5694,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                     return fileLinksDisabled;
                 }
                 const uri = vscode.Uri.parse(rawUrl);
-                if (uri.scheme !== 'file') {
+                if (uri.scheme !== 'file' || uri.authority) {
                     return invalid;
                 }
                 try {
@@ -5636,7 +5702,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 } catch {
                     return unavailable;
                 }
-                return { uri, external: true };
+                return { uri, external: false };
             }
             if (/^[a-z][a-z0-9+.-]*:/i.test(rawUrl) || rawUrl.startsWith('#')) {
                 return invalid;
@@ -5647,6 +5713,8 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             const decodedPath = decodeURIComponent(rawPath);
             if (
                 !decodedPath ||
+                rawPath.startsWith('//') ||
+                decodedPath.startsWith('//') ||
                 (/^[a-z][a-z0-9+.-]*:/i.test(decodedPath) &&
                     !(path.win32.isAbsolute(decodedPath) && !decodedPath.startsWith('/')))
             ) {
@@ -5665,6 +5733,9 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 ? vscode.Uri.file(path.join(os.homedir(), decodedPath === '~' ? '' : decodedPath.slice(2)))
                 : this.resolveImageSourceUri(decodedPath, document);
             const uri = target.with({ fragment });
+            if (uri.scheme === 'file' && uri.authority) {
+                return invalid;
+            }
             const targetsDocumentFileSystem = uri.scheme === document.uri.scheme &&
                 uri.authority === document.uri.authority;
             const isOptInLocalFileTarget = allowFileLinks && uri.scheme === 'file';
@@ -5734,6 +5805,10 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 let imagePath = trimmedSrc;
                 const hadExplicitScheme = /^[a-z][a-z0-9+.-]*:/i.test(imagePath) && !path.win32.isAbsolute(imagePath);
                 if (!hadExplicitScheme) {
+                    if (imagePath.startsWith('//') || imagePath.startsWith('\\\\')) {
+                        vscode.window.showErrorMessage('Opening images from network share paths is blocked.');
+                        return;
+                    }
                     const suffixIndex = imagePath.search(/[?#]/);
                     if (suffixIndex >= 0) {
                         imagePath = imagePath.slice(0, suffixIndex);
@@ -5743,7 +5818,8 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                     } catch {
                         // Preserve literal percent signs in unencoded paths.
                     }
-                    if (!imagePath || (/^[a-z][a-z0-9+.-]*:/i.test(imagePath) && !path.win32.isAbsolute(imagePath))) {
+                    if (!imagePath || imagePath.startsWith('//') || imagePath.startsWith('\\\\') ||
+                        (/^[a-z][a-z0-9+.-]*:/i.test(imagePath) && !path.win32.isAbsolute(imagePath))) {
                         vscode.window.showErrorMessage('Opening images with encoded URI schemes is blocked.');
                         return;
                     }
@@ -5751,6 +5827,10 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 imageUri = this.resolveImageSourceUri(imagePath, document);
                 if (hadExplicitScheme) {
                     imageUri = imageUri.with({ query: '', fragment: '' });
+                }
+                if (imageUri.scheme === 'file' && imageUri.authority) {
+                    vscode.window.showErrorMessage('Opening images from network share paths is blocked.');
+                    return;
                 }
             }
 

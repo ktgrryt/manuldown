@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { readExportAsset } from './BrowserPdfRenderer';
+import { readApplicationPdfBrowserPath, readExportAsset } from './BrowserPdfRenderer';
 import { createExportDocument, prepareExportDocument } from './ExportDocument';
 import { exportDocumentFile } from './ExportFile';
 import { prepareWordContent } from './WordContent';
@@ -25,7 +25,7 @@ export async function exportWord(
         const width = Math.floor((page.WIDTH - 2 * margin) / 15);
         const height = Math.floor((page.HEIGHT - 2 * margin) / 15) - 24;
         const images = await embedWordFigures(figures, mediaRoot,
-            figures.length ? vscode.workspace.getConfiguration('manulDown').get('pdf.browserPath', '') : '', width, height, warnings);
+            figures.length ? readApplicationPdfBrowserPath(vscode.workspace.getConfiguration('manulDown')) : '', width, height, warnings);
         for (const image of Array.from<any>(root.querySelectorAll('td img, th img'))) {
             // Markdown tables have equal-width columns. The importer resolves percentage
             // image widths against the page, so give it the actual cell's inner width.
