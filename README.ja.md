@@ -233,6 +233,7 @@ PDF出力にはVSCode DesktopのローカルワークスペースとGoogle Chrom
 | `manulDown.transcription.model` | `base` | ローカル文字起こしモデル（`tiny`・`base`・`small`・`medium`） |
 | `manulDown.transcription.autoSave` | `true` | 完了した文字起こしを自動保存し、履歴に使用 |
 | `manulDown.transcription.directory` | `transcripts/${documentName}` | 文字起こしの自動保存先フォルダ（`${documentName}`・`${workspaceFolder}` 対応） |
+| `manulDown.transcription.reminderMinutes` | `120` | 切り忘れ防止のモーダル確認を表示するまでの録音時間（分、`0` で無効、ユーザー設定のみ） |
 | `manulDown.pdf.browserPath` | 空文字 | PDF・Word描画用のChrome／Edge／Chromium実行ファイル（空なら自動検出、ユーザー設定のみ） |
 | `manulDown.security.allowRemoteImages` | `false` | リモートのHTTP/HTTPS画像を表示 |
 | `manulDown.security.allowRemoteImageImport` | `false` | リモートのHTTP/HTTPS画像をダウンロードして取り込み |

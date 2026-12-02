@@ -233,6 +233,7 @@ Use **… → Settings** in the toolbar or `/settings` to open ManulDown setting
 | `manulDown.transcription.model` | `base` | Local transcription model (`tiny`, `base`, `small`, `medium`) |
 | `manulDown.transcription.autoSave` | `true` | Auto-save completed transcripts and use them for recording history |
 | `manulDown.transcription.directory` | `transcripts/${documentName}` | Transcript auto-save folder (supports `${documentName}` and `${workspaceFolder}`) |
+| `manulDown.transcription.reminderMinutes` | `120` | Minutes of recording before showing a modal reminder to prevent accidental recording (`0` disables; user settings only) |
 | `manulDown.pdf.browserPath` | Empty | Chrome, Edge, or Chromium executable for PDF/Word rendering (auto-detected if empty; user settings only) |
 | `manulDown.security.allowRemoteImages` | `false` | Display remote HTTP/HTTPS images |
 | `manulDown.security.allowRemoteImageImport` | `false` | Download and import remote HTTP/HTTPS images |

@@ -22,10 +22,25 @@ import { DEFAULT_TRANSCRIPTS_DIRECTORY, resolveAssetDirectoryNative } from '../u
 import { DateFormat, resolveDateFormat } from '../utils/dateFormat';
 
 const modelKey = 'manulDown.transcription.model';
+const DEFAULT_REMINDER_MINUTES = 120;
 const recordingLabels = {
     starting: 'Opening input', recording: 'Recording', pausing: 'Pausing',
     paused: 'Paused', stopping: 'Finishing',
 };
+
+function formatReminderDuration(elapsedMs: number): string {
+    const totalMinutes = Math.floor(Math.max(0, elapsedMs) / 60_000);
+    if (totalMinutes <= 0) {
+        const seconds = Math.max(1, Math.floor(Math.max(0, elapsedMs) / 1000));
+        return seconds === 1 ? '1 second' : `${seconds} seconds`;
+    }
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    const parts: string[] = [];
+    if (hours > 0) { parts.push(hours === 1 ? '1 hour' : `${hours} hours`); }
+    if (minutes > 0) { parts.push(minutes === 1 ? '1 minute' : `${minutes} minutes`); }
+    return parts.join(' ');
+}
 
 type HistoryScope = 'document' | 'project';
 interface DocumentContext {
@@ -91,6 +106,8 @@ export class TranscriptionController {
     private pending = new Map<string, { tail: Promise<void> }>();
     private status?: vscode.StatusBarItem;
     private timer?: NodeJS.Timeout;
+    private reminderBaseMs = 0;
+    private reminderPrompt?: Recording;
     private decorationChanges = new vscode.EventEmitter<vscode.Uri>();
     private decorationProvider: vscode.Disposable;
     private tabDecoration?: { doc: string; phase: Exclude<Phase, 'ended'>; badge: vscode.FileDecoration };
@@ -142,6 +159,13 @@ export class TranscriptionController {
     }
     private get showRecordingNotice(): boolean {
         return vscode.workspace.getConfiguration('manulDown.security').get<boolean>('showRecordingNotice', true) !== false;
+    }
+    private get reminderIntervalMs(): number {
+        const raw = vscode.workspace.getConfiguration('manulDown.transcription').get<unknown>('reminderMinutes', DEFAULT_REMINDER_MINUTES);
+        if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+            return DEFAULT_REMINDER_MINUTES * 60_000;
+        }
+        return raw > 0 ? raw * 60_000 : 0;
     }
     private get workspaceTrusted(): boolean {
         return typeof vscode.workspace.isTrusted === 'boolean' ? vscode.workspace.isTrusted : true;
@@ -375,6 +399,8 @@ export class TranscriptionController {
         recording.dispose();
         if (this.active === recording) {
             this.active = undefined;
+            this.reminderBaseMs = 0;
+            this.reminderPrompt = undefined;
             clearInterval(this.timer);
             this.status?.hide();
         }
@@ -495,6 +521,8 @@ export class TranscriptionController {
                 (data, failure) => new Capture(resources.command, data, failure), draft => this.persist(draft),
                 () => this.changed(doc));
             this.active = recording;
+            this.reminderBaseMs = 0;
+            this.reminderPrompt = undefined;
             this.status ??= vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90);
             this.status.command = 'manulDown.transcriptionControls';
             this.status.tooltip = 'Control recording for ' + vscode.Uri.parse(doc).fsPath;
@@ -505,6 +533,8 @@ export class TranscriptionController {
                 recording.dispose();
                 if (this.active === recording) {
                     this.active = undefined;
+                    this.reminderBaseMs = 0;
+                    this.reminderPrompt = undefined;
                     clearInterval(this.timer);
                     this.status?.hide();
                     this.updateTabDecoration();
@@ -522,6 +552,8 @@ export class TranscriptionController {
         if (this.active?.phase === 'ended') {
             const error = this.active.session.error;
             this.active = undefined;
+            this.reminderBaseMs = 0;
+            this.reminderPrompt = undefined;
             clearInterval(this.timer);
             this.status?.hide();
             if (error) { void vscode.window.showErrorMessage('Recording interrupted: ' + error); }
@@ -555,6 +587,49 @@ export class TranscriptionController {
         this.status.text = `$(${phase === 'paused' ? 'debug-pause' : 'mic'}) ${recordingLabels[phase]} ${timeLabel(session.elapsedMs)} · ${name}${busy ? ' $(sync~spin)' : ''}`;
         this.status.show();
         this.send(session.document, { type: 'transcriptionTime', elapsedMs: session.elapsedMs });
+        this.checkLongRecordingReminder();
+    }
+    private checkLongRecordingReminder() {
+        const recording = this.active;
+        if (this.disposed || this.finishing || !recording || recording.phase !== 'recording') { return; }
+        if (this.reminderPrompt === recording) { return; }
+        const intervalMs = this.reminderIntervalMs;
+        if (intervalMs <= 0) { return; }
+        if (recording.session.elapsedMs - this.reminderBaseMs < intervalMs) { return; }
+        this.reminderPrompt = recording;
+        void this.promptLongRecordingReminder(recording);
+    }
+    private async promptLongRecordingReminder(recording: Recording) {
+        const stopAction: vscode.MessageItem = { title: 'Stop Recording' };
+        const continueAction: vscode.MessageItem = { title: 'Continue Recording', isCloseAffordance: true };
+        const elapsedMs = recording.session.elapsedMs;
+        const duration = formatReminderDuration(elapsedMs);
+        const fileName = path.posix.basename(vscode.Uri.parse(recording.session.document).path) || 'this document';
+        try {
+            const choice = await vscode.window.showWarningMessage(
+                `Recording has been running for ${duration}.`,
+                {
+                    modal: true,
+                    detail: `ManulDown is still recording for ${fileName} (${timeLabel(elapsedMs)}). Stop recording if you forgot to turn it off, or continue if everything is fine. You can change or disable this reminder in Settings (manulDown.transcription.reminderMinutes).`,
+                },
+                stopAction,
+                continueAction
+            );
+            if (this.disposed || this.finishing || this.active !== recording || recording.phase === 'ended') {
+                return;
+            }
+            if (choice === stopAction || choice?.title === stopAction.title) {
+                await recording.stop();
+            } else {
+                this.reminderBaseMs = recording.session.elapsedMs;
+            }
+        } catch {
+            // Keep the active recording stable even if the dialog API rejects unexpectedly.
+        } finally {
+            if (this.reminderPrompt === recording) {
+                this.reminderPrompt = undefined;
+            }
+        }
     }
     async manageConfiguredModel(action: 'download' | 'delete') {
         try {
@@ -621,6 +696,8 @@ export class TranscriptionController {
         this.disposed = true;
         this.setup?.abort();
         this.active?.dispose();
+        this.reminderBaseMs = 0;
+        this.reminderPrompt = undefined;
         clearInterval(this.timer);
         this.status?.dispose();
         this.decorationProvider.dispose();

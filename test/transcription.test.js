@@ -281,6 +281,7 @@ test('transcription controls use the chosen input, document history and model se
             if (key === 'directory') return configuredDir;
             if (key === 'showRecordingNotice') return showRecordingNotice;
             if (key === 'dateFormat') return configuredDateFormat;
+            if (key === 'reminderMinutes') return reminderMinutes;
             return configured || fallback || 'base';
         },
         inspect: () => ({ globalValue: configured }),
@@ -290,6 +291,7 @@ test('transcription controls use the chosen input, document history and model se
     let configuredDir = 'transcripts/${documentName}';
     let showRecordingNotice = true;
     let configuredDateFormat = 'YYYYMMDD';
+    let reminderMinutes = 120;
     let confirmChoice = 'Start Recording';
     const saveDialogs = [];
     let saveDialogResult = undefined;
@@ -750,6 +752,105 @@ test('transcription controls use the chosen input, document history and model se
             path.basename(saveDialogs[0].defaultUri.fsPath),
             `notes-01052026-090807-${ddSession.id.slice(0, 8)}.md`
         );
+    });
+
+    await t.test('shows a modal reminder after configured recording duration, supports stop/continue/disable and guards stale dialogs', async t => {
+        const { controller, states } = await fixture(t);
+        const doc = 'file:///workspace/long-meeting.md';
+        const originalWarn = vscode.window.showWarningMessage;
+        let nextReminderResolver;
+        const reminderPrompts = [];
+        vscode.window.showWarningMessage = (msg, options, ...items) => {
+            reminderPrompts.push({ msg, options, items });
+            return new Promise(resolve => { nextReminderResolver = resolve; });
+        };
+        t.after(() => {
+            vscode.window.showWarningMessage = originalWarn;
+            showRecordingNotice = true;
+            reminderMinutes = 120;
+        });
+        showRecordingNotice = false;
+        reminderMinutes = 120;
+
+        await controller.handle(doc, 'start', undefined, 'mic');
+        const liveSession = states.filter(m => m.type === 'transcriptionState').at(-1).session;
+
+        // Just under 120 minutes: no reminder yet.
+        liveSession.elapsedMs = 120 * 60_000 - 1000;
+        controller.refreshStatus();
+        assert.equal(reminderPrompts.length, 0);
+
+        // Reaching 120 minutes triggers a modal warning with Stop and Continue buttons.
+        liveSession.elapsedMs = 120 * 60_000;
+        controller.refreshStatus();
+        assert.equal(reminderPrompts.length, 1);
+        assert.equal(reminderPrompts[0].options?.modal, true);
+        assert.match(reminderPrompts[0].msg, /2 hours/);
+        assert.match(reminderPrompts[0].options?.detail, /long-meeting\.md/);
+        assert.match(reminderPrompts[0].options?.detail, /manulDown\.transcription\.reminderMinutes/);
+        assert.deepEqual(reminderPrompts[0].items, [
+            { title: 'Stop Recording' },
+            { title: 'Continue Recording', isCloseAffordance: true },
+        ]);
+
+        // Repeated status ticks while the modal is open must not open duplicate modals.
+        liveSession.elapsedMs = 120 * 60_000 + 5000;
+        controller.refreshStatus();
+        assert.equal(reminderPrompts.length, 1);
+
+        // Choosing Continue Recording keeps recording active and schedules the next reminder after another full interval.
+        nextReminderResolver(reminderPrompts[0].items[1]);
+        await settle();
+        assert.equal(states.filter(m => m.type === 'transcriptionState').at(-1).phase, 'recording');
+
+        liveSession.elapsedMs = 240 * 60_000 + 4000;
+        controller.refreshStatus();
+        assert.equal(reminderPrompts.length, 1);
+
+        liveSession.elapsedMs = 240 * 60_000 + 5000;
+        controller.refreshStatus();
+        assert.equal(reminderPrompts.length, 2);
+        assert.match(reminderPrompts[1].msg, /4 hours/);
+
+        // Choosing Stop Recording stops the active recording.
+        nextReminderResolver(reminderPrompts[1].items[0]);
+        for (let i = 0; i < 50 && states.filter(m => m.type === 'transcriptionState').at(-1).phase !== 'idle'; i++) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        assert.equal(states.filter(m => m.type === 'transcriptionState').at(-1).phase, 'idle');
+
+        // Setting reminderMinutes to 0 disables reminders completely.
+        reminderPrompts.length = 0;
+        reminderMinutes = 0;
+        await controller.handle(doc, 'start', undefined, 'mic');
+        const disabledSession = states.filter(m => m.type === 'transcriptionState').at(-1).session;
+        disabledSession.elapsedMs = 300 * 60_000;
+        controller.refreshStatus();
+        assert.equal(reminderPrompts.length, 0);
+        await controller.handle(doc, 'stop');
+
+        // Custom duration works and paused recordings do not trigger a reminder.
+        reminderMinutes = 90;
+        await controller.handle(doc, 'start', undefined, 'mic');
+        const pausedSession = states.filter(m => m.type === 'transcriptionState').at(-1).session;
+        await controller.handle(doc, 'pause');
+        pausedSession.elapsedMs = 90 * 60_000;
+        controller.refreshStatus();
+        assert.equal(reminderPrompts.length, 0);
+        await controller.handle(doc, 'resume');
+        assert.equal(reminderPrompts.length, 1);
+        assert.match(reminderPrompts[0].msg, /1 hour 30 minutes/);
+
+        // A stale reminder from a stopped recording must never stop a newly started recording.
+        const staleResolver = nextReminderResolver;
+        const staleStopButton = reminderPrompts[0].items[0];
+        await controller.handle(doc, 'stop');
+        await controller.handle(doc, 'start', undefined, 'mic');
+        staleResolver(staleStopButton);
+        await settle();
+        await settle();
+        assert.equal(states.filter(m => m.type === 'transcriptionState').at(-1).phase, 'recording');
+        await controller.handle(doc, 'stop');
     });
 });
 

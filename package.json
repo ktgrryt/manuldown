@@ -402,6 +402,13 @@
           "default": "transcripts/${documentName}",
           "markdownDescription": "Directory where completed transcripts are automatically saved. Relative to the Markdown file by default; supports `${documentName}` (filename without extension) and `${workspaceFolder}` (workspace root)."
         },
+        "manulDown.transcription.reminderMinutes": {
+          "type": "number",
+          "scope": "application",
+          "default": 120,
+          "minimum": 0,
+          "description": "Show a modal reminder after recording for this many minutes to help prevent accidentally leaving recording running. Set to 0 to disable."
+        },
         "manulDown.pdf.browserPath": {
           "type": "string",
           "scope": "application",
