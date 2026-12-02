@@ -2874,13 +2874,16 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     }
 
     function getImageRenderMaxWidth() {
-        if (!editor) {
+        if (!editor || !(editor.clientWidth > 0)) {
             return imageRenderMaxWidthPx;
         }
         const cs = window.getComputedStyle(editor);
         const paddingLeft = parseFloat(cs.paddingLeft) || 0;
         const paddingRight = parseFloat(cs.paddingRight) || 0;
         const contentWidth = editor.clientWidth - paddingLeft - paddingRight;
+        if (!(contentWidth > 0)) {
+            return imageRenderMaxWidthPx;
+        }
         return Math.max(40, Math.min(imageRenderMaxWidthPx, contentWidth));
     }
 
@@ -2894,7 +2897,9 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
 
         const parsed = parseImageAltSizeSpec(image.getAttribute('alt') || '');
         if (parsed.width || parsed.height) {
-            const targetWidth = parsed.width && Math.min(parsed.width, getImageRenderMaxWidth());
+            // Cap only against the document max width; CSS max-width handles
+            // narrower containers and recovers cleanly after hidden or narrow layouts.
+            const targetWidth = parsed.width && Math.min(parsed.width, imageRenderMaxWidthPx);
             const targetHeight = parsed.height;
 
             if (targetWidth) {
@@ -2921,6 +2926,8 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             const nh = image.naturalHeight;
             if (nw > 0 && nh > 0) {
                 image.style.aspectRatio = `${nw} / ${nh}`;
+            } else {
+                image.style.removeProperty('aspect-ratio');
             }
         } else {
             image.style.removeProperty('width');
