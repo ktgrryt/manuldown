@@ -6,6 +6,20 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [2.6.1] - 2026-12-03
+
+### Added
+- Keyboard shortcut (`Cmd+Alt+K` / `Ctrl+Alt+K`) and `/backlinks` slash command to focus and toggle the Backlinks side panel.
+- `Ctrl+A` / `Ctrl+E` horizontal edge navigation across Backlinks and Transcription panel headers, footers, and popups.
+
+### Changed
+- Unify each Backlinks file entry and its reference snippets into a single focusable card, simplify Markdown/HTML links in backlink snippets to their display text, and fill the full second line before clamping.
+- Move focus directly to the panel switcher title when pressing Up / `Ctrl+P` from the top item of Backlinks or Transcription.
+- Shorten the unused-image cleanup menu label to **Unused Images** and exclude `docs/**` from VSIX packages.
+
+### Security
+- Update `minimatch` and `cross-spawn` dependencies to resolve audit vulnerabilities.
+
 ## [2.6.0] - 2026-12-03
 
 ### Added
