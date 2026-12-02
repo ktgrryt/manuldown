@@ -982,13 +982,19 @@ test('panel shortcuts, Ctrl+N/P navigation, and transcript list keyboard copy wo
         await evaluate(`window.postMessage(${JSON.stringify({ type: 'transcriptionHistory', requestId: id, items })}, '*')`);
     };
 
-    // Open panel via toggle command; on an empty panel Ctrl+N/P move between header actions and Start recording.
+    // Open panel via toggle command; on an empty panel Ctrl+N/P move between header (Transcription title) and Start recording.
     await evaluate("window.postMessage({ type: 'openTranscription' }, '*')");
     await waitFor("document.body.dataset.transcriptVisible === 'true'");
     assert.equal(await evaluate('document.activeElement.id'), 'transcript-panel');
     await ctrl('n', 'KeyN', 78);
     assert.equal(await evaluate("document.activeElement.dataset.transcriptAction"), 'start');
     await evaluate("window.postMessage({ type: 'cursorMove', direction: 'up' }, '*')");
+    await waitFor("document.activeElement.dataset.sidePanelSwitcher === 'transcription'");
+    await ctrl('e', 'KeyE', 69);
+    assert.equal(await evaluate("document.activeElement.dataset.transcriptAction"), 'close');
+    await ctrl('a', 'KeyA', 65);
+    assert.equal(await evaluate("document.activeElement.dataset.sidePanelSwitcher"), 'transcription');
+    await evaluate("window.postMessage({ type: 'cursorMove', direction: 'right' }, '*')");
     await waitFor("document.activeElement.dataset.transcriptAction === 'history'");
     await ctrl('n', 'KeyN', 78);
     assert.equal(await evaluate("document.activeElement.dataset.transcriptAction"), 'start');
@@ -1108,12 +1114,18 @@ test('panel shortcuts, Ctrl+N/P navigation, and transcript list keyboard copy wo
     await key('s', 'KeyS', 83);
     assert.equal(await evaluate(`${lastTranscription}.action`), 'stop');
 
-    // In idle state with speech, Ctrl+P from row 0 enters the header action bar where Ctrl+F/B reach the trash icon,
-    // and 'd' opens the discard confirmation popup where Ctrl+F/B move between Cancel and Discard recording.
+    // In idle state with speech, Ctrl+P from row 0 moves to the Transcription switcher trigger;
+    // Ctrl+F/B and Ctrl+A/E navigate header buttons, and 'd' opens the discard confirmation popup.
     await evaluate(`window.postMessage(${JSON.stringify({ type: 'transcriptionState', phase: 'idle', session: { ...live, completed: true }, autoSave: true })}, '*')`);
     await waitFor("document.querySelector('[data-transcript-action=discard]').checkVisibility()");
     await evaluate("document.querySelectorAll('.transcript-entry input')[0].focus()");
     await evaluate("window.postMessage({ type: 'cursorMove', direction: 'up' }, '*')");
+    await waitFor("document.activeElement.dataset.sidePanelSwitcher === 'transcription'");
+    await ctrl('e', 'KeyE', 69);
+    assert.equal(await evaluate("document.activeElement.dataset.transcriptAction"), 'close');
+    await ctrl('a', 'KeyA', 65);
+    assert.equal(await evaluate("document.activeElement.dataset.sidePanelSwitcher"), 'transcription');
+    await evaluate("window.postMessage({ type: 'cursorMove', direction: 'right' }, '*')");
     await waitFor("document.activeElement.dataset.transcriptAction === 'record'");
     await evaluate("window.postMessage({ type: 'cursorMove', direction: 'right' }, '*')");
     await waitFor("document.activeElement.dataset.transcriptAction === 'discard'");
@@ -1133,6 +1145,12 @@ test('panel shortcuts, Ctrl+N/P navigation, and transcript list keyboard copy wo
     await waitFor("document.activeElement.dataset.discardAction === 'confirm'");
     await ctrl('b', 'KeyB', 66);
     assert.equal(await evaluate("document.activeElement.dataset.discardAction"), 'cancel');
+    await ctrl('e', 'KeyE', 69);
+    assert.equal(await evaluate("document.activeElement.dataset.discardAction"), 'confirm');
+    await ctrl('a', 'KeyA', 65);
+    assert.equal(await evaluate("document.activeElement.dataset.discardAction"), 'cancel');
+    await ctrl('a', 'KeyA', 65);
+    assert.equal(await evaluate("document.activeElement.dataset.discardAction"), 'cancel', 'Ctrl+A stays on leftmost button without wrapping');
     // Confirming discard keeps focus in the panel (even after the session clears) rather than dropping to body.
     await evaluate("document.querySelector('[data-discard-action=confirm]').click()");
     await waitFor(popup + '.hidden');
@@ -1141,7 +1159,7 @@ test('panel shortcuts, Ctrl+N/P navigation, and transcript list keyboard copy wo
     await waitFor("document.querySelector('[data-transcript-action=start]').checkVisibility()");
     assert.equal(await evaluate('document.activeElement.id'), 'transcript-panel');
 
-    // Footer buttons (Clear / Copy) support horizontal navigation and Ctrl+P back to the last entry,
+    // Footer buttons (Clear / Copy) support horizontal navigation (including Ctrl+A/E) and Ctrl+P back to the last entry,
     // and switching sessions while focused in the panel lands cleanly on the new session's first entry.
     await evaluate(`window.postMessage(${JSON.stringify({ type: 'transcriptionState', phase: 'idle', session: { ...live, id: 'next-session', completed: true }, autoSave: true })}, '*')`);
     await waitFor("document.activeElement === document.querySelectorAll('.transcript-entry input')[0]");
@@ -1150,6 +1168,10 @@ test('panel shortcuts, Ctrl+N/P navigation, and transcript list keyboard copy wo
     await evaluate("window.postMessage({ type: 'cursorMove', direction: 'right' }, '*')");
     await waitFor("document.activeElement.dataset.transcriptAction === 'copy'");
     await ctrl('b', 'KeyB', 66);
+    assert.equal(await evaluate("document.activeElement.dataset.transcriptAction"), 'clear');
+    await ctrl('e', 'KeyE', 69);
+    assert.equal(await evaluate("document.activeElement.dataset.transcriptAction"), 'copy');
+    await ctrl('a', 'KeyA', 65);
     assert.equal(await evaluate("document.activeElement.dataset.transcriptAction"), 'clear');
     await evaluate("window.postMessage({ type: 'cursorMove', direction: 'up' }, '*')");
     await waitFor("document.activeElement === document.querySelectorAll('.transcript-entry input')[2]");

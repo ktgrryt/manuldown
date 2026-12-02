@@ -30,7 +30,7 @@ export function backlinksHtml() {
                     ${icon('renew')}<span>Try again</span>
                 </button>
             </div>
-            <div id="backlinks-list" role="list" tabindex="0" aria-label="${title}" hidden></div>
+            <div id="backlinks-list" role="list" tabindex="-1" aria-label="${title}" hidden></div>
             <p id="backlinks-note" role="status" hidden></p>
         </section>`,
         switcherMenu: `<div id="side-panel-switcher-menu" class="toolbar-overflow-menu has-checkable-items" role="menu" aria-label="Switch side panel" tabindex="-1" hidden>

@@ -1871,6 +1871,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     }, revealTranscription, restoreFocusToEditor, {
         dateFormat: settingsState.dateFormat,
         isSwitcherOpen: () => sidePanelSwitcher.isOpen(),
+        closeSwitcher: () => sidePanelSwitcher.close(),
         onPhaseChange: phase => sidePanelSwitcher.setRecordingPhase(phase),
     });
     const backlinksPanel = new BacklinksPanel(vscode, visible => {
@@ -1883,6 +1884,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         }
     }, revealBacklinks, restoreFocusToEditor, {
         isSwitcherOpen: () => sidePanelSwitcher.isOpen(),
+        closeSwitcher: () => sidePanelSwitcher.close(),
         onAvailabilityChange: () => toolbarManager.updateToolbarState(),
     });
     function revealTranscription({ load = true, focus = true } = {}) {
@@ -6408,6 +6410,13 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             description: 'Start a local recording',
             syncAfterRemoval: true,
             action: () => transcriptPanel.startRecording()
+        },
+        {
+            id: 'backlinks',
+            source: 'builtin',
+            description: 'Show backlinks for this document',
+            syncAfterRemoval: true,
+            action: () => revealBacklinks({ load: true, focus: true })
         },
         {
             id: 'settings',

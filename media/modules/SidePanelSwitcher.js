@@ -205,13 +205,23 @@ export class SidePanelSwitcher {
     }
 
     handleCursorMove(direction) {
-        if (!this.isOpen()) return false;
-        if (direction === 'up' || direction === 'down') {
+        if (this.isOpen()) {
+            if (direction === 'up' || direction === 'down') {
+                if (!this.shouldSuppressCtrlNav(direction, true)) {
+                    this.recordCtrlNav(direction, true);
+                    this.moveFocus(direction);
+                }
+            }
+            return true;
+        }
+        if ((direction === 'up' || direction === 'down') && this.triggers.includes(document.activeElement)) {
             if (!this.shouldSuppressCtrlNav(direction, true)) {
                 this.recordCtrlNav(direction, true);
-                this.moveFocus(direction);
+                this.open(document.activeElement, { focus: false });
+                this.focusItem(direction === 'up' ? -1 : 0);
             }
+            return true;
         }
-        return true;
+        return false;
     }
 }

@@ -141,6 +141,15 @@ test('panel HTML exposes side panel switcher triggers on both Transcription and 
     assert.match(backlinks.switcherMenu, /id="side-panel-switcher-menu"/);
     assert.match(backlinks.switcherMenu, /data-side-panel-view="transcription"/);
     assert.match(backlinks.switcherMenu, /data-side-panel-view="backlinks"/);
+
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+    const openBacklinksKeybinding = pkg.contributes.keybindings.find(binding => binding.command === 'manulDown.openBacklinks');
+    assert.deepEqual(openBacklinksKeybinding, {
+        command: 'manulDown.openBacklinks',
+        key: 'ctrl+alt+k',
+        mac: 'cmd+alt+k',
+        when: "activeCustomEditorId == 'manulDown.editor'",
+    });
 });
 
 test('scanWorkspaceBacklinks finds relative, encoded, root-relative, reference, and unsaved backlinks while excluding self and escaping symlinks', async t => {
@@ -202,6 +211,7 @@ test('scanWorkspaceBacklinks finds relative, encoded, root-relative, reference, 
             relativePath: item.relativePath,
             count: item.count,
             lines: item.matches.map(m => m.line),
+            snippets: item.matches.map(m => m.snippet),
         })),
         [
             {
@@ -210,6 +220,7 @@ test('scanWorkspaceBacklinks finds relative, encoded, root-relative, reference, 
                 relativePath: 'docs/draft.md',
                 count: 1,
                 lines: [1],
+                snippets: ['Unsaved edit linking to target.'],
             },
             {
                 fileName: 'child.md',
@@ -217,6 +228,7 @@ test('scanWorkspaceBacklinks finds relative, encoded, root-relative, reference, 
                 relativePath: 'docs/sub/child.md',
                 count: 1,
                 lines: [1],
+                snippets: ['Up one level: notes'],
             },
             {
                 fileName: 'README.md',
@@ -224,11 +236,62 @@ test('scanWorkspaceBacklinks finds relative, encoded, root-relative, reference, 
                 relativePath: 'README.md',
                 count: 4,
                 lines: [2, 3, 4],
+                snippets: [
+                    'First ref: Meeting',
+                    'Root ref: Meeting2',
+                    'Same line: A and B',
+                ],
             },
         ]
     );
     assert.equal(result.urisById.size, 3);
     assert.equal(result.urisById.get(result.items[2].id)?.fsPath, sourceA);
+});
+
+test('formatBacklinkSnippet simplifies Markdown and HTML links while preserving prose and code spans', () => {
+    const stub = createVscodeStub();
+    const { formatBacklinkSnippet } = loadBacklinksWithVscode(stub);
+
+    assert.equal(
+        formatBacklinkSnippet('[manuldown](./manuldown.md)を見てみます'),
+        'manuldownを見てみます'
+    );
+    assert.equal(
+        formatBacklinkSnippet('> つまり、[manuldown](./manuldown.md) 最高のツールです'),
+        '> つまり、manuldown 最高のツールです'
+    );
+    assert.equal(
+        formatBacklinkSnippet('See [Guide](./docs/file(1).md "My Guide") and [Space](<./my doc.md>).'),
+        'See Guide and Space.'
+    );
+    assert.equal(
+        formatBacklinkSnippet('Check [Ref][r1] and [Short][].'),
+        'Check Ref and Short.'
+    );
+    assert.equal(
+        formatBacklinkSnippet('[r1]: ../docs/target.md'),
+        '[r1]: ../docs/target.md'
+    );
+    assert.equal(
+        formatBacklinkSnippet('[](./manuldown.md) and ![diagram](./diagram.png) ![](img.png)'),
+        './manuldown.md and diagram'
+    );
+    assert.equal(
+        formatBacklinkSnippet('See <a href="./manuldown.md" title="a > b"><b>manuldown</b></a> and <a href="./empty.md"></a>.'),
+        'See manuldown and ./empty.md.'
+    );
+    assert.equal(
+        formatBacklinkSnippet('Visit <./manuldown.md> or <https://example.com>.'),
+        'Visit ./manuldown.md or https://example.com.'
+    );
+    assert.equal(
+        formatBacklinkSnippet('Compare `[manuldown](./manuldown.md)` with [manuldown](./manuldown.md).'),
+        'Compare `[manuldown](./manuldown.md)` with manuldown.'
+    );
+    assert.equal(
+        formatBacklinkSnippet('- [ ] [TODO] Read [manuldown](./manuldown.md)'),
+        '- [ ] [TODO] Read manuldown'
+    );
 });
 
 test('scanWorkspaceBacklinks reports no-workspace when no folder is open', async () => {

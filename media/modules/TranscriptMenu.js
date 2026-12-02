@@ -25,8 +25,10 @@ function getHorizontalDirection(event) {
         return null;
     }
     const key = String(event.key || '').toLowerCase();
-    if (key === 'f' || key === 'e') return 'right';
-    if (key === 'b' || key === 'a') return 'left';
+    if (key === 'f') return 'right';
+    if (key === 'b') return 'left';
+    if (key === 'e') return 'last';
+    if (key === 'a') return 'first';
     return null;
 }
 
@@ -320,7 +322,7 @@ export class TranscriptMenu {
         const activeRow = active?.closest?.('.transcript-history-row');
         if (this.view === 'history' && activeRow) {
             const action = active.dataset.historyAction;
-            const target = direction === 'right'
+            const target = (direction === 'right' || direction === 'last')
                 ? (action === 'open'
                     ? activeRow.querySelector('[data-history-action="discard"]')
                     : action === 'cancel'
@@ -341,9 +343,11 @@ export class TranscriptMenu {
             const buttons = [...this.popup.querySelectorAll('button')].filter(b => !b.disabled && b.getClientRects().length);
             if (!buttons.length) return false;
             const index = buttons.indexOf(active);
-            const next = index === -1
-                ? (direction === 'right' ? 0 : buttons.length - 1)
-                : (index + (direction === 'right' ? 1 : -1) + buttons.length) % buttons.length;
+            let next;
+            if (direction === 'first') next = 0;
+            else if (direction === 'last') next = buttons.length - 1;
+            else if (index === -1) next = direction === 'right' ? 0 : buttons.length - 1;
+            else next = (index + (direction === 'right' ? 1 : -1) + buttons.length) % buttons.length;
             buttons[next].focus({ preventScroll: true });
             return true;
         }

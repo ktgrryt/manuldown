@@ -2542,10 +2542,18 @@ body.toc-resizing #toc-resizer::before {
     background: var(--md-ui-hover);
 }
 
+.backlinks-card {
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px;
+}
+
 .backlinks-file {
+    display: flex;
     flex-direction: column;
     gap: 1px;
-    padding: 5px 6px;
+    width: 100%;
+    min-width: 0;
 }
 
 .backlinks-file-row {
@@ -2598,22 +2606,26 @@ body.toc-resizing #toc-resizer::before {
 .backlinks-matches {
     display: flex;
     flex-direction: column;
-    gap: 1px;
-    margin-top: 1px;
+    gap: 3px;
+    width: 100%;
+    min-width: 0;
     padding-left: 10px;
+    box-sizing: border-box;
 }
 
 .backlinks-match {
+    display: flex;
     align-items: baseline;
     gap: 6px;
-    padding: 3px 6px;
+    width: 100%;
+    min-width: 0;
     color: var(--md-ui-muted);
     font-size: 11.5px;
     line-height: 1.4;
 }
 
-.backlinks-match:hover,
-.backlinks-match:focus-visible {
+.backlinks-card:hover .backlinks-match,
+.backlinks-card:focus-visible .backlinks-match {
     color: var(--md-ui-foreground);
 }
 
@@ -2626,17 +2638,18 @@ body.toc-resizing #toc-resizer::before {
 }
 
 .backlinks-match-snippet {
-    flex: 1 1 auto;
+    flex: 1 1 0;
     min-width: 0;
     display: -webkit-box;
     -webkit-line-clamp: 2;
+    line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+    word-break: break-all;
 }
 
 .backlinks-more {
-    padding: 2px 6px;
     color: var(--md-ui-muted);
     font-size: 11px;
 }

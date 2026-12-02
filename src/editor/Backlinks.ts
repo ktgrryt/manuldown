@@ -1,7 +1,7 @@
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { collectMarkdownLinkPaths } from '../utils/markdownImagePaths';
+import { closingBracket, collectMarkdownLinkPaths } from '../utils/markdownImagePaths';
 import {
     isUriLexicallyWithinDirectory,
     isUriSecurelyWithinDirectory,
@@ -129,6 +129,191 @@ export function resolveLinkTargetUris(
     return [vscode.Uri.joinPath(sourceDirectory, decoded)];
 }
 
+function parseInlineLinkTail(text: string, openParen: number): { destination: string; end: number } | null {
+    let index = openParen + 1;
+    while (index < text.length && (text[index] === ' ' || text[index] === '\t')) {
+        index++;
+    }
+    if (index >= text.length) {
+        return null;
+    }
+
+    let destination = '';
+    if (text[index] === '<') {
+        index++;
+        const destStart = index;
+        while (index < text.length && text[index] !== '>' && text[index] !== '\n') {
+            if (text[index] === '\\' && index + 1 < text.length) {
+                index += 2;
+            } else {
+                index++;
+            }
+        }
+        if (index >= text.length || text[index] !== '>') {
+            return null;
+        }
+        destination = text.slice(destStart, index);
+        index++;
+    } else {
+        const destStart = index;
+        let depth = 0;
+        while (index < text.length) {
+            const ch = text[index];
+            if (ch === '\\' && index + 1 < text.length) {
+                index += 2;
+                continue;
+            }
+            if (ch === ' ' || ch === '\t' || ch === '\n') {
+                break;
+            }
+            if (ch === '(') {
+                depth++;
+            } else if (ch === ')') {
+                if (depth === 0) {
+                    break;
+                }
+                depth--;
+            }
+            index++;
+        }
+        destination = text.slice(destStart, index);
+    }
+
+    while (index < text.length && (text[index] === ' ' || text[index] === '\t')) {
+        index++;
+    }
+
+    if (index < text.length && (text[index] === '"' || text[index] === '\'' || text[index] === '(')) {
+        const closeChar = text[index] === '(' ? ')' : text[index];
+        index++;
+        while (index < text.length && text[index] !== closeChar) {
+            if (text[index] === '\\' && index + 1 < text.length) {
+                index += 2;
+            } else {
+                index++;
+            }
+        }
+        if (index >= text.length || text[index] !== closeChar) {
+            return null;
+        }
+        index++;
+        while (index < text.length && (text[index] === ' ' || text[index] === '\t')) {
+            index++;
+        }
+    }
+
+    if (text[index] !== ')') {
+        return null;
+    }
+
+    return { destination: destination.trim(), end: index + 1 };
+}
+
+function simplifyMarkdownLinksForSnippet(text: string, depth = 0): string {
+    if (!text || depth > 4) {
+        return text;
+    }
+
+    let result = '';
+    let index = 0;
+
+    while (index < text.length) {
+        const ch = text[index];
+
+        // Preserve inline code spans verbatim.
+        if (ch === '`') {
+            let ticks = 1;
+            while (index + ticks < text.length && text[index + ticks] === '`') {
+                ticks++;
+            }
+            const fence = '`'.repeat(ticks);
+            let closeAt = text.indexOf(fence, index + ticks);
+            while (closeAt !== -1) {
+                const after = closeAt + ticks;
+                const beforeIsTick = closeAt > index + ticks && text[closeAt - 1] === '`';
+                const afterIsTick = after < text.length && text[after] === '`';
+                if (!beforeIsTick && !afterIsTick) {
+                    break;
+                }
+                closeAt = text.indexOf(fence, closeAt + 1);
+            }
+            if (closeAt !== -1) {
+                result += text.slice(index, closeAt + ticks);
+                index = closeAt + ticks;
+                continue;
+            }
+            result += fence;
+            index += ticks;
+            continue;
+        }
+
+        // Preserve escaped characters outside links.
+        if (ch === '\\' && index + 1 < text.length) {
+            result += text.slice(index, index + 2);
+            index += 2;
+            continue;
+        }
+
+        // Simplify Markdown links [label](url), reference links [label][ref], and images ![alt](url).
+        if (ch === '[' || (ch === '!' && text[index + 1] === '[')) {
+            const isImage = ch === '!';
+            const bracketStart = isImage ? index + 1 : index;
+            const closing = closingBracket(text, bracketStart);
+            if (closing !== -1) {
+                const rawLabel = text.slice(bracketStart + 1, closing);
+                if (text[closing + 1] === '(') {
+                    const tail = parseInlineLinkTail(text, closing + 1);
+                    if (tail) {
+                        const simplifiedLabel = simplifyMarkdownLinksForSnippet(rawLabel, depth + 1).trim();
+                        result += simplifiedLabel || (isImage ? '' : tail.destination);
+                        index = tail.end;
+                        continue;
+                    }
+                } else if (text[closing + 1] === '[') {
+                    const refClose = closingBracket(text, closing + 1);
+                    if (refClose !== -1) {
+                        const simplifiedLabel = simplifyMarkdownLinksForSnippet(rawLabel, depth + 1).trim();
+                        const refLabel = text.slice(closing + 2, refClose).trim();
+                        result += simplifiedLabel || (isImage ? '' : refLabel);
+                        index = refClose + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // Simplify HTML anchor tags <a href="...">label</a> and autolinks <url>.
+        if (ch === '<') {
+            const remaining = text.slice(index);
+            const anchorMatch = /^<a\b((?:"[^"]*"|'[^']*'|[^'">])*)>([\s\S]*?)<\/a>/i.exec(remaining);
+            if (anchorMatch) {
+                const attrs = anchorMatch[1] || '';
+                const innerText = anchorMatch[2].replace(/<[^>]+>/g, '').trim();
+                const hrefMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs);
+                const href = (hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? '').trim();
+                result += innerText || href;
+                index += anchorMatch[0].length;
+                continue;
+            }
+            const autolinkMatch = /^<((?:[a-z][a-z0-9+.-]*:|\.{0,2}\/)[^\s<>]+)>/i.exec(remaining);
+            if (autolinkMatch) {
+                result += autolinkMatch[1];
+                index += autolinkMatch[0].length;
+                continue;
+            }
+        }
+
+        result += ch;
+        index++;
+    }
+
+    return result;
+}
+
+export function formatBacklinkSnippet(rawLine: string, maxLength = 300): string {
+    return sanitizeWorkspaceLinkDisplayText(simplifyMarkdownLinksForSnippet(rawLine), maxLength);
+}
+
 function getLineAndSnippet(markdown: string, offset: number): BacklinkMatch {
     const boundedOffset = Math.max(0, Math.min(offset, markdown.length));
     let line = 1;
@@ -147,7 +332,7 @@ function getLineAndSnippet(markdown: string, offset: number): BacklinkMatch {
         lineEnd--;
     }
     const rawLine = markdown.slice(lineStart, lineEnd);
-    const snippet = sanitizeWorkspaceLinkDisplayText(rawLine, 160);
+    const snippet = formatBacklinkSnippet(rawLine);
     return { line, snippet };
 }
 

@@ -277,6 +277,12 @@
         "when": "activeCustomEditorId == 'manulDown.editor'"
       },
       {
+        "command": "manulDown.openBacklinks",
+        "key": "ctrl+alt+k",
+        "mac": "cmd+alt+k",
+        "when": "activeCustomEditorId == 'manulDown.editor'"
+      },
+      {
         "command": "manulDown.cursorUp",
         "key": "ctrl+p",
         "mac": "ctrl+p",

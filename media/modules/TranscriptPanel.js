@@ -26,6 +26,8 @@ function getHorizontalDirection(event) {
     const key = String(event.key || '').toLowerCase();
     if (key === 'f') return 'right';
     if (key === 'b') return 'left';
+    if (key === 'a') return 'first';
+    if (key === 'e') return 'last';
     return null;
 }
 
@@ -35,15 +37,17 @@ function timeLabel(ms = 0) {
 }
 
 export class TranscriptPanel {
-    constructor(vscode, setTranscriptVisible, reveal, focusEditor, { dateFormat, isSwitcherOpen, onPhaseChange } = {}) {
+    constructor(vscode, setTranscriptVisible, reveal, focusEditor, { dateFormat, isSwitcherOpen, closeSwitcher, onPhaseChange } = {}) {
         this.vscode = vscode;
         this.setTranscriptVisible = setTranscriptVisible;
         this.reveal = reveal;
         this.focusEditor = focusEditor || (() => document.getElementById('editor')?.focus({ preventScroll: true }));
         this.isSwitcherOpen = isSwitcherOpen || (() => false);
+        this.closeSwitcher = closeSwitcher || (() => {});
         this.onPhaseChange = onPhaseChange || null;
         this.panel = document.getElementById('transcript-panel');
         this.header = this.panel.querySelector('.transcript-header');
+        this.switcherButton = this.header?.querySelector('[data-side-panel-switcher]') || null;
         this.actions = this.panel.querySelector('.transcript-actions');
         this.overflowToggle = this.panel.querySelector('.transcript-overflow-toggle');
         this.overflowMenu = document.getElementById('transcript-overflow-menu');
@@ -76,8 +80,8 @@ export class TranscriptPanel {
         this.selectionAnchor = null;
         this.pointerSelecting = false;
         this.autoSave = false;
-        this.lastKeydownCtrlNav = null;
-        this.lastCommandCtrlNav = null;
+        this.lastKeydownCtrlNav = new Map();
+        this.lastCommandCtrlNav = new Map();
         const container = this.panel.parentElement;
         const resizeObserver = new ResizeObserver(() => {
             container.inert = document.body.dataset.tocVisible !== 'true' || container.clientWidth === 0;
@@ -133,9 +137,9 @@ export class TranscriptPanel {
     shouldSuppressCtrlNav(direction, fromCommand) {
         if (!direction) return false;
         const opposite = fromCommand ? this.lastKeydownCtrlNav : this.lastCommandCtrlNav;
-        if (opposite && opposite.direction === direction && Date.now() - opposite.ts < CTRL_NAV_SUPPRESS_WINDOW_MS) {
-            if (fromCommand) this.lastKeydownCtrlNav = null;
-            else this.lastCommandCtrlNav = null;
+        const ts = opposite.get(direction);
+        if (ts !== undefined && Date.now() - ts < CTRL_NAV_SUPPRESS_WINDOW_MS) {
+            opposite.delete(direction);
             return true;
         }
         return false;
@@ -143,9 +147,8 @@ export class TranscriptPanel {
 
     recordCtrlNav(direction, fromCommand) {
         if (!direction) return;
-        const entry = { direction, ts: Date.now() };
-        if (fromCommand) this.lastCommandCtrlNav = entry;
-        else this.lastKeydownCtrlNav = entry;
+        const target = fromCommand ? this.lastCommandCtrlNav : this.lastKeydownCtrlNav;
+        target.set(direction, Date.now());
     }
 
     moveOverflowFocus(direction) {
@@ -160,9 +163,15 @@ export class TranscriptPanel {
     }
 
     visibleHeaderButtons() {
-        return [...this.actions.querySelectorAll('button')].filter(button =>
+        const buttons = [];
+        if (this.switcherButton && !this.switcherButton.hidden && !this.switcherButton.disabled &&
+            this.switcherButton.getClientRects().length) {
+            buttons.push(this.switcherButton);
+        }
+        buttons.push(...[...this.actions.querySelectorAll('button')].filter(button =>
             !button.hidden && !button.disabled && button.getClientRects().length
-        );
+        ));
+        return buttons;
     }
 
     canDiscard() {
@@ -213,9 +222,11 @@ export class TranscriptPanel {
         const buttons = this.visibleFooterButtons();
         if (!buttons.length) return false;
         const current = buttons.indexOf(document.activeElement);
-        const target = current === -1
-            ? (direction === 'left' ? buttons.length - 1 : 0)
-            : (current + (direction === 'right' ? 1 : -1) + buttons.length) % buttons.length;
+        let target;
+        if (direction === 'first') target = 0;
+        else if (direction === 'last') target = buttons.length - 1;
+        else if (current === -1) target = direction === 'left' ? buttons.length - 1 : 0;
+        else target = (current + (direction === 'right' ? 1 : -1) + buttons.length) % buttons.length;
         buttons[target].focus({ preventScroll: true });
         return true;
     }
@@ -273,7 +284,7 @@ export class TranscriptPanel {
             } else if (direction === 'left' || direction === 'right') {
                 if (!this.shouldSuppressCtrlNav(direction, true)) {
                     this.recordCtrlNav(direction, true);
-                    if (this.actions.contains(document.activeElement) || document.activeElement === this.panel) {
+                    if (this.actions.contains(document.activeElement) || document.activeElement === this.switcherButton || document.activeElement === this.panel) {
                         this.moveHeaderFocus(direction);
                     } else if (this.footer.contains(document.activeElement)) {
                         this.moveFooterFocus(direction);
@@ -325,15 +336,23 @@ export class TranscriptPanel {
             }
         }
 
+        const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || '');
+        const primaryMod = (isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) &&
+            !event.altKey && !event.shiftKey;
+        const key = String(event.key || '').toLowerCase();
+
         const horizontal = getHorizontalDirection(event);
-        if (horizontal) {
+        const isNonMacListSelectAll = !isMac && primaryMod && key === 'a' &&
+            !this.list.hidden && this.rows.size > 0 &&
+            (this.list.contains(event.target) || event.target === this.panel);
+        if (horizontal && !isNonMacListSelectAll) {
             const isCtrlNav = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
             if (isCtrlNav && this.shouldSuppressCtrlNav(horizontal, false)) {
                 event.preventDefault();
                 event.stopPropagation();
                 return;
             }
-            if (this.actions.contains(event.target) || event.target === this.panel) {
+            if (this.actions.contains(event.target) || event.target === this.switcherButton || event.target === this.panel) {
                 event.preventDefault();
                 event.stopPropagation();
                 this.moveHeaderFocus(horizontal);
@@ -363,10 +382,6 @@ export class TranscriptPanel {
             return;
         }
 
-        const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || '');
-        const primaryMod = (isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) &&
-            !event.altKey && !event.shiftKey;
-        const key = String(event.key || '').toLowerCase();
         if (primaryMod && key === 'c') {
             const selection = window.getSelection();
             const hasPanelTextSelection = Boolean(
@@ -464,6 +479,7 @@ export class TranscriptPanel {
         if (isEditorFocused) {
             this.focusPanel();
         } else {
+            this.closeSwitcher();
             this.closeOverflowMenu();
             this.menu.close();
             this.focusEditor();

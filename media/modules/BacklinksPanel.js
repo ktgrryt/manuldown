@@ -25,20 +25,24 @@ function getHorizontalDirection(event) {
     const key = String(event.key || '').toLowerCase();
     if (key === 'f') return 'right';
     if (key === 'b') return 'left';
+    if (key === 'a') return 'first';
+    if (key === 'e') return 'last';
     return null;
 }
 
 export class BacklinksPanel {
-    constructor(vscode, onVisibilityChange, reveal, focusEditor, { isSwitcherOpen, onAvailabilityChange } = {}) {
+    constructor(vscode, onVisibilityChange, reveal, focusEditor, { isSwitcherOpen, closeSwitcher, onAvailabilityChange } = {}) {
         this.vscode = vscode;
         this.onVisibilityChange = onVisibilityChange;
         this.reveal = reveal;
         this.focusEditor = focusEditor || (() => document.getElementById('editor')?.focus({ preventScroll: true }));
         this.isSwitcherOpen = isSwitcherOpen || (() => false);
+        this.closeSwitcher = closeSwitcher || (() => {});
         this.onAvailabilityChange = onAvailabilityChange || null;
 
         this.panel = document.getElementById('backlinks-panel');
         this.header = this.panel?.querySelector('.backlinks-header');
+        this.switcherButton = this.header?.querySelector('[data-side-panel-switcher]') || null;
         this.actions = this.panel?.querySelector('.backlinks-actions');
         this.countEl = document.getElementById('backlinks-count');
         this.filterWrap = document.getElementById('backlinks-filter');
@@ -63,8 +67,8 @@ export class BacklinksPanel {
         this.errorMessage = '';
         this.query = '';
         this.composing = false;
-        this.lastKeydownCtrlNav = null;
-        this.lastCommandCtrlNav = null;
+        this.lastKeydownCtrlNav = new Map();
+        this.lastCommandCtrlNav = new Map();
 
         if (!this.panel) return;
 
@@ -89,13 +93,11 @@ export class BacklinksPanel {
             const openButton = event.target.closest('[data-backlink-id]');
             if (openButton) {
                 const id = openButton.dataset.backlinkId;
-                const line = openButton.dataset.backlinkLine ? Number(openButton.dataset.backlinkLine) : undefined;
                 if (id) {
                     this.vscode.postMessage({
                         type: 'backlinks',
                         action: 'open',
                         id,
-                        ...(Number.isFinite(line) ? { line } : {}),
                     });
                 }
             }
@@ -137,9 +139,9 @@ export class BacklinksPanel {
     shouldSuppressCtrlNav(direction, fromCommand) {
         if (!direction) return false;
         const opposite = fromCommand ? this.lastKeydownCtrlNav : this.lastCommandCtrlNav;
-        if (opposite && opposite.direction === direction && Date.now() - opposite.ts < CTRL_NAV_SUPPRESS_WINDOW_MS) {
-            if (fromCommand) this.lastKeydownCtrlNav = null;
-            else this.lastCommandCtrlNav = null;
+        const ts = opposite.get(direction);
+        if (ts !== undefined && Date.now() - ts < CTRL_NAV_SUPPRESS_WINDOW_MS) {
+            opposite.delete(direction);
             return true;
         }
         return false;
@@ -147,9 +149,8 @@ export class BacklinksPanel {
 
     recordCtrlNav(direction, fromCommand) {
         if (!direction) return;
-        const entry = { direction, ts: Date.now() };
-        if (fromCommand) this.lastCommandCtrlNav = entry;
-        else this.lastKeydownCtrlNav = entry;
+        const target = fromCommand ? this.lastCommandCtrlNav : this.lastKeydownCtrlNav;
+        target.set(direction, Date.now());
     }
 
     onToolbarClick(event) {
@@ -158,6 +159,11 @@ export class BacklinksPanel {
         } else if (this.hasBacklinks()) {
             this.reveal({ load: true, focus: !event || event.detail === 0 });
         }
+    }
+
+    isPanelFocused() {
+        const active = document.activeElement;
+        return Boolean(active && this.panel?.contains(active));
     }
 
     togglePanel() {
@@ -170,6 +176,7 @@ export class BacklinksPanel {
         if (isEditorFocused) {
             this.focusPanel();
         } else {
+            this.closeSwitcher();
             this.focusEditor();
         }
     }
@@ -180,6 +187,11 @@ export class BacklinksPanel {
         if (firstButton) {
             firstButton.focus({ preventScroll: true });
             firstButton.scrollIntoView({ block: 'nearest' });
+            return;
+        }
+        const retryButton = this.buttons.retry;
+        if (retryButton && !retryButton.hidden && !retryButton.disabled && retryButton.getClientRects().length) {
+            retryButton.focus({ preventScroll: true });
             return;
         }
         this.panel.focus({ preventScroll: true });
@@ -220,11 +232,18 @@ export class BacklinksPanel {
     }
 
     requestLoad() {
+        const hadPanelFocus = this.isPanelOpen() && this.isPanelFocused();
         this.loading = true;
         this.errorMessage = '';
         const requestId = ++this.requestId;
         if (this.status === 'idle' || this.status === 'error') {
             this.renderState();
+            if (hadPanelFocus) {
+                const current = document.activeElement;
+                if (!current || !this.panel.contains(current) || current.hidden || !current.getClientRects().length) {
+                    this.panel.focus({ preventScroll: true });
+                }
+            }
         }
         this.updateRefreshButtonState();
         this.vscode.postMessage({ type: 'backlinks', action: 'load', requestId });
@@ -240,6 +259,13 @@ export class BacklinksPanel {
     render(message) {
         if (!message || typeof message !== 'object') return;
         if (message.requestId !== undefined && message.requestId !== this.requestId) return;
+        const activeEl = document.activeElement;
+        const hadPanelFocus = this.isPanelOpen() && Boolean(activeEl && this.panel.contains(activeEl));
+        const wasPanelContainerFocused = activeEl === this.panel;
+        const wasFilterFocused = Boolean(this.filterInput && activeEl === this.filterInput);
+        const focusedItemId = activeEl?.matches?.('button.backlinks-open-btn')
+            ? (activeEl.dataset.backlinkId || '')
+            : '';
         this.loading = false;
         this.status = message.status || 'ok';
         this.items = Array.isArray(message.items) ? message.items : [];
@@ -248,8 +274,33 @@ export class BacklinksPanel {
         this.errorMessage = typeof message.message === 'string' ? message.message : '';
         this.updateRefreshButtonState();
         this.renderState();
+        if (hadPanelFocus) {
+            this.restoreFocusAfterRender({ wasPanelContainerFocused, wasFilterFocused, focusedItemId });
+        }
         this.updateToolbarButton();
         this.onAvailabilityChange?.();
+    }
+
+    restoreFocusAfterRender({ wasPanelContainerFocused, wasFilterFocused, focusedItemId }) {
+        if (wasFilterFocused && this.filterWrap && !this.filterWrap.hidden && this.filterInput) {
+            return;
+        }
+        if (focusedItemId) {
+            const target = this.getFocusableListButtons().find(button =>
+                (button.dataset.backlinkId || '') === focusedItemId
+            );
+            if (target) {
+                target.focus({ preventScroll: true });
+                target.scrollIntoView({ block: 'nearest' });
+                return;
+            }
+            this.focusPanel();
+            return;
+        }
+        const current = document.activeElement;
+        if (wasPanelContainerFocused || !current || !this.panel.contains(current) || current.hidden || !current.getClientRects().length) {
+            this.focusPanel();
+        }
     }
 
     applyFilter(value) {
@@ -365,11 +416,14 @@ export class BacklinksPanel {
             group.className = 'backlinks-item';
             group.setAttribute('role', 'listitem');
 
-            const fileButton = document.createElement('button');
-            fileButton.type = 'button';
-            fileButton.className = 'backlinks-open-btn backlinks-file';
-            fileButton.dataset.backlinkId = item.id;
-            fileButton.title = item.relativePath;
+            const cardButton = document.createElement('button');
+            cardButton.type = 'button';
+            cardButton.className = 'backlinks-open-btn backlinks-card';
+            cardButton.dataset.backlinkId = item.id;
+            cardButton.title = item.relativePath;
+
+            const fileHeader = document.createElement('span');
+            fileHeader.className = 'backlinks-file';
 
             const fileRow = document.createElement('span');
             fileRow.className = 'backlinks-file-row';
@@ -392,28 +446,24 @@ export class BacklinksPanel {
                 fileRow.append(badge);
             }
 
-            fileButton.append(fileRow);
+            fileHeader.append(fileRow);
 
             if (item.folderPath) {
                 const folder = document.createElement('span');
                 folder.className = 'backlinks-file-folder';
                 folder.textContent = item.folderPath;
-                fileButton.append(folder);
+                fileHeader.append(folder);
             }
 
-            group.append(fileButton);
+            cardButton.append(fileHeader);
 
             const matches = Array.isArray(item.matches) ? item.matches : [];
             if (matches.length > 0) {
-                const matchList = document.createElement('div');
+                const matchList = document.createElement('span');
                 matchList.className = 'backlinks-matches';
                 for (const match of matches) {
-                    const matchButton = document.createElement('button');
-                    matchButton.type = 'button';
-                    matchButton.className = 'backlinks-open-btn backlinks-match';
-                    matchButton.dataset.backlinkId = item.id;
-                    matchButton.dataset.backlinkLine = String(match.line);
-                    matchButton.title = `${item.relativePath}:${match.line}`;
+                    const matchRow = document.createElement('span');
+                    matchRow.className = 'backlinks-match';
 
                     const lineLabel = document.createElement('span');
                     lineLabel.className = 'backlinks-match-line';
@@ -423,8 +473,8 @@ export class BacklinksPanel {
                     snippet.className = 'backlinks-match-snippet';
                     snippet.textContent = match.snippet;
 
-                    matchButton.append(lineLabel, snippet);
-                    matchList.append(matchButton);
+                    matchRow.append(lineLabel, snippet);
+                    matchList.append(matchRow);
                 }
                 if (item.count > matches.length) {
                     const more = document.createElement('span');
@@ -432,9 +482,10 @@ export class BacklinksPanel {
                     more.textContent = `+${item.count - matches.length} more`;
                     matchList.append(more);
                 }
-                group.append(matchList);
+                cardButton.append(matchList);
             }
 
+            group.append(cardButton);
             fragment.append(group);
         }
 
@@ -455,10 +506,17 @@ export class BacklinksPanel {
     }
 
     visibleHeaderButtons() {
-        if (!this.actions) return [];
-        return [...this.actions.querySelectorAll('button')].filter(button =>
-            !button.hidden && !button.disabled && button.getClientRects().length
-        );
+        const buttons = [];
+        if (this.switcherButton && !this.switcherButton.hidden && !this.switcherButton.disabled &&
+            this.switcherButton.getClientRects().length) {
+            buttons.push(this.switcherButton);
+        }
+        if (this.actions) {
+            buttons.push(...[...this.actions.querySelectorAll('button')].filter(button =>
+                !button.hidden && !button.disabled && button.getClientRects().length
+            ));
+        }
+        return buttons;
     }
 
     getFocusableListButtons() {
@@ -503,7 +561,7 @@ export class BacklinksPanel {
     }
 
     moveVerticalInPanel(direction, target) {
-        if (this.filterInput && target === this.filterInput) {
+        if (this.filterWrap?.contains(target)) {
             if (direction === 'down') return this.moveListFocus('first');
             if (direction === 'up') return this.moveHeaderFocus('first');
             return false;
@@ -511,12 +569,21 @@ export class BacklinksPanel {
         if (this.listEl?.contains(target)) {
             return this.moveListFocus(direction);
         }
+        if (this.buttons.retry && target === this.buttons.retry) {
+            if (direction === 'up') return this.moveHeaderFocus('first');
+            return false;
+        }
         if (direction === 'down') {
             if (this.filterWrap && !this.filterWrap.hidden && this.filterInput) {
                 this.filterInput.focus({ preventScroll: true });
                 return true;
             }
-            return this.moveListFocus('first');
+            if (this.moveListFocus('first')) return true;
+            const retryButton = this.buttons.retry;
+            if (retryButton && !retryButton.hidden && !retryButton.disabled && retryButton.getClientRects().length) {
+                retryButton.focus({ preventScroll: true });
+                return true;
+            }
         }
         return false;
     }
@@ -536,8 +603,12 @@ export class BacklinksPanel {
         } else if (direction === 'left' || direction === 'right') {
             if (!this.shouldSuppressCtrlNav(direction, true)) {
                 this.recordCtrlNav(direction, true);
-                if (this.actions?.contains(document.activeElement) || document.activeElement === this.panel) {
+                if (this.actions?.contains(document.activeElement) ||
+                    document.activeElement === this.switcherButton ||
+                    document.activeElement === this.panel) {
                     this.moveHeaderFocus(direction);
+                } else if (direction === 'left' && this.filterClear && document.activeElement === this.filterClear) {
+                    this.filterInput?.focus({ preventScroll: true });
                 }
             }
         }
@@ -550,7 +621,7 @@ export class BacklinksPanel {
         if (event.key === 'Escape') {
             event.preventDefault();
             event.stopPropagation();
-            if (this.filterInput && document.activeElement === this.filterInput && this.query) {
+            if (this.filterInput && document.activeElement === this.filterInput && this.filterInput.value) {
                 this.filterInput.value = '';
                 this.applyFilter('');
                 return;
@@ -606,10 +677,17 @@ export class BacklinksPanel {
                 event.stopPropagation();
                 return;
             }
-            if (this.actions?.contains(event.target) || event.target === this.panel) {
+            if (this.actions?.contains(event.target) || event.target === this.switcherButton || event.target === this.panel) {
                 event.preventDefault();
                 event.stopPropagation();
                 this.moveHeaderFocus(horizontal);
+                if (isCtrlNav) this.recordCtrlNav(horizontal, false);
+                return;
+            }
+            if ((horizontal === 'left' || horizontal === 'first') && this.filterClear && event.target === this.filterClear) {
+                event.preventDefault();
+                event.stopPropagation();
+                this.filterInput?.focus({ preventScroll: true });
                 if (isCtrlNav) this.recordCtrlNav(horizontal, false);
                 return;
             }

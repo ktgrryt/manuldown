@@ -169,6 +169,7 @@ PDF出力にはVSCode DesktopのローカルワークスペースとGoogle Chrom
 | `/export-word` | Word文書（`.docx`）として保存 |
 | `/export-zip` | Markdownと関連画像をZIPファイルとして保存 |
 | `/record` | 文字起こしパネルを開いて録音入力を選択 |
+| `/backlinks` | バックリンクパネルを開いてこの文書への参照を表示 |
 | `/settings` | ManulDownの設定を開く |
 
 `/toc` の目次は見出しの変更に合わせて更新し、項目をクリックすると見出しへ移動できます。中身は読み取り専用です。枠の余白をクリックして `Backspace` / `Delete` で全体を削除できます。既存の通常リスト形式の目次は、`/toc` で挿入し直すと自動更新できます。
@@ -192,6 +193,8 @@ PDF出力にはVSCode DesktopのローカルワークスペースとGoogle Chrom
 | 検索 | `Cmd+F` | `Ctrl+F` |
 | 次／前の検索結果 | `Enter` / `Shift+Enter` | `Enter` / `Shift+Enter` |
 | エディタを切り替え | `Cmd+Option+M` | `Ctrl+Alt+M` |
+| 文字起こしパネルをフォーカス／往復 | `Cmd+Option+R` | `Ctrl+Alt+R` |
+| バックリンクパネルをフォーカス／往復 | `Cmd+Option+K` | `Ctrl+Alt+K` |
 
 #### 表の操作
 

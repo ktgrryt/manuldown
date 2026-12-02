@@ -169,6 +169,7 @@ Type `/` at the start of a line or after whitespace to open the insert menu. Dir
 | `/export-word` | Save as a Word document (`.docx`) |
 | `/export-zip` | Save as a `.zip` archive with Markdown and images |
 | `/record` | Open the transcription panel and choose a recording input |
+| `/backlinks` | Open the backlinks panel for the current document |
 | `/settings` | Open ManulDown settings |
 
 A `/toc` block updates with heading changes. Click an item to jump to its heading. Its contents are read-only; click the frame's padding and press `Backspace` / `Delete` to remove the whole block. To make an existing plain-list table of contents update automatically, replace it with a new `/toc` block.
@@ -192,6 +193,8 @@ Add a file such as `~/.manuldown/meeting-minutes.md` to insert its contents with
 | Find | `Cmd+F` | `Ctrl+F` |
 | Next / previous match | `Enter` / `Shift+Enter` | `Enter` / `Shift+Enter` |
 | Toggle editor | `Cmd+Option+M` | `Ctrl+Alt+M` |
+| Focus / toggle transcription panel | `Cmd+Option+R` | `Ctrl+Alt+R` |
+| Focus / toggle backlinks panel | `Cmd+Option+K` | `Ctrl+Alt+K` |
 
 #### Table Operations
 
