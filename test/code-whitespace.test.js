@@ -1518,66 +1518,50 @@ test('link preflight disables outside paths and missing files using the same pol
         vscodeMockState.stats.set(symlinkPath, { size: 7, type: 65 });
         cases.push({ url: './escape.md', allowed: false, reason: /outside the current workspace/ });
     }
-    let sequence = 0;
     for (const { url, allowed, reason } of cases) {
         const errorsBefore = vscodeMockState.errors.length;
         const commandsBefore = vscodeMockState.executedCommands.length;
-        await webview.sendMessage({ type: 'checkLinkOpen', url, requestId: `link-open-123-${++sequence}` });
-        const response = webview.postedMessages.at(-1);
-        assert.equal(response.type, 'linkOpenState');
-        assert.equal(response.url, url);
-        assert.equal(response.allowed, allowed, url);
-        if (reason) assert.match(response.message, reason);
-        assert.equal(vscodeMockState.errors.length, errorsBefore, 'preflight feedback stays in the popover');
-        assert.equal(vscodeMockState.executedCommands.length, commandsBefore, 'preflight must never open files');
-
         await webview.sendMessage({ type: 'openLink', url });
-        assert.equal(vscodeMockState.executedCommands.length, commandsBefore + Number(allowed));
-        assert.equal(vscodeMockState.errors.length, errorsBefore + Number(!allowed), 'blocked shortcuts must not fail silently');
+        assert.equal(vscodeMockState.executedCommands.length, commandsBefore + Number(allowed), url);
+        assert.equal(vscodeMockState.errors.length, errorsBefore + Number(!allowed), 'blocked links must not fail silently');
+        if (reason) assert.match(vscodeMockState.errors.at(-1), reason);
     }
 
     allowFileLinks = true;
-    await webview.sendMessage({ type: 'checkLinkOpen', url: '../outside/notes.md', requestId: 'link-open-123-99' });
-    assert.equal(webview.postedMessages.at(-1).allowed, true);
     await webview.sendMessage({ type: 'openLink', url: '../outside/notes.md' });
     assert.equal(vscodeMockState.executedCommands.at(-1)[1].path, outsidePath);
-    await webview.sendMessage({ type: 'checkLinkOpen', url: `file://${outsidePath}`, requestId: 'link-open-123-100' });
-    assert.equal(webview.postedMessages.at(-1).allowed, true);
     await webview.sendMessage({ type: 'openLink', url: `file://${outsidePath}` });
     assert.equal(vscodeMockState.externalOpens.at(-1).path, outsidePath);
     const homeTargetPath = path.join(os.homedir(), 'notes.md');
     vscodeMockState.stats.set(homeTargetPath, { size: 5, type: 1 });
-    await webview.sendMessage({ type: 'checkLinkOpen', url: '~/notes.md', requestId: 'link-open-123-102' });
-    assert.equal(webview.postedMessages.at(-1).allowed, true);
     await webview.sendMessage({ type: 'openLink', url: '~/notes.md' });
     assert.equal(vscodeMockState.executedCommands.at(-1)[1].path, homeTargetPath);
 
-    // The file can disappear after validation; Open must recheck it.
+    // Missing files are rejected with a clear error when opening.
     vscodeMockState.stats.delete(outsidePath);
     const commandsBefore = vscodeMockState.executedCommands.length;
+    const externalOpensBefore = vscodeMockState.externalOpens.length;
     await webview.sendMessage({ type: 'openLink', url: '../outside/notes.md' });
     assert.equal(vscodeMockState.executedCommands.length, commandsBefore);
     assert.match(vscodeMockState.errors.at(-1), /does not exist/);
-    await webview.sendMessage({ type: 'checkLinkOpen', url: `file://${outsidePath}`, requestId: 'link-open-123-101' });
-    assert.equal(webview.postedMessages.at(-1).allowed, false);
-    assert.match(webview.postedMessages.at(-1).message, /does not exist/);
+    await webview.sendMessage({ type: 'openLink', url: `file://${outsidePath}` });
+    assert.equal(vscodeMockState.externalOpens.length, externalOpensBefore);
+    assert.match(vscodeMockState.errors.at(-1), /does not exist/);
 });
 
 test('home-relative paths in remote documents do not resolve against the local home directory', async () => {
     const { document, webview } = await createEditorSyncHarness();
     try {
         document.uri = createMockUri('/workspace/document.md', 'vscode-remote', 'remote');
-        await webview.sendMessage({ type: 'checkLinkOpen', url: '~/code', requestId: 'link-open-123-1' });
-        const response = webview.postedMessages.at(-1);
-        assert.equal(response.allowed, false);
-        assert.match(response.message, /path in the remote workspace/);
+        await webview.sendMessage({ type: 'openLink', url: '~/code' });
+        assert.match(vscodeMockState.errors.at(-1), /path in the remote workspace/);
         assert.equal(vscodeMockState.statCalls.length, 0);
     } finally {
         webview.dispose();
     }
 });
 
-test('link checks reject invalid request IDs and do not finish opening after the panel becomes inactive', async () => {
+test('openLink does not finish opening after the panel becomes inactive', async () => {
     const { provider, webview } = await createEditorSyncHarness();
     try {
         let complete;
@@ -1586,16 +1570,14 @@ test('link checks reject invalid request IDs and do not finish opening after the
             checks++;
             return new Promise(resolve => { complete = resolve; });
         };
-        await webview.sendMessage({ type: 'checkLinkOpen', url: './notes.md', requestId: 'invalid' });
-        assert.equal(checks, 0);
         const opening = webview.sendMessage({ type: 'openLink', url: './notes.md' });
         await waitFor(() => checks === 1, 'link validation did not start');
         webview.setActive(false);
         complete({ uri: createMockUri('/workspace/notes.md'), external: false });
         await opening;
         assert.equal(vscodeMockState.executedCommands.filter(command => command[0] === 'vscode.open').length, 0);
-        await webview.sendMessage({ type: 'checkLinkOpen', url: './notes.md', requestId: 'link-open-123-1' });
-        assert.equal(checks, 1, 'inactive panels cannot request path checks');
+        await webview.sendMessage({ type: 'openLink', url: './notes.md' });
+        assert.equal(checks, 1, 'inactive panels cannot open links');
     } finally {
         webview.dispose();
     }

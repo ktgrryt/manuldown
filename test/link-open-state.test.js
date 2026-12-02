@@ -16,27 +16,22 @@ function extract(name, indent = '        ') {
     return source.slice(start, end + indent.length + 2);
 }
 
-function fixture(url = '../outside/notes.md') {
+function fixture(url = './notes.md') {
     const window = domino.createWindow('<div id="editor"><a>notes</a></div>');
     const document = window.document;
     const editor = document.getElementById('editor');
     const messages = [];
-    const timers = new Map();
     const settingsState = { allowFileLinks: false };
-    let timerSequence = 0;
     let saved = 0;
     let opened = 0;
     let hidden = 0;
     const start = source.indexOf('        let linkPopover = null;');
     const end = source.indexOf('        function createLinkPopover()', start);
-    const receiveStart = source.indexOf('        receiveLinkOpenState = (message) => {');
-    const receiveEnd = source.indexOf('        function syncLinkPopoverOpenButtonState', receiveStart);
+    const refreshStart = source.indexOf('        refreshLinkOpenState = () => {');
+    const refreshEnd = source.indexOf('        function syncLinkPopoverOpenButtonState', refreshStart);
     const dependencies = {
         window, document, editor, settingsState, ...security,
         vscode: { postMessage: message => messages.push(message) },
-        setTimeout: (callback, delay) => { timers.set(++timerSequence, { callback, delay }); return timerSequence; },
-        clearTimeout: id => timers.delete(id),
-        repositionLinkPopoverWithinViewport() {},
         saveLinkUrlIfChanged: () => { saved++; },
         navigateToLink: () => { opened++; return true; },
         hideLinkPopover: () => { hidden++; },
@@ -44,17 +39,17 @@ function fixture(url = '../outside/notes.md') {
     };
     const ui = new Function(...Object.keys(dependencies), `
         ${source.slice(start, end)}
-        let receiveLinkOpenState, refreshLinkOpenState;
+        let refreshLinkOpenState;
         ${['hasExplicitScheme', 'sanitizeLinkHref'].map(name => extract(name, '    ')).join('\n')}
         ${['createLinkPopover', 'isStoredCurrentLinkHref', 'linkPopoverInputNeedsHostResolution',
-            'linkPopoverInputAwaitsWorkspaceSuggestion', 'isOpenableLinkUrl', 'resetLinkOpenCheck',
-            'getLinkPopoverOpenState', 'syncLinkPopoverOpenButtonState', 'openLink'].map(name => extract(name)).join('\n')}
-        ${source.slice(receiveStart, receiveEnd)}
+            'linkPopoverInputAwaitsWorkspaceSuggestion', 'isOpenableLinkUrl', 'getLinkPopoverOpenMessage',
+            'syncLinkPopoverOpenButtonState', 'openLink'].map(name => extract(name)).join('\n')}
+        ${source.slice(refreshStart, refreshEnd)}
         linkPopover = createLinkPopover();
         linkPopover.style.display = 'flex';
         currentLink = editor.querySelector('a');
         return {
-            popover: linkPopover, receive: receiveLinkOpenState, refresh: refreshLinkOpenState, open: openLink,
+            popover: linkPopover, refresh: refreshLinkOpenState, open: openLink,
             setUrl(url, stored = true, inert = false) {
                 if (inert) {
                     currentLink.removeAttribute('href');
@@ -67,7 +62,6 @@ function fixture(url = '../outside/notes.md') {
                 linkPopover.querySelector('input').value = url;
                 syncLinkPopoverOpenButtonState(url);
             },
-            reset: resetLinkOpenCheck,
         };
     `)(...Object.values(dependencies));
     ui.setUrl(url);
@@ -78,53 +72,17 @@ function fixture(url = '../outside/notes.md') {
         get saved() { return saved; },
         get opened() { return opened; },
         get hidden() { return hidden; },
-        runTimers(delay) {
-            for (const [id, timer] of [...timers]) {
-                if (timer.delay === delay) {
-                    timers.delete(id);
-                    timer.callback();
-                }
-            }
-        },
-        reply(properties = {}) {
-            const request = messages.filter(message => message.type === 'checkLinkOpen').at(-1);
-            assert.ok(request, 'a host permission check was requested');
-            return ui.receive({ ...request, type: 'linkOpenState', allowed: true, ...properties });
-        },
     };
 }
 
-for (const url of ['../outside/notes.md', '~/code']) {
-    test(`Open stays disabled and explains the required setting without a settings button for ${url}`, () => {
-        const f = fixture(url);
-        assert.equal(f.button.disabled, true);
-        assert.match(f.status.textContent, /Checking link access/);
-        f.open();
-        assert.equal(f.opened, 0);
-        f.runTimers(120);
-        const message = 'Opening files outside the current workspace folder is blocked. Enable Allow File Links in User Settings.';
-        f.reply({ allowed: false, message });
-        assert.equal(f.button.disabled, true);
-        assert.equal(f.button.getAttribute('aria-disabled'), 'true');
-        assert.equal(f.status.hidden, false);
-        assert.ok(f.status.textContent.includes(message));
-        assert.ok(!f.popover.querySelector('[data-action="file-settings"]'));
-        f.open();
-        assert.equal(f.saved, 0);
-        assert.equal(f.opened, 0);
-        assert.equal(f.hidden, 0);
-    });
-}
-
-for (const url of ['./notes.md', '/project/notes.md', 'https://example.com']) {
-    test(`host-approved ${url} enables Open`, () => {
+for (const url of ['./notes.md', '/project/notes.md', '../outside/notes.md', '~/code', '#heading', 'https://example.com']) {
+    test(`Open is immediately enabled without a host preflight check for ${url}`, () => {
         const f = fixture(url);
         assert.equal(f.button.textContent, 'Open');
-        assert.equal(f.button.disabled, true);
-        f.runTimers(120);
-        f.reply();
         assert.equal(f.button.disabled, false);
+        assert.equal(f.button.getAttribute('aria-disabled'), 'false');
         assert.equal(f.status.hidden, true);
+        assert.equal(f.messages.length, 0);
         f.open();
         assert.equal(f.opened, 1);
         assert.equal(f.saved, 1);
@@ -132,23 +90,18 @@ for (const url of ['./notes.md', '/project/notes.md', 'https://example.com']) {
     });
 }
 
-test('missing files show their own explanation without suggesting a security change', () => {
-    const f = fixture('./missing.md');
-    f.runTimers(120);
-    f.reply({ allowed: false, message: 'This file does not exist or cannot be accessed.' });
-    assert.equal(f.button.disabled, true);
-    assert.match(f.status.textContent, /does not exist/);
-});
-
 test('preserved unsupported destinations remain blocked when the link popup is opened', () => {
-    for (const url of ['tel:123', 'javascript:alert(1)', 'vscode://file/a.md']) {
+    for (const url of ['tel:123', 'javascript:alert(1)', 'vscode://file/a.md', 'command:unsafe']) {
         const f = fixture();
         f.setUrl(url, true, true);
         assert.equal(f.button.disabled, true);
+        assert.equal(f.button.getAttribute('aria-disabled'), 'true');
+        assert.equal(f.status.hidden, false);
         assert.match(f.status.textContent, /cannot be opened/);
         f.open();
         assert.equal(f.opened, 0);
         assert.equal(f.saved, 0);
+        assert.equal(f.hidden, 0);
         assert.equal(f.messages.length, 0);
         assert.equal(f.popover.ownerDocument.querySelector('a').getAttribute('href'), null);
     }
@@ -187,60 +140,19 @@ test('editing and reverting a preserved link never restores an unsupported URL a
     assert.equal(link.getAttribute('data-mdw-preserved-href'), null);
 });
 
-test('changing settings rechecks a blocked file link and rejects the older permission result', () => {
+test('file:// links respect allowFileLinks synchronously when settings change', () => {
     const f = fixture('file:///outside/notes.md');
-    f.runTimers(120);
-    const first = f.messages.at(-1);
-    f.reply({ allowed: false, message: 'Opening file:// links is disabled.' });
+    assert.equal(f.button.disabled, true);
+    assert.equal(f.status.hidden, false);
+    assert.match(f.status.textContent, /file:\/\/ links is disabled/);
+    assert.equal(f.messages.length, 0);
+    f.open();
+    assert.equal(f.opened, 0);
     f.settingsState.allowFileLinks = true;
     f.refresh();
-    assert.equal(f.button.disabled, true);
-    f.runTimers(120);
-    assert.equal(f.receive({ ...first, allowed: true }), false);
-    assert.equal(f.button.disabled, true);
-    f.reply();
     assert.equal(f.button.disabled, false);
     assert.equal(f.status.hidden, true);
-});
-
-test('old results and timeout callbacks cannot change the status of an edited URL or heading', () => {
-    const f = fixture('./first.md');
-    f.runTimers(120);
-    const first = f.messages.at(-1);
-    f.setUrl('./second.md');
-    assert.equal(f.receive({ ...first, allowed: true }), false);
-    f.runTimers(120);
-    f.reply();
-    assert.equal(f.button.disabled, false);
-    f.setUrl('#heading');
-    f.runTimers(5000);
-    assert.equal(f.button.disabled, false);
-    assert.equal(f.status.hidden, true);
-    f.setUrl('command:unsafe');
-    f.runTimers(5000);
-    assert.equal(f.button.disabled, true);
-    assert.match(f.status.textContent, /cannot be opened/);
-});
-
-test('validation timeouts fail closed with an explanation and closing discards late results', () => {
-    const f = fixture('./notes.md');
-    f.runTimers(120);
-    f.runTimers(5000);
-    assert.equal(f.button.disabled, true);
-    assert.match(f.status.textContent, /Could not check this link/);
-    f.reset();
-    assert.equal(f.reply(), false);
-});
-
-test('returning from Settings refreshes a permission check that could not run while the editor was inactive', () => {
-    const f = fixture('./notes.md');
-    f.runTimers(120);
-    f.runTimers(5000);
-    const focus = f.popover.ownerDocument.createEvent('Event');
-    focus.initEvent('focus', false, false);
-    f.popover.ownerDocument.defaultView.dispatchEvent(focus);
-    assert.match(f.status.textContent, /Checking link access/);
-    f.runTimers(120);
-    f.reply();
-    assert.equal(f.button.disabled, false);
+    assert.equal(f.messages.length, 0);
+    f.open();
+    assert.equal(f.opened, 1);
 });

@@ -2420,7 +2420,6 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                             });
                         }
                         break;
-                    case 'checkLinkOpen':
                     case 'openLink':
                         if (
                             typeof message.url === 'string' &&
@@ -2428,26 +2427,12 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                             this.webviewPanels.get(documentKey) === webviewPanel &&
                             webviewPanel.active
                         ) {
-                            if (message.type === 'checkLinkOpen' && (
-                                typeof message.requestId !== 'string' ||
-                                !/^link-open-\d{1,16}-\d{1,10}$/.test(message.requestId)
-                            )) {
-                                break;
-                            }
                             const target = await this.resolveLinkOpenTarget(message.url, document);
                             if (editorDisposed || !webviewPanel.active ||
                                 this.webviewPanels.get(documentKey) !== webviewPanel) {
                                 break;
                             }
-                            if (message.type === 'checkLinkOpen') {
-                                void webviewPanel.webview.postMessage({
-                                    type: 'linkOpenState',
-                                    requestId: message.requestId,
-                                    url: message.url,
-                                    allowed: target.uri !== null,
-                                    message: target.uri === null ? target.message : '',
-                                });
-                            } else if (target.uri === null) {
+                            if (target.uri === null) {
                                 void vscode.window.showErrorMessage(target.message);
                             } else {
                                 try {
