@@ -6,6 +6,18 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [2.6.2] - 2026-12-03
+
+### Changed
+- Use GPU (Metal) for local Whisper transcription on macOS with automatic CPU fallback, rebuilding older cached macOS runtimes.
+- Show the first live transcription update after 2 seconds (including after resuming from pause), followed by updates every 4 seconds.
+
+### Security
+- Harden URI, CSS, DOM, SVG, export, and local transcription runtime/process security.
+
+### Fixed
+- Fix editor, export, and transcription edge-case bugs.
+
 ## [2.6.1] - 2026-12-03
 
 ### Added
