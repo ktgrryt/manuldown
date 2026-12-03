@@ -49,8 +49,8 @@ Markdown patterns such as `# Heading`, `**bold**`, `*italic*`, `- item`, and `1.
 
 In desktop VS Code, open the **Transcription** panel from the toolbar microphone, `Cmd+Alt+R` / `Ctrl+Alt+R`, or `/record`, and choose **Microphone**, **System audio**, or **Microphone + system audio**.
 
-- **Offline model**: Downloads the CPU runtime and **base** model on first use (SHA-256 verified), then transcribes offline. Change models (`tiny`–`medium`) or manage the cache via `manulDown.transcription.model`.
-- **Live transcript**: Updates roughly every 4 seconds and labels **Mic** / **System** separately when recording both inputs. Pause, resume, or stop from the panel or Command Palette (one recording per window).
+- **Offline model**: Downloads the runtime and **base** model on first use (SHA-256 verified), then transcribes offline. On macOS the GPU (Metal) does the work, which keeps the CPU nearly idle, and it falls back to the CPU on a Mac with no usable GPU; Windows and Linux use the CPU. Change models (`tiny`–`medium`) or manage the cache via `manulDown.transcription.model`.
+- **Live transcript**: The first words appear after about 2 seconds, so you can tell it is listening; after that it updates roughly every 4 seconds. It labels **Mic** / **System** separately when recording both inputs. Pause, resume, or stop from the panel or Command Palette (one recording per window).
 - **Copy & history**: Select utterances to copy, or view and discard past recordings from **Recording history**. Completed transcripts auto-save to `manulDown.transcription.directory` (default: `transcripts/${documentName}/YYYYMMDD-HHmmss.md`; toggle via `manulDown.transcription.autoSave`).
 
 | Platform | Requirements |

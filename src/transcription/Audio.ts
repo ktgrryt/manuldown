@@ -1,6 +1,10 @@
 export const sampleRate = 16000;
 const frameBytes = 640; // 20 ms, signed 16-bit mono
-const step = 200; // 4 seconds
+const step = 200; // 4 seconds between updates
+// The first update after the input starts (or starts again after a pause) comes
+// sooner, so that someone who has just pressed record sees words appear and
+// knows it is really listening. The updates after it are `step` apart.
+const firstStep = 100; // 2 seconds
 export interface AudioWindow { startMs: number; endMs: number; final: boolean; pcm: Buffer; }
 
 // Pending audio is decoded again with more right-hand context. Only commit at
@@ -9,7 +13,7 @@ export class AudioWindows {
     private frames: Buffer[] = [];
     private energy: number[] = [];
     private remainder: Buffer = Buffer.alloc(0);
-    private untilUpdate = step;
+    private untilUpdate = firstStep;
     private startSample = 0;
     private bytes = 0;
     constructor(private emit: (window: AudioWindow) => void) {}
@@ -66,7 +70,8 @@ export class AudioWindows {
         if (size) { this.append(this.remainder.subarray(0, size)); }
         this.remainder = Buffer.alloc(0);
         if (this.frames.length) { this.output(this.frames.length, true); }
-        this.untilUpdate = step;
+        // Recording may resume after this (pause), and then the first update is quick again.
+        this.untilUpdate = firstStep;
     }
 }
 

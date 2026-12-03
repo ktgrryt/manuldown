@@ -49,8 +49,8 @@ ManulDownは、Markdownの表示結果を見ながら編集できるVSCode拡張
 
 デスクトップ版VS Codeでツールバーのマイク、`Cmd+Alt+R` / `Ctrl+Alt+R`、または `/record` から **Transcription** パネルを開き、**Microphone**（マイク）・**System audio**（PC内部音声）・**Microphone + system audio**（両方）を選んで録音します。
 
-- **オフラインモデル**: 初回にCPU用ランタイムと既定の **base** モデルを取得（SHA-256検証済み）し、以降はオフラインで動作します。モデルの切り替え（`tiny`〜`medium`）やキャッシュ管理は `manulDown.transcription.model` から行えます。
-- **リアルタイム認識**: 約4秒ごとに発話を表示し、両方選択時は **Mic** / **System** を分けて記録します。一時停止・再開・停止はパネルやコマンドパレットから操作できます（同時録音はウィンドウごとに1件）。
+- **オフラインモデル**: 初回にランタイムと既定の **base** モデルを取得（SHA-256検証済み）し、以降はオフラインで動作します。macOSではGPU（Metal）が処理するためCPUはほとんど使わず、GPUを使えないMacではCPUに切り替わります（WindowsとLinuxはCPU）。モデルの切り替え（`tiny`〜`medium`）やキャッシュ管理は `manulDown.transcription.model` から行えます。
+- **リアルタイム認識**: 録音を始めて約2秒で最初の言葉が表示され（録音できているかすぐ分かります）、以降は約4秒ごとに更新します。両方選択時は **Mic** / **System** を分けて記録します。一時停止・再開・停止はパネルやコマンドパレットから操作できます（同時録音はウィンドウごとに1件）。
 - **コピーと履歴**: 発言を選択してコピーできるほか、**Recording history** から過去の記録を参照・削除できます。終了した録音は `manulDown.transcription.directory`（既定: `transcripts/${documentName}/YYYYMMDD-HHmmss.md`）に自動保存されます（`manulDown.transcription.autoSave` で切り替え可能）。
 
 | 環境 | 動作条件 |

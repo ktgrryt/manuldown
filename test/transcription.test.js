@@ -18,7 +18,7 @@ const {
     transcriptText,
 } = require('../out/transcription/Sessions');
 const { Recording } = require('../out/transcription/Recording');
-const { Assets, trustedDownload } = require('../out/transcription/Assets');
+const { Assets, trustedDownload, writeRuntimeManifest } = require('../out/transcription/Assets');
 
 const draft = document => ({ id: randomUUID(), document, created: Date.now(), elapsedMs: 0,
     source: 'mic', model: 'base', completed: false, entries: [] });
@@ -41,7 +41,8 @@ test('continuous speech is visible before stop and every input sample belongs to
     // Exercise split Int16 samples and 20 ms frames at pipe boundaries.
     for (let i = 0; i < source.length; i += 2503) stream.push(source.subarray(i, i + 2503));
     assert.equal(jobs[0].final, false);
-    assert.equal(jobs[0].endMs, 4000);
+    assert.equal(jobs[0].endMs, 2000);
+    assert.equal(jobs[1].endMs, 6000);
     assert.ok(jobs.some(job => job.final));
     stream.flush();
     assert.equal(stream.elapsedMs, 17531);
@@ -50,14 +51,59 @@ test('continuous speech is visible before stop and every input sample belongs to
     assert.equal(finals.at(-1).endMs, 17531);
 });
 
+test('the first words appear after 2 seconds, then the text is updated every 4 seconds', () => {
+    const jobs = [];
+    const stream = new AudioWindows(job => jobs.push(job));
+    const second = tone(1000);
+    const until = seconds => { while (stream.elapsedMs < seconds * 1000) stream.push(second); };
+    until(1);
+    assert.equal(jobs.length, 0, 'nothing in the first second');
+    until(2);
+    // 2 s of speech: the quick first update, a partial that starts at 0.
+    assert.deepEqual(jobs.map(j => [j.startMs, j.endMs, j.final]), [[0, 2000, false]]);
+    until(5);
+    assert.equal(jobs.length, 1, 'nothing between 2 s and 6 s');
+    until(6);
+    assert.deepEqual(jobs.map(j => j.endMs), [2000, 6000]);
+    until(9);
+    assert.deepEqual(jobs.map(j => j.endMs), [2000, 6000]);
+    until(10);
+    assert.deepEqual(jobs.map(j => j.endMs), [2000, 6000, 10000]);
+    assert.ok(jobs.every(j => j.startMs === 0 && !j.final), 'one growing partial, never committed early');
+});
+
+test('the quick first update is for the start of an input only, not for every pause of speech', () => {
+    const jobs = [];
+    const stream = new AudioWindows(job => jobs.push(job));
+    stream.push(Buffer.concat([tone(1500), Buffer.alloc(500 * 32)]));
+    // The first update is at 2 s, and it finds a pause long enough to commit.
+    assert.deepEqual(jobs.map(j => [j.startMs, j.endMs, j.final]), [[0, 2000, true]]);
+    stream.push(tone(3000));
+    assert.equal(jobs.length, 1, 'the next update is 4 s after the first, not 2');
+    stream.push(tone(1000));
+    assert.deepEqual(jobs.map(j => [j.startMs, j.endMs, j.final]), [[0, 2000, true], [2000, 6000, false]]);
+});
+
+test('after a pause the first update is quick again', () => {
+    const jobs = [];
+    const stream = new AudioWindows(job => jobs.push(job));
+    stream.push(tone(5000));
+    stream.flush();
+    jobs.length = 0;
+    stream.push(tone(1900));
+    assert.equal(jobs.length, 0);
+    stream.push(tone(100));
+    assert.deepEqual(jobs.map(j => [j.startMs, j.endMs, j.final]), [[5000, 7000, false]]);
+});
+
 test('a quiet boundary finalizes speech, silence advances the timeline and tail WAV is padded just for inference', () => {
     const jobs = [];
     const stream = new AudioWindows(job => jobs.push(job));
-    stream.push(Buffer.alloc(4000 * 32));
+    stream.push(Buffer.alloc(2000 * 32));
     stream.push(Buffer.concat([tone(3500), Buffer.alloc(500 * 32)]));
     stream.push(tone(120));
     stream.flush();
-    assert.deepEqual(jobs.map(j => [j.startMs, j.endMs, j.final]), [[4000, 8000, true], [8000, 8120, true]]);
+    assert.deepEqual(jobs.map(j => [j.startMs, j.endMs, j.final]), [[2000, 6000, true], [6000, 6120, true]]);
     const wav = wave(jobs[1].pcm);
     assert.equal(wav.readUInt32LE(24), 16000);
     assert.equal(wav.readUInt32LE(40), 32000);
@@ -107,6 +153,8 @@ test('stereo capture preserves both inputs through partial recognition, pause, r
         async decode(pcm) {
             if (pcm.equals(mic)) return 'local';
             if (pcm.equals(system)) return 'remote';
+            // The quick first update (the first 2 s of each input); the final window replaces it.
+            if (pcm.length === 2000 * 32) return 'quick';
             assert.deepEqual(pcm, tone(500));
             return 'remote after pause';
         },
@@ -971,4 +1019,50 @@ test('workspace transcript files round-trip metadata, handle filename collisions
     await fs.writeFile(path.join(store.directory('file:///ok.md'), `${randomUUID()}.json`), '{corrupt');
     const loaded = await store.history('file:///ok.md');
     assert.deepEqual(loaded.map(s => s.id), [valid.id]);
+});
+
+test('the macOS recognizer asks for the GPU (Metal), falls back to the CPU, and a recognizer built before that is not reused', async t => {
+    const cpp = await fs.readFile(path.join(__dirname, '../native/transcription/recognize.cpp'), 'utf8');
+    const source = await fs.readFile(path.join(__dirname, '../src/transcription/Assets.ts'), 'utf8');
+    // The first attempt uses the GPU; only a failed start is retried without it (a machine with no usable Metal).
+    const first = cpp.indexOf('whisper_init_from_file_with_params');
+    const retry = cpp.indexOf('whisper_init_from_file_with_params', first + 1);
+    assert.ok(first > 0 && retry > first, 'the context is created twice: once with the GPU, once as a retry');
+    assert.match(cpp.slice(0, first), /options\.use_gpu = true;/);
+    assert.match(cpp.slice(first, retry + 40), /if \(!context\)\s*\{[^}]*?options\.use_gpu = false;\s*context = whisper_init_from_file_with_params/);
+    assert.equal(cpp.split('use_gpu = true').length - 1, 1);
+
+    // The folder of a recognizer built with the old setting must not be taken for the new one.
+    const release = /const release = '([^']+)'/.exec(source)[1];
+    const root = await temp(t);
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    const arch = Object.getOwnPropertyDescriptor(process, 'arch');
+    const place = async version => {
+        const dir = path.join(root, 'runtime', `${release}-${version}-darwin-arm64`);
+        await fs.mkdir(dir, { recursive: true });
+        await fs.writeFile(path.join(dir, 'recognize'), '');
+        await fs.writeFile(path.join(dir, 'capture'), '');
+        return dir;
+    };
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    Object.defineProperty(process, 'arch', { value: 'arm64' });
+    try {
+        const assets = new Assets(root, '');
+        const aborted = AbortSignal.abort();
+        // The runtime requires a valid SHA-256 manifest, and older captureVersion folders must not be reused.
+        for (const old of [1, 2, 3, 4]) {
+            const oldDir = await place(old);
+            await writeRuntimeManifest(oldDir);
+        }
+        // Nothing but old folders: it has to prepare a new one (here the attempt is cancelled before any download).
+        await assert.rejects(assets.runtime(aborted, () => {}));
+        const current = await place(5);
+        await writeRuntimeManifest(current);
+        const found = await assets.runtime(new AbortController().signal, () => {});
+        assert.equal(found.executable, path.join(current, 'recognize'));
+        assert.equal(found.capture, path.join(current, 'capture'));
+    } finally {
+        Object.defineProperty(process, 'platform', platform);
+        Object.defineProperty(process, 'arch', arch);
+    }
 });
