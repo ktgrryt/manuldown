@@ -24,8 +24,11 @@ export async function exportWord(
         // 15 twips per CSS pixel. Leave a line of room below a full-page inline drawing.
         const width = Math.floor((page.WIDTH - 2 * margin) / 15);
         const height = Math.floor((page.HEIGHT - 2 * margin) / 15) - 24;
+        const isLocalDesktop = !vscode.env?.remoteName &&
+            (vscode.env?.uiKind === undefined || vscode.env.uiKind === vscode.UIKind.Desktop);
         const images = await embedWordFigures(figures, mediaRoot,
-            figures.length ? readApplicationPdfBrowserPath(vscode.workspace.getConfiguration('manulDown')) : '', width, height, warnings);
+            figures.length ? readApplicationPdfBrowserPath(vscode.workspace.getConfiguration('manulDown')) : '',
+            width, height, warnings, { allowBrowser: isLocalDesktop });
         for (const image of Array.from<any>(root.querySelectorAll('td img, th img'))) {
             // Markdown tables have equal-width columns. The importer resolves percentage
             // image widths against the page, so give it the actual cell's inner width.

@@ -28,6 +28,7 @@ const markdownExtensions = ['md', 'mkd', 'mkdn', 'mdwn', 'mdown', 'markdown', 'm
 const markdownReaderPattern = `**/*.{${markdownExtensions.map(extension =>
     [...extension].map(character => `[${character}${character.toUpperCase()}]`).join('')).join(',')}}`;
 const markdownReaderExtension = new RegExp(`\\.(?:${markdownExtensions.join('|')})$`, 'i');
+const markdownExcludePattern = '**/{.git,.hg,.svn,node_modules,.vscode-test}/**';
 
 function key(uri: vscode.Uri): string {
     const value = uri.with({ query: '', fragment: '' }).toString();
@@ -521,7 +522,7 @@ export class MarkdownImageMover {
         Promise<Map<string, Set<string>> | undefined> {
         const readers = new Map<string, Set<string>>();
         try {
-            const found = await vscode.workspace.findFiles(markdownReaderPattern, null,
+            const found = await vscode.workspace.findFiles(markdownReaderPattern, markdownExcludePattern,
                 maxSharedDocuments + 1, token);
             if (found.length > maxSharedDocuments || token.isCancellationRequested) {
                 return undefined;

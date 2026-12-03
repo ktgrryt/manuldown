@@ -105,11 +105,12 @@ export async function buildPdfContent(
             source: sourceBlock,
         });
     }
-    // Attributes used for Markdown round-tripping are unnecessary in the PDF.
+    // Attributes used for Markdown round-tripping are unnecessary in exported HTML/PDF.
     for (const node of Array.from<any>(root.querySelectorAll('*'))) {
         for (const attribute of Array.from<any>(node.attributes)) {
             if (/^on/i.test(attribute.name) || attribute.name === 'contenteditable' ||
-                attribute.name === 'tabindex' || /^(?:data-mdw-opaque-source|data-mdw-footnote-source)$/.test(attribute.name)) {
+                attribute.name === 'tabindex' ||
+                /^(?:data-mdw-opaque-source|data-mdw-footnote-source|data-mdw-callout-source|data-mdw-callout-header|data-mdw-callout-footer)$/.test(attribute.name)) {
                 node.removeAttribute(attribute.name);
             }
         }

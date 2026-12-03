@@ -42,10 +42,12 @@ async function hashFileSha256(filePath: string, signal?: AbortSignal): Promise<s
     return hash.digest('hex');
 }
 
-async function collectRuntimeFiles(
+async function collectRuntimeEntries(
     rootDir: string,
+    realRoot: string,
     currentDir: string,
-    entries: Record<string, string>,
+    files: Record<string, string>,
+    symlinks: Record<string, string>,
     signal?: AbortSignal
 ): Promise<void> {
     const dirEntries = await fs.readdir(currentDir, { withFileTypes: true });
@@ -56,29 +58,44 @@ async function collectRuntimeFiles(
         const fullPath = path.join(currentDir, entry.name);
         const relPath = path.relative(rootDir, fullPath).replace(/\\/g, '/');
         if (!relPath || relPath === '..' || relPath.startsWith('../') || path.posix.isAbsolute(relPath)) {
-            continue;
+            throw new Error('Runtime directory contains an invalid path.');
         }
         if (entry.isSymbolicLink()) {
             // Allow only internal framework symlinks that resolve inside the runtime root.
-            const [realTarget, realRoot] = await Promise.all([fs.realpath(fullPath), fs.realpath(rootDir)]);
+            const realTarget = await fs.realpath(fullPath);
             const relTarget = path.relative(realRoot, realTarget);
             if (!relTarget || relTarget === '..' || relTarget.startsWith(`..${path.sep}`) || path.isAbsolute(relTarget)) {
                 throw new Error('Runtime directory contains an unsafe symbolic link.');
             }
+            symlinks[relPath] = relTarget.replace(/\\/g, '/');
             continue;
         }
         if (entry.isDirectory()) {
-            await collectRuntimeFiles(rootDir, fullPath, entries, signal);
+            const realDir = await fs.realpath(fullPath);
+            const relDir = path.relative(realRoot, realDir);
+            if (!relDir || relDir === '..' || relDir.startsWith(`..${path.sep}`) || path.isAbsolute(relDir)) {
+                throw new Error('Runtime directory contains an escaping subdirectory.');
+            }
+            await collectRuntimeEntries(rootDir, realRoot, fullPath, files, symlinks, signal);
         } else if (entry.isFile()) {
-            entries[relPath] = await hashFileSha256(fullPath, signal);
+            const realFile = await fs.realpath(fullPath);
+            const relFile = path.relative(realRoot, realFile);
+            if (!relFile || relFile === '..' || relFile.startsWith(`..${path.sep}`) || path.isAbsolute(relFile)) {
+                throw new Error('Runtime directory contains an escaping file.');
+            }
+            files[relPath] = await hashFileSha256(fullPath, signal);
+        } else {
+            throw new Error('Runtime directory contains an unsupported entry.');
         }
     }
 }
 
 export async function writeRuntimeManifest(rootDir: string, signal?: AbortSignal): Promise<Record<string, string>> {
+    const realRoot = await fs.realpath(rootDir);
     const files: Record<string, string> = {};
-    await collectRuntimeFiles(rootDir, rootDir, files, signal);
-    const payload = JSON.stringify({ version: 1, files }, null, 2);
+    const symlinks: Record<string, string> = {};
+    await collectRuntimeEntries(rootDir, realRoot, rootDir, files, symlinks, signal);
+    const payload = JSON.stringify({ version: 1, files, symlinks }, null, 2);
     const manifestPath = path.join(rootDir, RUNTIME_MANIFEST_NAME);
     const handle = await fs.open(manifestPath, 'w', 0o600);
     try {
@@ -96,8 +113,14 @@ export async function verifyRuntimeManifest(
     signal?: AbortSignal
 ): Promise<boolean> {
     const manifestPath = path.join(rootDir, RUNTIME_MANIFEST_NAME);
-    let parsed: { version?: unknown; files?: unknown };
+    let parsed: { version?: unknown; files?: unknown; symlinks?: unknown };
+    let realRoot: string;
     try {
+        const rootStat = await fs.lstat(rootDir);
+        if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+            return false;
+        }
+        realRoot = await fs.realpath(rootDir);
         const stat = await fs.lstat(manifestPath);
         if (stat.isSymbolicLink() || !stat.isFile()) {
             return false;
@@ -109,7 +132,14 @@ export async function verifyRuntimeManifest(
     if (!parsed || parsed.version !== 1 || !parsed.files || typeof parsed.files !== 'object' || Array.isArray(parsed.files)) {
         return false;
     }
+    if (
+        parsed.symlinks !== undefined &&
+        (!parsed.symlinks || typeof parsed.symlinks !== 'object' || Array.isArray(parsed.symlinks))
+    ) {
+        return false;
+    }
     const manifestFiles = parsed.files as Record<string, unknown>;
+    const manifestSymlinks = (parsed.symlinks ?? {}) as Record<string, unknown>;
     const normalizedRequired = requiredRelativePaths.map(item => item.replace(/\\/g, '/'));
     for (const required of normalizedRequired) {
         if (!Object.prototype.hasOwnProperty.call(manifestFiles, required)) {
@@ -120,32 +150,47 @@ export async function verifyRuntimeManifest(
     if (entries.length === 0) {
         return false;
     }
+    const isValidRelative = (relPath: string): boolean => Boolean(
+        relPath &&
+        !relPath.includes('\\') &&
+        !path.posix.isAbsolute(relPath) &&
+        !relPath.split('/').some(seg => !seg || seg === '.' || seg === '..')
+    );
     for (const [relPath, expectedHash] of entries) {
-        if (
-            typeof expectedHash !== 'string' ||
-            !SHA256_HEX_PATTERN.test(expectedHash) ||
-            !relPath ||
-            relPath.includes('\\') ||
-            path.posix.isAbsolute(relPath) ||
-            relPath.split('/').some(seg => !seg || seg === '.' || seg === '..')
-        ) {
+        if (typeof expectedHash !== 'string' || !SHA256_HEX_PATTERN.test(expectedHash) || !isValidRelative(relPath)) {
             return false;
         }
-        const fullPath = path.resolve(rootDir, relPath);
-        const relCheck = path.relative(rootDir, fullPath);
-        if (!relCheck || relCheck === '..' || relCheck.startsWith(`..${path.sep}`) || path.isAbsolute(relCheck)) {
+    }
+    const symlinkEntries = Object.entries(manifestSymlinks);
+    for (const [relPath, expectedTarget] of symlinkEntries) {
+        if (typeof expectedTarget !== 'string' || !isValidRelative(relPath) || !isValidRelative(expectedTarget)) {
             return false;
         }
-        try {
-            const stat = await fs.lstat(fullPath);
-            if (stat.isSymbolicLink() || !stat.isFile()) {
-                return false;
-            }
-            const actualHash = await hashFileSha256(fullPath, signal);
-            if (actualHash !== expectedHash) {
-                return false;
-            }
-        } catch {
+    }
+    // Walk the actual runtime tree so unexpected sideloaded files (e.g. extra DLL/.so/.dylib),
+    // intermediate directory symlinks, or retargeted framework symlinks cannot bypass verification.
+    const actualFiles: Record<string, string> = {};
+    const actualSymlinks: Record<string, string> = {};
+    try {
+        await collectRuntimeEntries(rootDir, realRoot, rootDir, actualFiles, actualSymlinks, signal);
+    } catch {
+        return false;
+    }
+    const actualFileKeys = Object.keys(actualFiles);
+    if (actualFileKeys.length !== entries.length) {
+        return false;
+    }
+    for (const [relPath, expectedHash] of entries) {
+        if (!Object.prototype.hasOwnProperty.call(actualFiles, relPath) || actualFiles[relPath] !== expectedHash) {
+            return false;
+        }
+    }
+    const actualSymlinkKeys = Object.keys(actualSymlinks);
+    if (actualSymlinkKeys.length !== symlinkEntries.length) {
+        return false;
+    }
+    for (const [relPath, expectedTarget] of symlinkEntries) {
+        if (!Object.prototype.hasOwnProperty.call(actualSymlinks, relPath) || actualSymlinks[relPath] !== expectedTarget) {
             return false;
         }
     }

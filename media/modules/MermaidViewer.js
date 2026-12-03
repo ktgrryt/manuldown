@@ -15,6 +15,47 @@ const VIEWER_FORBIDDEN_ATTRS = new Set([
     'cite', 'archive',
 ]);
 
+const VIEWER_CSS_PRESENTATION_ATTRS = new Set([
+    'fill', 'stroke', 'filter', 'clip-path', 'mask',
+    'marker', 'marker-start', 'marker-mid', 'marker-end',
+    'color', 'stop-color', 'flood-color', 'lighting-color',
+    'background-image',
+]);
+
+function replaceViewerCssFunctionCalls(cssText, pattern, replacement) {
+    let result = '';
+    let lastIndex = 0;
+    pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(cssText)) !== null) {
+        result += cssText.slice(lastIndex, match.index);
+        let depth = 1;
+        let i = pattern.lastIndex;
+        let quote = '';
+        while (i < cssText.length && depth > 0) {
+            const ch = cssText[i];
+            if (quote) {
+                if (ch === '\\' && i + 1 < cssText.length) {
+                    i += 2;
+                    continue;
+                }
+                if (ch === quote) quote = '';
+            } else if (ch === '"' || ch === '\'') {
+                quote = ch;
+            } else if (ch === '(') {
+                depth++;
+            } else if (ch === ')') {
+                depth--;
+            }
+            i++;
+        }
+        result += replacement;
+        lastIndex = i;
+        pattern.lastIndex = i;
+    }
+    return lastIndex === 0 ? cssText : result + cssText.slice(lastIndex);
+}
+
 function sanitizeViewerCssText(cssText) {
     let sanitized = String(cssText || '').replace(/\/\*[\s\S]*?\*\//g, '');
     if (sanitized.includes('\\')) {
@@ -25,17 +66,18 @@ function sanitizeViewerCssText(cssText) {
             }
             return lit || '';
         });
-        if (/@import\b|url\s*\(|expression\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(decoded)) {
+        if (/@import\b|url\s*\(|(?:(?:-webkit-)?image-set|image)\s*\(|expression\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(decoded)) {
             sanitized = decoded;
         }
     }
-    return sanitized
+    sanitized = sanitized
         .replace(/@import\b[\s\S]*?(?:;|$)/gi, '')
         .replace(/url\s*\(([^)]*)\)/gi, (_m, rawArg) => {
             const cleaned = String(rawArg || '').trim().replace(/^['"]|['"]$/g, '').trim();
             return /^#[A-Za-z0-9_.:-]+$/.test(cleaned) ? `url(${cleaned})` : 'none';
-        })
-        .replace(/expression\s*\([^)]*\)/gi, 'none')
+        });
+    sanitized = replaceViewerCssFunctionCalls(sanitized, /(?:(?:-webkit-)?image-set|image|expression)\s*\(/gi, 'none');
+    return sanitized
         .replace(/(?:-moz-binding|behavior)\s*:[^;{}]+/gi, '')
         .replace(/javascript\s*:/gi, '');
 }
@@ -248,6 +290,13 @@ export class MermaidViewer {
                     const cleaned = replaceIds(sanitizeViewerCssText(attribute.value));
                     if (cleaned.trim()) node.setAttribute(attribute.name, cleaned);
                     else node.removeAttribute(attribute.name);
+                } else if (
+                    VIEWER_CSS_PRESENTATION_ATTRS.has(lowerName) ||
+                    String(attribute.value || '').includes('\\') ||
+                    /url\s*\(|(?:(?:-webkit-)?image-set|image)\s*\(|javascript\s*:|expression\s*\(/i.test(String(attribute.value || ''))
+                ) {
+                    const cleaned = replaceIds(sanitizeViewerCssText(attribute.value));
+                    node.setAttribute(attribute.name, cleaned);
                 } else if (attribute.name === 'id') {
                     const mapped = ids.get(attribute.value);
                     if (mapped) node.id = mapped;

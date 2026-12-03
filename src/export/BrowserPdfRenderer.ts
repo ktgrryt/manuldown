@@ -144,7 +144,9 @@ export async function findPdfBrowser(configuredPath = ''): Promise<string> {
     ] : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium',
         '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge', '/opt/google/chrome/chrome', '/snap/bin/chromium'];
     for (const candidate of candidates) {
-        if (!path.isAbsolute(candidate)) { continue; }
+        if (!path.isAbsolute(candidate) || /^\\\\|^\/\//.test(candidate) || /[\u0000-\u001f\u007f]/.test(candidate)) {
+            continue;
+        }
         try {
             if ((await fs.stat(candidate)).isFile()) { return candidate; }
         } catch { /* Try the next installed browser. */ }

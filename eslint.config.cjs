@@ -16,11 +16,11 @@ module.exports = [
       "@typescript-eslint": tsPlugin,
     },
     rules: {
-      "@typescript-eslint/naming-convention": "warn",
-      "curly": "warn",
-      "eqeqeq": "warn",
-      "no-throw-literal": "warn",
-      "semi": "warn",
+      "@typescript-eslint/naming-convention": "error",
+      "curly": "error",
+      "eqeqeq": "error",
+      "no-throw-literal": "error",
+      "semi": "error",
     },
   },
   {

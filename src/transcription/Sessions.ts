@@ -1,6 +1,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
+import { fileURLToPath } from 'url';
 import { Model, models } from './Assets';
 import { InputSource, Source } from './Processes';
 import { isNativePathWithinDirectory } from '../utils/workspaceLinks';
@@ -143,7 +144,7 @@ function parseUtterances(body: string, sessionId: string, sessionSource: Source,
 export function parseTranscriptRecord(
     content: string,
     filePath: string,
-    options: { workspace?: string; documentUriForRelative?: (relativePath: string) => string } = {}
+    options: { workspace?: string; boundaryDir?: string; documentUriForRelative?: (relativePath: string) => string } = {}
 ): Session | undefined {
     const normalized = content.replace(/\r\n?/g, '\n');
     if (!normalized.startsWith('---\n')) { return undefined; }
@@ -192,7 +193,9 @@ export function parseTranscriptRecord(
                     !parsedUri.hostname &&
                     !/[\u0000-\u001f\u007f]/.test(documentPath)
                 ) {
-                    document = parsedUri.href;
+                    if (!options.boundaryDir || isNativePathWithinDirectory(fileURLToPath(parsedUri), options.boundaryDir)) {
+                        document = parsedUri.href;
+                    }
                 }
             } catch {
                 // Reject malformed or unsupported document URI schemes.
@@ -454,6 +457,7 @@ export async function scanWorkspaceTranscripts(
             const content = await fs.readFile(filePath, 'utf8');
             const parsed = parseTranscriptRecord(content, filePath, {
                 workspace: options.workspace,
+                boundaryDir: canonicalRoot,
                 documentUriForRelative: options.documentUriForRelative,
             });
             if (parsed) { sessions.push(parsed); }

@@ -750,11 +750,19 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
     function isWebviewResourceUrl(urlLike) {
         const raw = String(urlLike || '').trim();
         if (!raw) return false;
-        if (raw.includes('vscode-resource') || raw.includes('vscode-webview-resource')) {
+        if (/^(?:vscode-resource|vscode-webview-resource):/i.test(raw)) {
             return true;
         }
+        if (!hasExplicitScheme(raw)) {
+            return false;
+        }
         try {
-            return isInternalWebviewCdnUrl(new URL(raw, window.location.href));
+            const parsed = new URL(raw);
+            const protocol = parsed.protocol.toLowerCase();
+            if (protocol === 'vscode-resource:' || protocol === 'vscode-webview-resource:') {
+                return true;
+            }
+            return isInternalWebviewCdnUrl(parsed);
         } catch (_error) {
             return false;
         }
@@ -788,7 +796,34 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         }
         if (/^https?:\/\//i.test(src)) {
             if (/^https:\/\//i.test(src) && settingsState.allowRemoteImages && remoteImagesPermittedByCsp) {
-                return { kind: 'direct', src, original: src };
+                try {
+                    const parsed = new URL(src);
+                    const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+                    const isLocalOrPrivateHost = (
+                        !host ||
+                        parsed.username ||
+                        parsed.password ||
+                        host === 'localhost' ||
+                        host.endsWith('.localhost') ||
+                        host.endsWith('.local') ||
+                        host === '::1' ||
+                        host === '::' ||
+                        /^0\./.test(host) ||
+                        /^127\./.test(host) ||
+                        /^10\./.test(host) ||
+                        /^169\.254\./.test(host) ||
+                        /^192\.168\./.test(host) ||
+                        /^172\.(?:1[6-9]|2\d|3[01])\./.test(host) ||
+                        /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
+                        /^(?:fc|fd|fe[89ab])[0-9a-f]{0,2}:/i.test(host) ||
+                        /^::ffff:/i.test(host)
+                    );
+                    if (!isLocalOrPrivateHost) {
+                        return { kind: 'direct', src, original: src };
+                    }
+                } catch (_error) {
+                    // Fall through to blocked-remote for malformed URLs.
+                }
             }
             return { kind: 'blocked-remote', original: src };
         }
@@ -806,8 +841,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
 
         if (
             /^(?:data:|https?:\/\/)/i.test(trimmed) ||
-            trimmed.includes('vscode-resource') ||
-            trimmed.includes('vscode-webview-resource')
+            isWebviewResourceUrl(trimmed)
         ) {
             return;
         }

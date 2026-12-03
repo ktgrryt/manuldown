@@ -17,6 +17,49 @@ const MERMAID_FORBIDDEN_ATTRS = new Set([
     'cite', 'archive',
 ]);
 
+const MERMAID_CSS_PRESENTATION_ATTRS = new Set([
+    'fill', 'stroke', 'filter', 'clip-path', 'mask',
+    'marker', 'marker-start', 'marker-mid', 'marker-end',
+    'color', 'stop-color', 'flood-color', 'lighting-color',
+    'background-image',
+]);
+
+const MAX_MERMAID_PNG_PIXELS = 32 * 1024 * 1024;
+
+function replaceMermaidCssFunctionCalls(cssText, pattern, replacement) {
+    let result = '';
+    let lastIndex = 0;
+    pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(cssText)) !== null) {
+        result += cssText.slice(lastIndex, match.index);
+        let depth = 1;
+        let i = pattern.lastIndex;
+        let quote = '';
+        while (i < cssText.length && depth > 0) {
+            const ch = cssText[i];
+            if (quote) {
+                if (ch === '\\' && i + 1 < cssText.length) {
+                    i += 2;
+                    continue;
+                }
+                if (ch === quote) quote = '';
+            } else if (ch === '"' || ch === '\'') {
+                quote = ch;
+            } else if (ch === '(') {
+                depth++;
+            } else if (ch === ')') {
+                depth--;
+            }
+            i++;
+        }
+        result += replacement;
+        lastIndex = i;
+        pattern.lastIndex = i;
+    }
+    return lastIndex === 0 ? cssText : result + cssText.slice(lastIndex);
+}
+
 function decodeMermaidCssEscapes(cssText) {
     return String(cssText || '').replace(/\\([0-9a-f]{1,6})[\t\r\n\f ]?|\\([^\r\n\f])/gi, (_match, hex, literal) => {
         if (hex) {
@@ -34,7 +77,7 @@ function sanitizeMermaidCssText(cssText) {
     let sanitized = String(cssText || '').replace(/\/\*[\s\S]*?\*\//g, '');
     if (sanitized.includes('\\')) {
         const decoded = decodeMermaidCssEscapes(sanitized);
-        if (/@import\b|url\s*\(|expression\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(decoded)) {
+        if (/@import\b|url\s*\(|(?:(?:-webkit-)?image-set|image)\s*\(|expression\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(decoded)) {
             sanitized = decoded;
         }
     }
@@ -46,8 +89,9 @@ function sanitizeMermaidCssText(cssText) {
                 return `url(${cleaned})`;
             }
             return 'none';
-        })
-        .replace(/expression\s*\([^)]*\)/gi, 'none')
+        });
+    sanitized = replaceMermaidCssFunctionCalls(sanitized, /(?:(?:-webkit-)?image-set|image|expression)\s*\(/gi, 'none');
+    sanitized = sanitized
         .replace(/(?:-moz-binding|behavior)\s*:[^;{}]+/gi, '')
         .replace(/javascript\s*:/gi, '');
     return sanitized;
@@ -717,6 +761,13 @@ export class CodeBlockManager {
                     } else {
                         element.removeAttribute(attr.name);
                     }
+                } else if (
+                    MERMAID_CSS_PRESENTATION_ATTRS.has(lower) ||
+                    String(attr.value || '').includes('\\') ||
+                    /url\s*\(|(?:(?:-webkit-)?image-set|image)\s*\(|javascript\s*:|expression\s*\(/i.test(String(attr.value || ''))
+                ) {
+                    const cleanedVal = sanitizeMermaidCssText(attr.value);
+                    element.setAttribute(attr.name, cleanedVal);
                 }
             }
             if (tagName === 'style') {
@@ -858,6 +909,7 @@ export class CodeBlockManager {
             const parser = new DOMParser();
             const doc = parser.parseFromString(svgText, 'image/svg+xml');
             const svg = doc.documentElement;
+            this._sanitizeMermaidPreview(doc);
 
             const widthAttr = svg.getAttribute('width') || '';
             const heightAttr = svg.getAttribute('height') || '';
@@ -1338,10 +1390,18 @@ export class CodeBlockManager {
         const { width, height, svgText } = prepared;
         const img = new Image();
         img.onload = () => {
-            const ratio = window.devicePixelRatio || 1;
+            let ratio = window.devicePixelRatio || 1;
+            const rawPixels = Math.max(1, width * ratio) * Math.max(1, height * ratio);
+            if (rawPixels > MAX_MERMAID_PNG_PIXELS) {
+                ratio = Math.max(0.1, ratio * Math.sqrt(MAX_MERMAID_PNG_PIXELS / rawPixels));
+            }
             const canvas = document.createElement('canvas');
             canvas.width = Math.max(1, Math.floor(width * ratio));
             canvas.height = Math.max(1, Math.floor(height * ratio));
+            if (canvas.width * canvas.height > MAX_MERMAID_PNG_PIXELS) {
+                console.warn('Mermaid PNG dimensions exceed safe pixel cap');
+                return;
+            }
             const ctx = canvas.getContext('2d');
             if (!ctx) {
                 console.warn('Failed to get canvas context for PNG export');

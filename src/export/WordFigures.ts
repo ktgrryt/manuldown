@@ -77,8 +77,16 @@ async function renderFigures(
     } finally { await browser.dispose(); }
 }
 
+const MAX_WORD_FIGURES = 200;
+
 export async function embedWordFigures(
-    figures: WordFigure[], mediaRoot: string, browserPath: string, width: number, height: number, warnings: Set<string>,
+    figures: WordFigure[],
+    mediaRoot: string,
+    browserPath: string,
+    width: number,
+    height: number,
+    warnings: Set<string>,
+    options: { allowBrowser?: boolean } = {},
 ): Promise<Record<string, HtmlImage>> {
     const images: Record<string, HtmlImage> = {};
     if (!figures.length) { return images; }
@@ -89,11 +97,19 @@ export async function embedWordFigures(
         if (group) { group.push(figure); } else { groups.set(key, [figure]); }
     }
     const unique = [...groups.values()];
+    const renderTargets = unique.slice(0, MAX_WORD_FIGURES);
+    if (unique.length > MAX_WORD_FIGURES) {
+        warnings.add(`Rendered the first ${MAX_WORD_FIGURES} unique illustrations; remaining figures keep their source or alternative text.`);
+    }
     let rendered: (FigureImage | undefined)[] = [];
-    try {
-        rendered = await renderFigures(unique.map(group => group[0]), mediaRoot, browserPath, width, height);
-    } catch {
-        warnings.add('Some illustrations could not be rendered. Check the Chrome or Edge installation and the PDF Browser Path setting.');
+    if (options.allowBrowser === false) {
+        warnings.add('Illustration rendering requires local VS Code Desktop. Figures keep their source or alternative text.');
+    } else {
+        try {
+            rendered = await renderFigures(renderTargets.map(group => group[0]), mediaRoot, browserPath, width, height);
+        } catch {
+            warnings.add('Some illustrations could not be rendered. Check the Chrome or Edge installation and the PDF Browser Path setting.');
+        }
     }
     for (const [index, group] of unique.entries()) {
         const picture = rendered[index];

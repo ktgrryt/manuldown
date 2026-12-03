@@ -60,6 +60,42 @@ window.manulPdfReady = (async () => {
                     'ping', 'background', 'dynsrc', 'lowsrc', 'data', 'codebase',
                     'cite', 'archive',
                 ]);
+                const cssPresentationAttrs = new Set([
+                    'fill', 'stroke', 'filter', 'clip-path', 'mask',
+                    'marker', 'marker-start', 'marker-mid', 'marker-end',
+                    'color', 'stop-color', 'flood-color', 'lighting-color',
+                    'background-image',
+                ]);
+                const replaceCssCalls = (text, pattern, replacement) => {
+                    let result = '';
+                    let lastIndex = 0;
+                    pattern.lastIndex = 0;
+                    let match;
+                    while ((match = pattern.exec(text)) !== null) {
+                        result += text.slice(lastIndex, match.index);
+                        let depth = 1;
+                        let i = pattern.lastIndex;
+                        let quote = '';
+                        while (i < text.length && depth > 0) {
+                            const ch = text[i];
+                            if (quote) {
+                                if (ch === '\\' && i + 1 < text.length) { i += 2; continue; }
+                                if (ch === quote) quote = '';
+                            } else if (ch === '"' || ch === '\'') {
+                                quote = ch;
+                            } else if (ch === '(') {
+                                depth++;
+                            } else if (ch === ')') {
+                                depth--;
+                            }
+                            i++;
+                        }
+                        result += replacement;
+                        lastIndex = i;
+                        pattern.lastIndex = i;
+                    }
+                    return lastIndex === 0 ? text : result + text.slice(lastIndex);
+                };
                 const sanitizeCss = cssText => {
                     let sanitized = String(cssText || '').replace(/\/\*[\s\S]*?\*\//g, '');
                     if (sanitized.includes('\\')) {
@@ -70,17 +106,18 @@ window.manulPdfReady = (async () => {
                             }
                             return lit || '';
                         });
-                        if (/@import\b|url\s*\(|expression\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(decoded)) {
+                        if (/@import\b|url\s*\(|(?:(?:-webkit-)?image-set|image)\s*\(|expression\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(decoded)) {
                             sanitized = decoded;
                         }
                     }
-                    return sanitized
+                    sanitized = sanitized
                         .replace(/@import\b[\s\S]*?(?:;|$)/gi, '')
                         .replace(/url\s*\(([^)]*)\)/gi, (_m, rawArg) => {
                             const cleaned = String(rawArg || '').trim().replace(/^['"]|['"]$/g, '').trim();
                             return /^#[A-Za-z0-9_.:-]+$/.test(cleaned) ? `url(${cleaned})` : 'none';
-                        })
-                        .replace(/expression\s*\([^)]*\)/gi, 'none')
+                        });
+                    sanitized = replaceCssCalls(sanitized, /(?:(?:-webkit-)?image-set|image|expression)\s*\(/gi, 'none');
+                    return sanitized
                         .replace(/(?:-moz-binding|behavior)\s*:[^;{}]+/gi, '')
                         .replace(/javascript\s*:/gi, '');
                 };
@@ -103,6 +140,12 @@ window.manulPdfReady = (async () => {
                             const cleaned = sanitizeCss(attribute.value);
                             if (cleaned.trim()) element.setAttribute(attribute.name, cleaned);
                             else element.removeAttribute(attribute.name);
+                        } else if (
+                            cssPresentationAttrs.has(lowerName) ||
+                            String(attribute.value || '').includes('\\') ||
+                            /url\s*\(|(?:(?:-webkit-)?image-set|image)\s*\(|javascript\s*:|expression\s*\(/i.test(String(attribute.value || ''))
+                        ) {
+                            element.setAttribute(attribute.name, sanitizeCss(attribute.value));
                         }
                     }
                     if (tagName === 'style') {

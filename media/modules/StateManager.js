@@ -4,12 +4,20 @@
  * Undo/Redo履歴の管理と選択範囲の保存/復元を担当
  */
 
+const INLINE_DATA_URL_MIN_LENGTH = 256;
+const INLINE_DATA_URL_TOKEN_PREFIX = 'mdw-history-data-url://';
+const INLINE_DATA_URL_PATTERN = /data:image\/[a-z0-9.+-]+(?:;[^"'\s<>),;]*)*,[A-Za-z0-9+/=%_-]{256,}/gi;
+const INLINE_DATA_URL_TOKEN_PATTERN = /mdw-history-data-url:\/\/(\d+)/g;
+
 export class StateManager {
     constructor(editor, vscodeApi, options = {}) {
         this.editor = editor;
         this.vscodeApi = vscodeApi;
         this.undoStack = [];
         this.redoStack = [];
+        this.inlineDataUrlPool = new Map();
+        this.inlineDataUrlToToken = new Map();
+        this.nextInlineDataUrlId = 1;
         this.maxHistorySize = Number.isSafeInteger(options.maxHistorySize) && options.maxHistorySize > 0
             ? options.maxHistorySize
             : 100;
@@ -27,6 +35,59 @@ export class StateManager {
         this.pendingHistoryRestore = null;
         this.pendingSaveSelection = null;
         this.pendingChangeSelection = null;
+    }
+
+    internInlineDataUrls(html) {
+        const text = String(html || '');
+        if (text.length < INLINE_DATA_URL_MIN_LENGTH || !text.includes('data:image/')) {
+            return text;
+        }
+        return text.replace(INLINE_DATA_URL_PATTERN, (match) => {
+            let token = this.inlineDataUrlToToken.get(match);
+            if (!token) {
+                token = `${INLINE_DATA_URL_TOKEN_PREFIX}${this.nextInlineDataUrlId++}`;
+                this.inlineDataUrlToToken.set(match, token);
+                this.inlineDataUrlPool.set(token, match);
+            }
+            return token;
+        });
+    }
+
+    expandInlineDataUrls(html) {
+        const text = String(html || '');
+        if (!text.includes(INLINE_DATA_URL_TOKEN_PREFIX)) {
+            return text;
+        }
+        return text.replace(INLINE_DATA_URL_TOKEN_PATTERN, (match) => this.inlineDataUrlPool.get(match) ?? match);
+    }
+
+    pruneInlineDataUrlPool() {
+        if (this.inlineDataUrlPool.size === 0) return;
+        const referenced = new Set();
+        const scan = (html) => {
+            if (!html || !html.includes(INLINE_DATA_URL_TOKEN_PREFIX)) return;
+            INLINE_DATA_URL_TOKEN_PATTERN.lastIndex = 0;
+            let match;
+            while ((match = INLINE_DATA_URL_TOKEN_PATTERN.exec(html)) !== null) {
+                referenced.add(match[0]);
+            }
+        };
+        for (const state of this.undoStack) {
+            scan(state.html);
+            scan(state.comparableHtml);
+        }
+        for (const state of this.redoStack) {
+            scan(state.html);
+            scan(state.comparableHtml);
+        }
+        for (const [token, dataUrl] of this.inlineDataUrlPool.entries()) {
+            if (!referenced.has(token)) {
+                this.inlineDataUrlPool.delete(token);
+                if (this.inlineDataUrlToToken.get(dataUrl) === token) {
+                    this.inlineDataUrlToToken.delete(dataUrl);
+                }
+            }
+        }
     }
 
     estimateSelectionBytes(selection) {
@@ -68,13 +129,13 @@ export class StateManager {
             try {
                 const comparableHtml = this.getComparableHtml();
                 if (typeof comparableHtml === 'string') {
-                    return comparableHtml;
+                    return this.internInlineDataUrls(comparableHtml);
                 }
             } catch (_error) {
                 // Fall back to the restorable DOM snapshot below.
             }
         }
-        return this.editor.innerHTML;
+        return this.internInlineDataUrls(this.editor.innerHTML);
     }
 
     getStateComparableHtml(state) {
@@ -112,7 +173,7 @@ export class StateManager {
         // getCleanedHTML can synchronize live checkbox attributes, so read the
         // restorable DOM only after producing the UI-independent comparison HTML.
         const comparableHtml = this.getCurrentComparableHtml();
-        const html = this.editor.innerHTML;
+        const html = this.internInlineDataUrls(this.editor.innerHTML);
         const caretAnchors = this.captureCaretAnchors();
         const storedComparableHtml = comparableHtml === html ? null : comparableHtml;
         return {
@@ -145,12 +206,12 @@ export class StateManager {
             let changed = false;
             template.content.querySelectorAll('img[data-mdw-image-import-id]').forEach(image => {
                 if (image.getAttribute('data-mdw-image-import-id') !== requestId) return;
-                image.setAttribute('src', comparable ? markdownPath : src);
+                image.setAttribute('src', comparable ? markdownPath : this.internInlineDataUrls(src));
                 image.setAttribute('data-md-path', markdownPath);
                 image.removeAttribute('data-mdw-image-import-id');
                 changed = true;
             });
-            return changed ? template.innerHTML : html;
+            return changed ? this.internInlineDataUrls(template.innerHTML) : html;
         };
         // File creation is an asynchronous normalization of the paste, not a
         // second user edit. Update snapshots on both sides of Undo/Redo so a
@@ -182,11 +243,11 @@ export class StateManager {
                 if (image.getAttribute('data-image-resolve-id') !== requestId) return;
                 image.removeAttribute('data-image-resolve-id');
                 if (resolvedSrc) {
-                    image.setAttribute('src', resolvedSrc);
+                    image.setAttribute('src', this.internInlineDataUrls(resolvedSrc));
                 }
                 changed = true;
             });
-            return changed ? template.innerHTML : html;
+            return changed ? this.internInlineDataUrls(template.innerHTML) : html;
         };
         // Asynchronous local-image resolution is view reconstruction, not a new
         // edit. Update saved snapshots so Undo/Redo never restores an unresolved
@@ -212,12 +273,17 @@ export class StateManager {
         this.trimHistory();
     }
 
-    clearRedoHistory() {
+    clearRedoHistory({ prune = true } = {}) {
+        const hadRedo = this.redoStack.length > 0;
         this.redoStack = [];
         this.redoHistoryBytes = 0;
+        if (prune && hadRedo) {
+            this.pruneInlineDataUrlPool();
+        }
     }
 
     trimHistory() {
+        let trimmed = false;
         while (
             (
                 this.undoStack.length + this.redoStack.length > this.maxHistorySize ||
@@ -227,17 +293,22 @@ export class StateManager {
             if (this.undoStack.length > 1) {
                 const removedState = this.undoStack.shift();
                 this.undoHistoryBytes -= this.getStateByteSize(removedState);
+                trimmed = true;
                 continue;
             }
             if (this.redoStack.length > 0) {
                 const removedState = this.redoStack.shift();
                 this.redoHistoryBytes -= this.getStateByteSize(removedState);
+                trimmed = true;
                 continue;
             }
             break;
         }
         this.undoHistoryBytes = Math.max(0, this.undoHistoryBytes);
         this.redoHistoryBytes = Math.max(0, this.redoHistoryBytes);
+        if (trimmed) {
+            this.pruneInlineDataUrlPool();
+        }
     }
 
     pushUndoState(state, { clearRedo = true, deduplicate = true } = {}) {
@@ -252,12 +323,17 @@ export class StateManager {
             return false;
         }
 
+        let clearedRedo = false;
         if (clearRedo) {
-            this.clearRedoHistory();
+            clearedRedo = this.redoStack.length > 0;
+            this.clearRedoHistory({ prune: false });
         }
         this.undoStack.push(state);
         this.undoHistoryBytes += this.getStateByteSize(state);
         this.trimHistory();
+        if (clearedRedo) {
+            this.pruneInlineDataUrlPool();
+        }
         return true;
     }
 
@@ -664,7 +740,7 @@ export class StateManager {
             const state = this.undoStack[this.undoStack.length - 1];
             const changeSelection = currentState.selection;
             const fallbackSelection = state.selection || liveSelection;
-            this.editor.innerHTML = state.html;
+            this.editor.innerHTML = this.expandInlineDataUrls(state.html);
             this.restoreCaretAnchors(state.caretAnchors);
             // Some normalization steps inspect the active caret, so restore once before
             // the callback. Save that mapped target-DOM position for all later restores.
@@ -711,7 +787,7 @@ export class StateManager {
             this.undoHistoryBytes += this.getStateByteSize(state);
             const changeSelection = state.selection;
             const fallbackSelection = (previousState && previousState.selection) || liveSelection;
-            this.editor.innerHTML = state.html;
+            this.editor.innerHTML = this.expandInlineDataUrls(state.html);
             this.restoreCaretAnchors(state.caretAnchors);
             const mappedSelection = this.mapHistorySelectionToCurrentDom(
                 changeSelection,
@@ -821,6 +897,8 @@ export class StateManager {
         this.redoStack = [];
         this.undoHistoryBytes = 0;
         this.redoHistoryBytes = 0;
+        this.inlineDataUrlPool.clear();
+        this.inlineDataUrlToToken.clear();
     }
 }
 

@@ -75,6 +75,9 @@ export function parseDirectoryTemplate(
         if (SCHEME_OR_DRIVE_PATTERN.test(part)) {
             throw new Error('The configured directory path contains an invalid segment.');
         }
+        if (/[\s.]+$/.test(part)) {
+            throw new Error('The configured directory path cannot end a segment with spaces or dots.');
+        }
         if (RESERVED_DIRECTORY_SEGMENTS.has(part.toLowerCase())) {
             throw new Error('The configured directory path cannot target a reserved repository or editor metadata folder.');
         }
@@ -87,7 +90,11 @@ export function parseDirectoryTemplate(
         : undefined;
     const segments = templateSegments.map(part => part.replace(/\$\{documentName\}/g, documentName));
     for (const segment of segments) {
-        if (RESERVED_DIRECTORY_SEGMENTS.has(segment.toLowerCase())) {
+        const trimmedSegment = segment.replace(/[\s.]+$/, '');
+        if (
+            RESERVED_DIRECTORY_SEGMENTS.has(segment.toLowerCase()) ||
+            RESERVED_DIRECTORY_SEGMENTS.has(trimmedSegment.toLowerCase())
+        ) {
             throw new Error('The configured directory path cannot target a reserved repository or editor metadata folder.');
         }
     }

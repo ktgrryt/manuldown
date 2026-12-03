@@ -369,6 +369,11 @@ async function promptForDefaultMarkdownAssociation(context: vscode.ExtensionCont
         }
     }
 
+    if (selection !== skipAction) {
+        // User dismissed the modal (e.g. Escape or close button); leave settings untouched.
+        return false;
+    }
+
     try {
         await setOpenByDefaultSetting(false);
     } catch {

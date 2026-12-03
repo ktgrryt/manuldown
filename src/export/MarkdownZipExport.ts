@@ -79,7 +79,8 @@ function sanitizeMarkdownEntryName(sourceUri: vscode.Uri): string {
     }
     const parsed = path.posix.parse(sanitized);
     let stem = parsed.name.replace(/[\s.]+$/g, '');
-    if (!stem || windowsReservedName.test(stem)) {
+    const stemBase = stem.split('.')[0];
+    if (!stem || windowsReservedName.test(stemBase)) {
         stem = 'document';
     }
     const ext = parsed.ext || '.md';
@@ -157,7 +158,7 @@ function allocateImageEntryPath(
     stem = stem.replace(/^[\s.]+|[\s.]+$/g, '').slice(0, maxStemLength).replace(/[\s.]+$/g, '');
     if (!stem) {
         stem = 'image';
-    } else if (windowsReservedName.test(stem)) {
+    } else if (windowsReservedName.test(stem.split('.')[0])) {
         stem = `_${stem}`;
     }
 

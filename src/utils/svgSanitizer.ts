@@ -100,21 +100,65 @@ function decodeCssEscapes(cssText: string): string {
     });
 }
 
+function replaceCssFunctionCalls(cssText: string, pattern: RegExp, replacement: string): string {
+    let result = '';
+    let lastIndex = 0;
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(cssText)) !== null) {
+        result += cssText.slice(lastIndex, match.index);
+        let depth = 1;
+        let i = pattern.lastIndex;
+        let quote = '';
+        while (i < cssText.length && depth > 0) {
+            const ch = cssText[i];
+            if (quote) {
+                if (ch === '\\' && i + 1 < cssText.length) {
+                    i += 2;
+                    continue;
+                }
+                if (ch === quote) {
+                    quote = '';
+                }
+            } else if (ch === '"' || ch === '\'') {
+                quote = ch;
+            } else if (ch === '(') {
+                depth++;
+            } else if (ch === ')') {
+                depth--;
+            }
+            i++;
+        }
+        result += replacement;
+        lastIndex = i;
+        pattern.lastIndex = i;
+    }
+    return lastIndex === 0 ? cssText : result + cssText.slice(lastIndex);
+}
+
+const CSS_PRESENTATION_ATTRS = new Set([
+    'fill', 'stroke', 'filter', 'clip-path', 'mask',
+    'marker', 'marker-start', 'marker-mid', 'marker-end',
+    'color', 'stop-color', 'flood-color', 'lighting-color',
+    'background', 'background-image',
+]);
+
 export function sanitizeSvgCss(cssText: string): string {
     let sanitized = String(cssText || '').replace(/\/\*[\s\S]*?\*\//g, '');
     if (sanitized.includes('\\')) {
         const decoded = decodeCssEscapes(sanitized);
-        if (/@import\b|url\s*\(|expression\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(decoded)) {
+        if (/@import\b|url\s*\(|(?:(?:-webkit-)?image-set|image)\s*\(|expression\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(decoded)) {
             sanitized = decoded;
         }
     }
-    return sanitized
+    sanitized = sanitized
         .replace(/@import\b[\s\S]*?(?:;|$)/gi, '')
         .replace(/url\s*\(([^)]*)\)/gi, (_match, rawArg) => {
             const cleaned = String(rawArg || '').trim().replace(/^['"]|['"]$/g, '').trim();
             return SAFE_FRAGMENT_REF.test(cleaned) ? `url(${cleaned})` : 'none';
-        })
-        .replace(/expression\s*\([^)]*\)/gi, 'none')
+        });
+    sanitized = replaceCssFunctionCalls(sanitized, /(?:(?:-webkit-)?image-set|image|expression)\s*\(/gi, 'none');
+    return sanitized
         .replace(/(?:-moz-binding|behavior)\s*:[^;{}]+/gi, '')
         .replace(/javascript\s*:/gi, '');
 }
@@ -141,8 +185,13 @@ function sanitizeAttributeValue(tagLower: string, attrLower: string, rawValue: s
     if (attrLower === 'xmlns:xlink') {
         return decoded.trim() === 'http://www.w3.org/1999/xlink' ? 'http://www.w3.org/1999/xlink' : null;
     }
-    // Presentation attributes like fill/stroke/clip-path/mask/filter/marker-* may contain url(#id).
-    if (/url\s*\(/i.test(decoded) || /javascript\s*:|expression\s*\(/i.test(decoded)) {
+    // Presentation attributes like fill/stroke/clip-path/mask/filter/marker-* are parsed as CSS values.
+    // Always decode/sanitize CSS escapes and functional notations such as url()/image-set().
+    if (
+        CSS_PRESENTATION_ATTRS.has(attrLower) ||
+        decoded.includes('\\') ||
+        /url\s*\(|(?:(?:-webkit-)?image-set|image)\s*\(|javascript\s*:|expression\s*\(/i.test(decoded)
+    ) {
         return sanitizeSvgCss(decoded);
     }
     return decoded;
@@ -254,6 +303,7 @@ export function sanitizeSvgMarkup(rawSource: string): string | null {
     let i = 0;
     const output: string[] = [];
     const openStack: Array<{ name: string; lower: string; allowed: boolean }> = [];
+    let styleBuffer: string[] | null = null;
     let skippedDepth = 0;
     let sawRootSvg = false;
     let rootClosed = false;
@@ -269,7 +319,11 @@ export function sanitizeSvgMarkup(rawSource: string): string | null {
                 return null;
             }
             if (skippedDepth === 0 && !rootClosed) {
-                output.push(isInsideStyle() ? sanitizeSvgCss(decodeXmlEntities(trailing)) : trailing);
+                if (isInsideStyle() && styleBuffer) {
+                    styleBuffer.push(decodeXmlEntities(trailing));
+                } else {
+                    output.push(trailing);
+                }
             }
             break;
         }
@@ -285,8 +339,8 @@ export function sanitizeSvgMarkup(rawSource: string): string | null {
                     return null;
                 }
             } else if (skippedDepth === 0) {
-                if (isInsideStyle()) {
-                    output.push(escapeXmlText(sanitizeSvgCss(decodeXmlEntities(textChunk))));
+                if (isInsideStyle() && styleBuffer) {
+                    styleBuffer.push(decodeXmlEntities(textChunk));
                 } else {
                     output.push(textChunk);
                 }
@@ -313,8 +367,11 @@ export function sanitizeSvgMarkup(rawSource: string): string | null {
             }
             const cdata = source.slice(i + 9, end);
             if (sawRootSvg && !rootClosed && skippedDepth === 0) {
-                const cleaned = isInsideStyle() ? sanitizeSvgCss(cdata) : cdata;
-                output.push(escapeXmlText(cleaned));
+                if (isInsideStyle() && styleBuffer) {
+                    styleBuffer.push(cdata);
+                } else {
+                    output.push(escapeXmlText(cdata));
+                }
             }
             i = end + 3;
             continue;
@@ -353,6 +410,10 @@ export function sanitizeSvgMarkup(rawSource: string): string | null {
             if (skippedDepth > 0) {
                 skippedDepth--;
             } else if (top.allowed) {
+                if (top.lower === 'style' && styleBuffer) {
+                    output.push(escapeXmlText(sanitizeSvgCss(styleBuffer.join(''))));
+                    styleBuffer = null;
+                }
                 output.push(`</${top.name}>`);
                 if (openStack.length === 0) {
                     rootClosed = true;
@@ -392,7 +453,7 @@ export function sanitizeSvgMarkup(rawSource: string): string | null {
             return null;
         }
 
-        const allowed = skippedDepth === 0 && ALLOWED_SVG_TAGS.has(tagLower);
+        const allowed = skippedDepth === 0 && ALLOWED_SVG_TAGS.has(tagLower) && !isInsideStyle();
         if (allowed) {
             const serializedAttrs: string[] = [];
             for (const attr of parsed.attrs) {
@@ -413,6 +474,9 @@ export function sanitizeSvgMarkup(rawSource: string): string | null {
                 }
             } else {
                 openStack.push({ name: tagName, lower: tagLower, allowed: true });
+                if (tagLower === 'style') {
+                    styleBuffer = [];
+                }
             }
         } else if (!parsed.selfClosing) {
             openStack.push({ name: tagName, lower: tagLower, allowed: false });

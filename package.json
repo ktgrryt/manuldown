@@ -845,7 +845,7 @@
     "pretest": "npm run compile",
     "test": "node --test test/*.test.js",
     "test:pdf": "npm run compile && node --test test/browser/*.test.js",
-    "lint": "eslint src media",
+    "lint": "eslint --max-warnings 0 src media",
     "package:vsix": "vsce package --githubBranch main",
     "publish:vsce": "vsce publish --githubBranch main"
   },

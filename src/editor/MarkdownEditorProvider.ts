@@ -17,6 +17,7 @@ import { hasVisibleToolbarItems, resolveToolbarItems, ToolbarItems } from './Too
 import { getNonce } from '../utils/getNonce';
 import { getLoadingSpinnerCss } from '../utils/loadingSpinner';
 import { decodeImageDataUrl, imageExtension, imageMatchesMimeType, normalizeImageMimeType } from '../utils/importedImages';
+import { sanitizeSvgBytes } from '../utils/svgSanitizer';
 import {
     assertSafeRemoteImageHost,
     createPinnedRemoteImageLookup,
@@ -89,7 +90,7 @@ class ImageImportError extends Error {
 
 export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     private static readonly viewType = 'manulDown.editor';
-    private static readonly builtInSlashCommandIds = new Set(['table', 'quote', 'callout', 'code', 'checkbox', 'link', 'toc', 'footnote', 'math', 'inline-math', 'export-html', 'export-pdf', 'export-word', 'settings']);
+    private static readonly builtInSlashCommandIds = new Set(['table', 'quote', 'callout', 'code', 'checkbox', 'link', 'toc', 'footnote', 'math', 'inline-math', 'export-html', 'export-pdf', 'export-word', 'export-zip', 'record', 'backlinks', 'settings']);
     private static readonly workspaceLinkRequestIdPattern = /^workspace-link-\d{1,16}-\d{1,10}$/;
     private static readonly workspaceLinkSuggestionRequestIdPattern =
         /^workspace-link-suggest-\d{1,16}-\d{1,10}$/;
@@ -1279,7 +1280,12 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             void runWorkspaceLinkSuggestionRequest(request);
         };
 
+        let flushPendingBacklinksOnVisible: (() => void) | null = null;
+
         webviewPanel.onDidChangeViewState((event) => {
+            if (event.webviewPanel.visible) {
+                flushPendingBacklinksOnVisible?.();
+            }
             if (event.webviewPanel.active) {
                 this.lastActivePanel = webviewPanel;
                 void webviewPanel.webview.postMessage({ type: 'requestMarkdownCopyFocus' });
@@ -1849,6 +1855,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         let activeBacklinksScan: { id: number; cancellation: vscode.CancellationTokenSource } | null = null;
         let nextBacklinksScanId = 0;
         let backlinksRefreshTimer: NodeJS.Timeout | null = null;
+        let backlinksRefreshPendingOnVisible = false;
 
         const cancelBacklinksScan = (): void => {
             if (activeBacklinksScan) {
@@ -1866,6 +1873,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         };
 
         const runBacklinksScan = async (requestId?: number): Promise<void> => {
+            backlinksRefreshPendingOnVisible = false;
             cancelScheduledBacklinksRefresh();
             cancelBacklinksScan();
             if (!isCurrentEditor()) {
@@ -1921,18 +1929,37 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             if (!isCurrentEditor() || !this.initializedPanels.has(webviewPanel)) {
                 return;
             }
+            if (webviewPanel.visible === false) {
+                backlinksRefreshPendingOnVisible = true;
+                cancelScheduledBacklinksRefresh();
+                return;
+            }
+            backlinksRefreshPendingOnVisible = false;
             cancelScheduledBacklinksRefresh();
             backlinksRefreshTimer = setTimeout(() => {
                 backlinksRefreshTimer = null;
                 if (isCurrentEditor() && this.initializedPanels.has(webviewPanel)) {
+                    if (webviewPanel.visible === false) {
+                        backlinksRefreshPendingOnVisible = true;
+                        return;
+                    }
                     void runBacklinksScan();
                 }
             }, 300);
         };
 
+        flushPendingBacklinksOnVisible = (): void => {
+            if (backlinksRefreshPendingOnVisible) {
+                scheduleBacklinksRefresh();
+            }
+        };
+
         // Handle messages from the webview
         webviewPanel.webview.onDidReceiveMessage(
             async (message) => {
+                if (!message || typeof message !== 'object') {
+                    return;
+                }
                 switch (message.type) {
                     case 'transcription':
                         if (
@@ -2606,10 +2633,20 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                         if (!isActiveCurrentEditor()) { break; }
                         {
                             const requestId = typeof message.requestId === 'string' ? message.requestId : '';
+                            const text = typeof message.text === 'string' ? message.text : '';
+                            if (text.length > 2 * 1024 * 1024) {
+                                if (requestId) {
+                                    webviewPanel.webview.postMessage({
+                                        type: 'clipboardWriteResult',
+                                        requestId,
+                                        success: false,
+                                        error: 'Clipboard text exceeds the maximum allowed size.'
+                                    });
+                                }
+                                break;
+                            }
                             try {
-                                await vscode.env.clipboard.writeText(
-                                    typeof message.text === 'string' ? message.text : ''
-                                );
+                                await vscode.env.clipboard.writeText(text);
                                 if (requestId) {
                                     webviewPanel.webview.postMessage({
                                         type: 'clipboardWriteResult',
@@ -3164,9 +3201,21 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             if (bytes.byteLength <= 0 || bytes.byteLength > maxPerFileBytes || bytes.byteLength > remainingBudget.bytes) {
                 return undefined;
             }
-            remainingBudget.bytes -= bytes.byteLength;
             const mime = this.getImageMimeTypeFromPath(uri.path);
-            return `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`;
+            const normalizedMime = normalizeImageMimeType(mime);
+            if (!normalizedMime || !imageMatchesMimeType(bytes, normalizedMime)) {
+                return undefined;
+            }
+            let payloadBytes: Uint8Array = bytes;
+            if (normalizedMime === 'image/svg+xml') {
+                const sanitized = sanitizeSvgBytes(bytes);
+                if (!sanitized) {
+                    return undefined;
+                }
+                payloadBytes = sanitized;
+            }
+            remainingBudget.bytes -= payloadBytes.byteLength;
+            return `data:${normalizedMime};base64,${Buffer.from(payloadBytes).toString('base64')}`;
         } catch {
             return undefined;
         }
@@ -3404,9 +3453,10 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
 
     private async collectMarkdownTemplateFiles(
         directoryUri: vscode.Uri,
-        output: vscode.Uri[]
+        output: vscode.Uri[],
+        depth = 0
     ): Promise<void> {
-        if (output.length >= MarkdownEditorProvider.maxCustomSlashCommands) {
+        if (output.length >= MarkdownEditorProvider.maxCustomSlashCommands || depth > 8) {
             return;
         }
 
@@ -3426,7 +3476,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
 
             const childUri = vscode.Uri.joinPath(directoryUri, name);
             if (fileType === vscode.FileType.Directory) {
-                await this.collectMarkdownTemplateFiles(childUri, output);
+                await this.collectMarkdownTemplateFiles(childUri, output, depth + 1);
                 continue;
             }
             if (fileType !== vscode.FileType.File) {
@@ -5273,12 +5323,21 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         if (!imageMatchesMimeType(bytes, normalizedMimeType)) {
             throw new ImageImportError('The image data does not match its declared format.');
         }
+        let payloadBytes: Uint8Array = bytes;
+        if (normalizedMimeType === 'image/svg+xml') {
+            const sanitized = sanitizeSvgBytes(bytes);
+            if (!sanitized) {
+                throw new ImageImportError('The SVG image contains unsupported or unsafe markup.');
+            }
+            payloadBytes = sanitized;
+            this.assertImportedImageSize(payloadBytes.byteLength);
+        }
         const extension = this.getImportedImageExtension(normalizedMimeType);
         const documentFileName = this.getDocumentFileName(document);
 
         const documentDir = this.getDocumentDirectoryUri(document);
         const workspaceRoot = vscode.workspace.getWorkspaceFolder(document.uri)?.uri;
-        if (workspaceRoot && vscode.workspace.isTrusted === false) {
+        if (vscode.workspace.isTrusted === false) {
             throw new ImageImportError('Saving images is disabled in an untrusted workspace.');
         }
         const directorySetting = vscode.workspace.getConfiguration('manulDown', document.uri)
@@ -5302,10 +5361,10 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
 
         try {
             if (file) {
-                await file.writeFile(bytes);
+                await file.writeFile(payloadBytes);
             } else {
                 await this.assertImageSaveDirectory(resolvedDir.directory, resolvedDir.boundary);
-                await vscode.workspace.fs.writeFile(imageUri, bytes);
+                await vscode.workspace.fs.writeFile(imageUri, payloadBytes);
             }
 
             const relativePath = path.posix.relative(documentDir.path, imageUri.path);
@@ -5320,7 +5379,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                     requestId: options.requestId,
                     markdown: `![${this.escapeMarkdownImageAltText(altText)}](${markdownPath})`,
                     markdownPath,
-                    src: `data:${normalizedMimeType};base64,${Buffer.from(bytes).toString('base64')}`,
+                    src: `data:${normalizedMimeType};base64,${Buffer.from(payloadBytes).toString('base64')}`,
                     alt: altText
                 });
                 void webview.postMessage({ type: 'requestSync' });
@@ -5519,7 +5578,15 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         if (!normalizedMime || !imageMatchesMimeType(fetched.bytes, normalizedMime)) {
             return null;
         }
-        return `data:${normalizedMime};base64,${Buffer.from(fetched.bytes).toString('base64')}`;
+        let payloadBytes: Uint8Array = fetched.bytes;
+        if (normalizedMime === 'image/svg+xml') {
+            const sanitized = sanitizeSvgBytes(fetched.bytes);
+            if (!sanitized) {
+                return null;
+            }
+            payloadBytes = sanitized;
+        }
+        return `data:${normalizedMime};base64,${Buffer.from(payloadBytes).toString('base64')}`;
     }
 
     private resolveRemoteHostAddresses(hostname: string): Promise<string[]> {
@@ -5949,8 +6016,25 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
 
             let imageUri: vscode.Uri;
 
-            // Check if it's a webview URI
-            if (trimmedSrc.includes('vscode-resource') || trimmedSrc.includes('vscode-webview-resource')) {
+            // Check if it's a webview URI (match scheme/host only, never arbitrary path substrings).
+            const isWebviewResource = (() => {
+                try {
+                    const parsed = new URL(trimmedSrc);
+                    const protocol = parsed.protocol.toLowerCase();
+                    if (protocol === 'vscode-resource:' || protocol === 'vscode-webview-resource:') {
+                        return true;
+                    }
+                    const host = parsed.hostname.toLowerCase();
+                    return (protocol === 'https:' || protocol === 'http:') && (
+                        host === 'vscode-cdn.net' ||
+                        host.endsWith('.vscode-cdn.net') ||
+                        host.endsWith('.vscode-resource.vscode-cdn.net')
+                    );
+                } catch {
+                    return false;
+                }
+            })();
+            if (isWebviewResource) {
                 // Webview resource URLs are display-only capabilities. Never infer a
                 // local filesystem path from URL text supplied by document content.
                 vscode.window.showErrorMessage('The original image path is unavailable. Reload the ManulDown editor and try again.');
@@ -6105,20 +6189,36 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 return null;
             }
 
-            // Validate data:image/* URLs (including SVG entity/DTD checks) before
+            // Validate data:image/* URLs (including SVG sanitization) before
             // returning them to the Webview or embedding them in exports.
             if (/^data:/i.test(rawSrc)) {
                 const decoded = decodeImageDataUrl(rawSrc, '', MarkdownEditorProvider.maxImportedImageBytes);
                 if ('error' in decoded || !imageMatchesMimeType(decoded.bytes, decoded.mimeType)) {
                     return null;
                 }
+                if (decoded.mimeType === 'image/svg+xml') {
+                    const sanitized = sanitizeSvgBytes(decoded.bytes);
+                    if (!sanitized) {
+                        return null;
+                    }
+                    if (Buffer.compare(sanitized, decoded.bytes) === 0) {
+                        return rawSrc;
+                    }
+                    return `data:image/svg+xml;base64,${Buffer.from(sanitized).toString('base64')}`;
+                }
                 return rawSrc;
             }
 
             if (/^https?:\/\//i.test(rawSrc)) {
-                return this.getBooleanSetting('security.allowRemoteImages', false) && /^https:\/\//i.test(rawSrc)
-                    ? rawSrc
-                    : null;
+                if (!this.getBooleanSetting('security.allowRemoteImages', false) || !/^https:\/\//i.test(rawSrc)) {
+                    return null;
+                }
+                try {
+                    validateRemoteImageUrl(rawSrc, { httpsOnly: true });
+                    return rawSrc;
+                } catch {
+                    return null;
+                }
             }
 
             const suffixIndex = rawSrc.search(/[?#]/);
@@ -6159,7 +6259,13 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             const bytes = await vscode.workspace.fs.readFile(sourceUri);
             this.assertImportedImageSize(bytes.byteLength);
             if (!imageMatchesMimeType(bytes, mime)) {return null;}
-            return `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`;
+            let payloadBytes: Uint8Array = bytes;
+            if (mime === 'image/svg+xml') {
+                const sanitized = sanitizeSvgBytes(bytes);
+                if (!sanitized) {return null;}
+                payloadBytes = sanitized;
+            }
+            return `data:${mime};base64,${Buffer.from(payloadBytes).toString('base64')}`;
         } catch (error) {
             console.error('[resolveImageSrcForWebview] Error resolving image src:', error);
             return null;

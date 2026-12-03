@@ -358,7 +358,7 @@ export async function extractBacklinkMatches(
     targetKeys: ReadonlySet<string>,
     workspaceRoot?: vscode.Uri,
     resolveKey?: (uri: vscode.Uri) => Promise<string>,
-    maxMatchesPerFile = defaultMaxBacklinkDocuments
+    maxMatchesPerFile = defaultMaxMatchesPerFile
 ): Promise<{ count: number; matches: BacklinkMatch[] }> {
     const references = collectMarkdownLinkPaths(markdown);
     if (references.length === 0) {

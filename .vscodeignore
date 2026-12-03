@@ -3,6 +3,8 @@
 .claude/**
 .vscode/**
 .vscode-test/**
+*.vsix
+**/.DS_Store
 src/**
 test/**
 scripts/**
