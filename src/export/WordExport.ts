@@ -32,8 +32,11 @@ export async function exportWord(
         for (const image of Array.from<any>(root.querySelectorAll('td img, th img'))) {
             // Markdown tables have equal-width columns. The importer resolves percentage
             // image widths against the page, so give it the actual cell's inner width.
-            const cellWidth = width / image.closest('tr').cells.length;
-            image.style.setProperty('max-width', `${Math.max(1, Math.floor(cellWidth - 18))}px`);
+            const cellCount = image.closest('tr')?.cells?.length ?? 0;
+            if (cellCount > 0) {
+                const cellWidth = width / cellCount;
+                image.style.setProperty('max-width', `${Math.max(1, Math.floor(cellWidth - 18))}px`);
+            }
         }
         const blocks = htmlToContent(root.outerHTML, {
             images, maxImageWidth: width,

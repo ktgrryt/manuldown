@@ -107,14 +107,23 @@ export class Capture {
         child.stdout.on('data', bytes => { data(bytes); if (!this.stopping) { watch(15000); } });
         child.stderr.on('data', bytes => { detail = (detail + bytes.toString()).slice(-1500); });
         child.stdin.on('error', () => {}); // close reports startup and device errors
-        child.on('error', error => { detail = error.message; });
-        this.closed = new Promise(resolve => child.once('close', () => {
-            this.clearWatch();
-            resolve();
-            if (!this.stopping) {
-                failure(detail.trim() || 'Audio capture stopped unexpectedly. Check your device and recording permissions.');
-            }
-        }));
+        this.closed = new Promise(resolve => {
+            let settled = false;
+            const finish = (message?: string) => {
+                if (settled) { return; }
+                settled = true;
+                this.clearWatch();
+                resolve();
+                if (!this.stopping) {
+                    failure((message ?? detail).trim() || 'Audio capture stopped unexpectedly. Check your device and recording permissions.');
+                }
+            };
+            child.on('error', error => {
+                detail = error.message;
+                finish(error.message);
+            });
+            child.once('close', () => finish());
+        });
     }
     async stop() {
         this.stopping = true;

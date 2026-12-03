@@ -5,6 +5,7 @@ import { collectMarkdownFilePaths, collectMarkdownImagePaths } from '../utils/ma
 import {
     encodeMarkdownRelativePath,
     isUriLexicallyWithinDirectory,
+    relativeUriPath,
     relativeUriPathWithinDirectory,
 } from '../utils/workspaceLinks';
 import { DEFAULT_IMAGES_DIRECTORY, ResolvedAssetUri, resolveAssetDirectoryUri } from '../utils/assetDirectory';
@@ -79,7 +80,8 @@ function resolvePath(documentUri: vscode.Uri, href: string): { uri: vscode.Uri; 
 }
 
 function relativeImagePath(documentUri: vscode.Uri, imageUri: vscode.Uri, original: string): string {
-    const relative = path.posix.relative(path.posix.dirname(documentUri.path), imageUri.path);
+    const documentDir = documentUri.with({ path: path.posix.dirname(documentUri.path), query: '', fragment: '' });
+    const relative = relativeUriPath(documentDir, imageUri);
     const encoded = encodeMarkdownRelativePath(relative);
     return original.startsWith('./') ? encoded : encoded.replace(/^\.\//, '');
 }

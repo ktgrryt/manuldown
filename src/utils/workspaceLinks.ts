@@ -231,6 +231,24 @@ export function isUriLexicallyWithinDirectory(
     );
 }
 
+export function relativeUriPath(fromDirectory: Uri, target: Uri): string {
+    if (fromDirectory.scheme === 'file' && target.scheme === 'file') {
+        if (process.platform === 'win32' && fromDirectory.fsPath && target.fsPath) {
+            return path.win32.relative(fromDirectory.fsPath, target.fsPath).replace(/\\/g, '/');
+        }
+        const fromPath = fromDirectory.path;
+        const toPath = target.path;
+        if (/^\/[A-Za-z]:(?:\/|$)/.test(fromPath) && /^\/[A-Za-z]:(?:\/|$)/.test(toPath)) {
+            const toWin32 = (value: string) => {
+                const stripped = value.slice(1);
+                return /^[A-Za-z]:$/.test(stripped) ? `${stripped}/` : stripped;
+            };
+            return path.win32.relative(toWin32(fromPath), toWin32(toPath)).replace(/\\/g, '/');
+        }
+    }
+    return path.posix.relative(fromDirectory.path, target.path);
+}
+
 export function relativeUriPathWithinDirectory(
     candidate: Uri,
     directory: Uri

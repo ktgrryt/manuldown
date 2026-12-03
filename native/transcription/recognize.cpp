@@ -41,9 +41,12 @@ int main(int argc, char **argv) {
             }
         }
         uint32_t length = (uint32_t)text.size();
-        fwrite(&length, sizeof(length), 1, stdout);
-        fwrite(text.data(), 1, length, stdout);
-        fflush(stdout);
+        if (fwrite(&length, sizeof(length), 1, stdout) != 1 ||
+            (length > 0 && fwrite(text.data(), 1, length, stdout) != length) ||
+            fflush(stdout) != 0) {
+            whisper_free(context);
+            return 5;
+        }
     }
     whisper_free(context);
     return 0;

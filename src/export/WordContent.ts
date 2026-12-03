@@ -12,6 +12,14 @@ const prismCache = new Map<string, Promise<PrismHighlighter>>();
 const MAX_PRISM_HIGHLIGHT_CHARS = 100_000;
 const MAX_PRISM_HIGHLIGHT_LINE_CHARS = 4096;
 
+function safeDecodeURIComponent(value: string): string {
+    try {
+        return decodeURIComponent(value);
+    } catch {
+        return value;
+    }
+}
+
 function canSafelyHighlightWithPrism(source: string): boolean {
     if (source.length > MAX_PRISM_HIGHLIGHT_CHARS) {
         return false;
@@ -165,18 +173,21 @@ export async function prepareWordContent(root: any, mediaRoot: string): Promise<
     }
     // docx/html matches fragment links against decoded IDs and expects notes after their references.
     for (const note of Array.from<any>(root.querySelectorAll('[data-mdw-footnote-definition]'))) {
-        note.id = decodeURIComponent(note.id);
+        note.id = safeDecodeURIComponent(note.id);
         note.setAttribute('role', 'doc-footnote');
         root.appendChild(note);
     }
     const firstReferences = new Map<string, string>();
     for (const ref of Array.from<any>(root.querySelectorAll('[data-mdw-footnote-ref]'))) {
-        ref.id = decodeURIComponent(ref.id);
+        ref.id = safeDecodeURIComponent(ref.id);
         const label = ref.getAttribute('data-mdw-footnote-ref');
         const first = firstReferences.get(label);
         if (first) {
             // A second Word footnote would duplicate the body and renumber every later note.
-            ref.querySelector('a').setAttribute('href', '#' + encodeURIComponent(first));
+            const link = ref.querySelector('a');
+            if (link) {
+                link.setAttribute('href', '#' + encodeURIComponent(first));
+            }
         } else {
             ref.setAttribute('role', 'doc-noteref');
             firstReferences.set(label, ref.id);

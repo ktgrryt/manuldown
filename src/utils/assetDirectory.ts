@@ -1,6 +1,10 @@
 import * as path from 'path';
 import type { Uri } from 'vscode';
-import { isNativePathWithinDirectory, isUriLexicallyWithinDirectory } from './workspaceLinks';
+import {
+    isNativePathWithinDirectory,
+    isUriLexicallyWithinDirectory,
+    relativeUriPathWithinDirectory,
+} from './workspaceLinks';
 
 export const DEFAULT_IMAGES_DIRECTORY = 'images/${documentName}';
 export const DEFAULT_TRANSCRIPTS_DIRECTORY = 'transcripts/${documentName}';
@@ -173,14 +177,12 @@ export function resolveAssetDirectoryUri(
             query: '',
             fragment: '',
         });
-        const normBoundary = path.posix.normalize(boundary.path).replace(/\/+$/, '') || '/';
-        const normCandidate = path.posix.normalize(candidate.path).replace(/\/+$/, '') || '/';
-        const normDirectory = path.posix.normalize(directory.path).replace(/\/+$/, '') || '/';
-        if (isUriLexicallyWithinDirectory(candidate, boundary) && normCandidate !== normBoundary) {
+        const candidateRel = relativeUriPathWithinDirectory(candidate, boundary);
+        const directoryRel = relativeUriPathWithinDirectory(directory, boundary);
+        if (candidateRel) {
             cleanupBoundary = candidate;
-        } else if (normDirectory !== normBoundary) {
-            const relFromBoundary = path.posix.relative(normBoundary, normDirectory);
-            const firstSeg = relFromBoundary.split('/').find(seg => seg !== '' && seg !== '.' && seg !== '..');
+        } else if (directoryRel) {
+            const firstSeg = directoryRel.split('/').find(seg => seg !== '' && seg !== '.' && seg !== '..');
             if (firstSeg) {
                 cleanupBoundary = boundary.with({
                     path: path.posix.normalize(path.posix.join(boundary.path, firstSeg)),

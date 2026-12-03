@@ -7,6 +7,8 @@ import {
     isUriSecurelyWithinDirectory,
     normalizeExternalLinkHref,
     normalizeNativeAbsolutePathForLink,
+    relativeUriPath,
+    relativeUriPathWithinDirectory,
     sanitizeWorkspaceLinkDisplayText,
 } from '../utils/workspaceLinks';
 
@@ -208,7 +210,8 @@ export class WorkspaceLinkPicker {
                 canCreateRelativeWorkspaceLink(document.uri, uri)
             )
             .map((uri) => {
-                const relativePath = path.posix.relative(workspaceFolder.uri.path, uri.path);
+                const relativePath = relativeUriPathWithinDirectory(uri, workspaceFolder.uri)
+                    ?? relativeUriPath(workspaceFolder.uri, uri);
                 const fileName = path.posix.basename(uri.path);
                 const score = this.getSuggestionScore(
                     normalizedQuery,

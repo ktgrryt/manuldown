@@ -373,8 +373,16 @@ export class TranscriptionController {
             if (action === 'open' && item) { this.selected.set(doc, item); }
             if (action === 'discard' && item) {
                 const ctx = this.docContext(doc);
-                if (item.transcriptFile && ctx.scanRoot && this.workspaceTrusted) {
-                    await discardWorkspaceTranscript(item.transcriptFile, ctx.scanRoot);
+                if (item.transcriptFile) {
+                    const discarded = ctx.scanRoot && this.workspaceTrusted
+                        ? await discardWorkspaceTranscript(item.transcriptFile, ctx.scanRoot)
+                        : false;
+                    if (!discarded) {
+                        void vscode.window.showWarningMessage('Could not delete the transcript file from the workspace.');
+                        if (requestId !== undefined) { await this.history(doc, requestId); }
+                        this.snapshot(doc);
+                        return;
+                    }
                 }
                 await this.store.discard(item);
                 for (const [otherDoc, selected] of this.selected) {

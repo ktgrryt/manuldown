@@ -4,6 +4,7 @@ import * as path from 'path';
 import { collectMarkdownFilePaths } from '../utils/markdownImagePaths';
 import {
     isUriLexicallyWithinDirectory,
+    relativeUriPath,
     relativeUriPathWithinDirectory,
     sanitizeWorkspaceLinkDisplayText,
 } from '../utils/workspaceLinks';
@@ -430,7 +431,8 @@ async function collectCandidateImages(
                 ? boundaryInsideWorkspace(fileUri, target.workspaceRoot)
                 : undefined
         );
-        const relativePath = path.posix.relative(target.workspaceRoot.path, fileUri.path);
+        const relativePath = relativeUriPathWithinDirectory(fileUri, target.workspaceRoot)
+            ?? relativeUriPath(target.workspaceRoot, fileUri);
         candidates.set(canonicalKey, {
             uri: fileUri,
             canonicalKey,

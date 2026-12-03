@@ -104,9 +104,12 @@ class Capture {
             long written = 0;
             while (!end.WaitOne(50)) {
                 // Loopback sends no samples during silence. Keep time independently.
-                int frames = (int)(clock.Elapsed.TotalSeconds * 16000 - written - 1600);
-                if (frames > 32000) throw new IOException("Audio capture fell behind.");
-                if (frames > 0) { Write(output, tracks, frames); written += frames; }
+                double pending = clock.Elapsed.TotalSeconds * 16000 - written - 1600;
+                if (pending > 32000) throw new IOException("Audio capture fell behind.");
+                if (pending > 0) {
+                    int frames = (int)pending;
+                    if (frames > 0) { Write(output, tracks, frames); written += frames; }
+                }
             }
             stopping = true;
             foreach (var track in tracks) track.Stop();

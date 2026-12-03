@@ -589,7 +589,12 @@ export class SessionStore {
                 throw error;
             }
             if (!item || typeof item !== 'object') { continue; }
-            if (item.ownerPid && item.ownerPid !== process.pid) {
+            if (
+                typeof item.ownerPid === 'number' &&
+                Number.isSafeInteger(item.ownerPid) &&
+                item.ownerPid > 0 &&
+                item.ownerPid !== process.pid
+            ) {
                 try { process.kill(item.ownerPid, 0); continue; } catch (error) {
                     if ((error as NodeJS.ErrnoException).code !== 'ESRCH') { continue; }
                 }

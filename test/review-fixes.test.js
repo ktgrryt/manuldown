@@ -378,3 +378,241 @@ test('Backlinks default maxMatchesPerFile and WordFigures allowBrowser:false fal
     assert.deepEqual(images, {});
     assert.ok([...warnings].some(w => /VS Code Desktop/i.test(w)));
 });
+
+test('relativeUriPath and resolveAssetDirectoryUri handle Windows drive-letter casing differences', () => {
+    const { relativeUriPath } = require('../out/utils/workspaceLinks');
+    const { resolveAssetDirectoryUri } = require('../out/utils/assetDirectory');
+
+    const docDirLower = { scheme: 'file', authority: '', path: '/c:/repo/docs', fsPath: '', with: () => docDirLower };
+    const imageUpper = { scheme: 'file', authority: '', path: '/C:/repo/images/pic.png', fsPath: '', with: () => imageUpper };
+    assert.equal(relativeUriPath(docDirLower, imageUpper), '../images/pic.png');
+
+    const rootLower = { scheme: 'file', authority: '', path: '/c:', fsPath: '', with: () => rootLower };
+    const rootImageUpper = { scheme: 'file', authority: '', path: '/C:/images/pic.png', fsPath: '', with: () => rootImageUpper };
+    assert.equal(relativeUriPath(rootLower, rootImageUpper), 'images/pic.png');
+
+    const makeWinUri = uriPath => ({
+        scheme: 'file',
+        authority: '',
+        path: uriPath,
+        fsPath: '',
+        toString: () => `file://${uriPath}`,
+        with: changes => makeWinUri(changes.path ?? uriPath),
+    });
+    const resolved = resolveAssetDirectoryUri(
+        makeWinUri('/c:/repo/docs/guide.md'),
+        '../images/${documentName}',
+        'images/${documentName}',
+        makeWinUri('/C:/repo')
+    );
+    assert.equal(resolved.directory.path, '/c:/repo/images/guide');
+    assert.equal(resolved.cleanupBoundary?.path, '/c:/repo/images');
+
+    const fallbackResolved = resolveAssetDirectoryUri(
+        makeWinUri('/c:/repo/docs/guide.md'),
+        '../${documentName}',
+        'images/${documentName}',
+        makeWinUri('/C:/repo')
+    );
+    assert.equal(fallbackResolved.directory.path, '/c:/repo/guide');
+    assert.equal(fallbackResolved.cleanupBoundary?.path, '/c:/repo/guide');
+});
+
+test('SessionStore ignores invalid ownerPid values without calling process.kill', async t => {
+    const { randomUUID } = require('node:crypto');
+    const { SessionStore } = require('../out/transcription/Sessions');
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'manuldown-ownerpid-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+    const store = new SessionStore(root);
+    const doc = 'file:///doc.md';
+    for (const ownerPid of [-1, 0, 1.5, 'bad']) {
+        const session = {
+            id: randomUUID(),
+            document: doc,
+            created: Date.now(),
+            source: 'mic',
+            model: 'tiny',
+            ownerPid,
+            completed: true,
+            elapsedMs: 1000,
+            entries: [],
+        };
+        await store.write(session);
+    }
+
+    const originalKill = process.kill;
+    const killCalls = [];
+    process.kill = (pid, sig) => {
+        killCalls.push([pid, sig]);
+        return originalKill.call(process, pid, sig);
+    };
+    try {
+        const loaded = await store.history(doc);
+        assert.equal(loaded.length, 4);
+        assert.deepEqual(killCalls, []);
+    } finally {
+        process.kill = originalKill;
+    }
+});
+
+test('Capture.stop resolves without hanging when spawn emits error without close', async () => {
+    const { EventEmitter } = require('node:events');
+    const fakeChild = new EventEmitter();
+    fakeChild.stdout = new EventEmitter();
+    fakeChild.stderr = new EventEmitter();
+    fakeChild.stdin = Object.assign(new EventEmitter(), { end() {} });
+    fakeChild.kill = () => true;
+
+    const originalLoad = Module._load;
+    const childProcess = require('node:child_process');
+    Module._load = (name, ...args) => (
+        name === 'child_process'
+            ? { ...childProcess, spawn: () => fakeChild }
+            : originalLoad.call(Module, name, ...args)
+    );
+    let Capture;
+    try {
+        const resolved = require.resolve('../out/transcription/Processes');
+        delete require.cache[resolved];
+        ({ Capture } = require(resolved));
+    } finally {
+        Module._load = originalLoad;
+    }
+
+    const failures = [];
+    const capture = new Capture({ file: '/missing-bin', args: [] }, () => {}, message => failures.push(message));
+    fakeChild.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }));
+    await Promise.race([
+        capture.stop(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Capture.stop() hung')), 500)),
+    ]);
+    assert.deepEqual(failures, ['spawn ENOENT']);
+});
+
+test('Controller warns and does not discard draft when discardWorkspaceTranscript returns false', async t => {
+    const { randomUUID } = require('node:crypto');
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'manuldown-discard-false-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+    const storageDir = path.join(dir, 'storage');
+    const docPath = path.join(dir, 'meeting.md');
+    const transcriptDir = path.join(dir, 'transcripts', 'meeting');
+    await fs.mkdir(transcriptDir, { recursive: true });
+    await fs.writeFile(docPath, '# Meeting\n');
+
+    const sessionId = randomUUID();
+    const transcriptFile = path.join(transcriptDir, '20260101_000000.md');
+    const session = {
+        id: sessionId,
+        document: makeFileUri(docPath).toString(),
+        documentPath: 'meeting.md',
+        workspace: makeFileUri(dir).toString(),
+        created: Date.now(),
+        source: 'mic',
+        model: 'tiny',
+        completed: true,
+        elapsedMs: 5000,
+        entries: [{ sessionId, startMs: 0, endMs: 5000, final: true, source: 'mic', text: 'Hello' }],
+    };
+    await fs.writeFile(transcriptFile, formatTranscriptRecord(session, 'meeting.md'));
+
+    const warnings = [];
+    const sent = [];
+    const vscodeMock = {
+        EventEmitter: class {
+            constructor() { this.event = () => ({ dispose() {} }); }
+            fire() {}
+            dispose() {}
+        },
+        Uri: {
+            file: makeFileUri,
+            parse: raw => {
+                const parsed = new URL(raw);
+                return makeUri(decodeURIComponent(parsed.pathname), parsed.protocol.slice(0, -1), parsed.host);
+            },
+            joinPath: (base, ...parts) => makeUri(path.posix.join(base.path, ...parts), base.scheme, base.authority),
+        },
+        workspace: {
+            isTrusted: true,
+            getWorkspaceFolder: () => ({ uri: makeFileUri(dir), name: 'ws' }),
+            getConfiguration: () => ({ get: (_k, def) => def }),
+        },
+        commands: {
+            registerCommand: () => ({ dispose() {} }),
+        },
+        window: {
+            registerFileDecorationProvider: () => ({ dispose() {} }),
+            showWarningMessage: message => { warnings.push(message); return Promise.resolve(undefined); },
+            showErrorMessage: () => Promise.resolve(undefined),
+        },
+    };
+
+    const originalLoad = Module._load;
+    const realSessions = require('../out/transcription/Sessions');
+    Module._load = (name, ...args) => {
+        if (name === 'vscode') { return vscodeMock; }
+        if (name === './Sessions') {
+            return { ...realSessions, discardWorkspaceTranscript: async () => false };
+        }
+        return originalLoad.call(Module, name, ...args);
+    };
+    let TranscriptionController;
+    try {
+        const resolved = require.resolve('../out/transcription/Controller');
+        delete require.cache[resolved];
+        ({ TranscriptionController } = require(resolved));
+    } finally {
+        Module._load = originalLoad;
+    }
+
+    const context = {
+        globalStorageUri: makeFileUri(storageDir),
+        extensionUri: makeFileUri(path.join(__dirname, '..')),
+        asAbsolutePath: rel => path.join(__dirname, '..', rel),
+        globalState: { get: (_k, def) => def, update: async () => {} },
+    };
+    const controller = new TranscriptionController(
+        context,
+        (_doc, message) => sent.push(message),
+        async () => {}
+    );
+    const docUri = makeFileUri(docPath).toString();
+    await controller.handle(docUri, 'open', sessionId);
+    await controller.handle(docUri, 'discard', sessionId, undefined, 'req-1');
+
+    assert.ok(warnings.some(message => /Could not delete the transcript file/i.test(message)));
+    assert.ok(sent.some(message => message.type === 'transcriptionHistory' && message.requestId === 'req-1'));
+    assert.ok(await fs.stat(transcriptFile));
+    controller.dispose();
+});
+
+test('WordContent and WordExport guard malformed footnote IDs, missing footnote links, and orphan table cells', async () => {
+    const { prepareWordContent } = require('../out/export/WordContent');
+    const doc = domino.createWindow(
+        '<main>' +
+        '<span data-mdw-footnote-ref="dup" id="%E0%A4%A">first</span>' +
+        '<span data-mdw-footnote-ref="dup" id="second">second without link</span>' +
+        '<div data-mdw-footnote-definition id="%E0%A4%A">body</div>' +
+        '</main>'
+    ).document;
+    const root = doc.querySelector('main');
+    await prepareWordContent(root, path.join(__dirname, '..', 'media'));
+    assert.equal(root.querySelector('[data-mdw-footnote-definition]').id, '%E0%A4%A');
+    assert.equal(root.querySelector('[data-mdw-footnote-ref]').id, '%E0%A4%A');
+
+    // Verify WordExport guards closest('tr')?.cells?.length when a td/th has no ancestor tr.
+    const wordExportSource = await fs.readFile(path.join(__dirname, '..', 'src/export/WordExport.ts'), 'utf8');
+    assert.match(wordExportSource, /image\.closest\('tr'\)\?\.cells\?\.length/);
+});
+
+test('Capture.cs checks pending frames before int cast and recognize.cpp checks fwrite/fflush errors', async () => {
+    const captureCs = await fs.readFile(path.join(__dirname, '..', 'native/transcription/Capture.cs'), 'utf8');
+    assert.match(captureCs, /double\s+pending\s*=\s*clock\.Elapsed\.TotalSeconds\s*\*\s*16000\s*-\s*written\s*-\s*1600;/);
+    assert.match(captureCs, /if\s*\(pending\s*>\s*32000\)\s*throw\s+new\s+IOException/);
+
+    const recognizeCpp = await fs.readFile(path.join(__dirname, '..', 'native/transcription/recognize.cpp'), 'utf8');
+    assert.match(recognizeCpp, /fwrite\(&length,\s*sizeof\(length\),\s*1,\s*stdout\)\s*!=\s*1/);
+    assert.match(recognizeCpp, /fwrite\(text\.data\(\),\s*1,\s*length,\s*stdout\)\s*!=\s*length/);
+    assert.match(recognizeCpp, /fflush\(stdout\)\s*!=\s*0/);
+});

@@ -30,6 +30,8 @@ import {
     isUriLexicallyWithinDirectory,
     isUriSecurelyWithinDirectory,
     normalizeExternalLinkHref,
+    relativeUriPath,
+    relativeUriPathWithinDirectory,
 } from '../utils/workspaceLinks';
 import { DEFAULT_IMAGES_DIRECTORY, resolveAssetDirectoryUri } from '../utils/assetDirectory';
 import { DateFormat, resolveDateFormat } from '../utils/dateFormat';
@@ -5173,13 +5175,13 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     }
 
     private async assertImageSaveDirectory(directory: vscode.Uri, documentDirectory: vscode.Uri): Promise<void> {
-        if (!isUriLexicallyWithinDirectory(directory, documentDirectory)) {
+        const relativePath = relativeUriPathWithinDirectory(directory, documentDirectory);
+        if (relativePath === null) {
             throw new ImageImportError('The image save directory is invalid.');
         }
 
         // Inspect each child without following links. The document directory
         // itself is the user-selected boundary and may have a canonical alias.
-        const relativePath = path.posix.relative(documentDirectory.path, directory.path);
         let component = documentDirectory;
         for (const segment of relativePath.split('/').filter(Boolean)) {
             component = vscode.Uri.joinPath(component, segment);
@@ -5201,11 +5203,11 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     }
 
     private async ensureImageSaveDirectoryPath(directory: vscode.Uri, boundary: vscode.Uri): Promise<void> {
-        if (!isUriLexicallyWithinDirectory(directory, boundary)) {
+        const relativePath = relativeUriPathWithinDirectory(directory, boundary);
+        if (relativePath === null) {
             throw new ImageImportError('The image save directory is invalid.');
         }
         await this.assertImageSaveDirectory(boundary, boundary);
-        const relativePath = path.posix.relative(boundary.path, directory.path);
         let current = boundary;
         for (const segment of relativePath.split('/').filter(Boolean)) {
             current = vscode.Uri.joinPath(current, segment);
@@ -5214,7 +5216,8 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     }
 
     private async ensureImageSaveDirectory(directory: vscode.Uri, documentDirectory: vscode.Uri): Promise<void> {
-        if (!isUriLexicallyWithinDirectory(directory, documentDirectory) || directory.path === documentDirectory.path) {
+        const relativePath = relativeUriPathWithinDirectory(directory, documentDirectory);
+        if (!relativePath) {
             throw new ImageImportError('The image save directory is invalid.');
         }
         await this.assertImageSaveDirectory(directory.with({ path: path.posix.dirname(directory.path) }), documentDirectory);
@@ -5368,7 +5371,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 await vscode.workspace.fs.writeFile(imageUri, payloadBytes);
             }
 
-            const relativePath = path.posix.relative(documentDir.path, imageUri.path);
+            const relativePath = relativeUriPath(documentDir, imageUri);
             const markdownPath = encodeMarkdownRelativePath(relativePath).replace(/^\.\//, '');
             const altText = typeof options.altText === 'string' && options.altText !== ''
                 ? options.altText
