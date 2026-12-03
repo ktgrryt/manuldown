@@ -6,6 +6,13 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [2.6.3] - 2026-12-04
+
+### Fixed
+- Normalize Windows drive-letter casing when computing relative paths for image saving, moving, cleanup, and workspace link suggestions.
+- Prevent discarding local transcription drafts when workspace transcript deletion fails, avoid `Capture.stop()` hanging when `spawn` emits `error` without `close`, validate positive integer `ownerPid` values, prevent `int` overflow after long sleep in Windows audio capture, and check `fwrite`/`fflush` errors in the macOS recognizer.
+- Guard malformed footnote IDs, missing footnote links, and orphan table cells during Word export.
+
 ## [2.6.2] - 2026-12-03
 
 ### Changed
