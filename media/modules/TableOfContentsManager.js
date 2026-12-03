@@ -125,7 +125,8 @@ export class TableOfContentsManager {
             return;
         }
 
-        const allHeadings = Array.from(this.editor.querySelectorAll('h1, h2, h3, h4, h5, h6'));
+        const allHeadings = Array.from(this.editor.querySelectorAll('h1, h2, h3, h4, h5, h6'))
+            .filter(heading => !heading.closest?.('[data-mdw-toc="true"], [data-mdw-opaque-source], [data-exclude-from-markdown="true"]'));
         const nonEmptyHeadings = allHeadings.filter(heading => heading.textContent.trim().length > 0);
         
         if (nonEmptyHeadings.length === 0) {

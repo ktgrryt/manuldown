@@ -64,7 +64,10 @@ export class ChromiumConnection {
                 clearTimeout(call.timer);
                 if (message.error) { call.reject(new Error(message.error.message)); }
                 else { call.resolve(message.result); }
-            } catch { this.fail(new Error('Invalid response from the PDF browser.')); }
+            } catch {
+                this.fail(new Error('Invalid response from the PDF browser.'));
+                return;
+            }
         }
         this.chunks = start < bytes.length ? [bytes.subarray(start)] : [];
         this.bufferedBytes = start < bytes.length ? bytes.length - start : 0;

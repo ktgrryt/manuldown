@@ -37,7 +37,7 @@ export class PdfPreviewProvider implements vscode.Disposable {
             }
         }), vscode.workspace.onDidChangeConfiguration(event => {
             for (const entry of this.previews.values()) {
-                if (event.affectsConfiguration('manulDown.pdf.browserPath') && entry.session && !entry.session.stale) {
+                if (event.affectsConfiguration('manulDown.pdf.browserPath') && entry.session && !entry.session.stale && !entry.reloading) {
                     entry.session.invalidatePdf();
                     void this.generate(entry);
                 }

@@ -133,10 +133,15 @@ function parseUtterances(body: string, sessionId: string, sessionSource: Source,
         current.text = current.text.replace(/\n+$/, '');
         entries.push(current);
     }
-    for (let i = 0; i < entries.length; i++) {
+    const nextStartBySource = new Map<Source, number>();
+    for (let i = entries.length - 1; i >= 0; i--) {
         const entry = entries[i];
-        const nextSame = entries.slice(i + 1).find(candidate => (candidate.source ?? sessionSource) === (entry.source ?? sessionSource));
-        entry.endMs = nextSame ? Math.max(entry.startMs, nextSame.startMs) : Math.max(entry.startMs, elapsedMs);
+        const entrySource = entry.source ?? sessionSource;
+        const nextStart = nextStartBySource.get(entrySource);
+        entry.endMs = nextStart !== undefined
+            ? Math.max(entry.startMs, nextStart)
+            : Math.max(entry.startMs, elapsedMs);
+        nextStartBySource.set(entrySource, entry.startMs);
     }
     return entries;
 }
@@ -178,7 +183,7 @@ export function parseTranscriptRecord(
         ? model as Model : 'base';
     const created = typeof createdRaw === 'number' ? createdRaw
         : typeof createdRaw === 'string' ? Date.parse(createdRaw) : Number.NaN;
-    if (!Number.isFinite(created)) { return undefined; }
+    if (!Number.isFinite(created) || !Number.isFinite(new Date(created).getTime())) { return undefined; }
     const elapsedMs = typeof elapsedRaw === 'number' && Number.isFinite(elapsedRaw) && elapsedRaw >= 0 ? elapsedRaw : 0;
     const documentPath = typeof documentRaw === 'string' && documentRaw ? documentRaw.replace(/\\/g, '/') : undefined;
     const error = typeof errorRaw === 'string' && errorRaw ? errorRaw : undefined;
@@ -345,7 +350,9 @@ async function collectTranscriptFilesInDir(
     directory: string,
     boundary: string,
     files: Set<string>,
-    counters: { dirs: number }
+    counters: { dirs: number },
+    maxDepth = Number.POSITIVE_INFINITY,
+    depth = 0
 ): Promise<void> {
     if (files.size >= MAX_SCAN_FILES || counters.dirs >= MAX_SCAN_DIRECTORIES) { return; }
     counters.dirs++;
@@ -360,8 +367,8 @@ async function collectTranscriptFilesInDir(
         if (entry.isSymbolicLink()) { continue; }
         const fullPath = path.join(directory, entry.name);
         if (entry.isDirectory()) {
-            if (entry.name.startsWith('.') || SKIP_SCAN_DIRECTORIES.has(entry.name)) { continue; }
-            await collectTranscriptFilesInDir(fullPath, boundary, files, counters);
+            if (depth >= maxDepth || entry.name.startsWith('.') || SKIP_SCAN_DIRECTORIES.has(entry.name)) { continue; }
+            await collectTranscriptFilesInDir(fullPath, boundary, files, counters, maxDepth, depth + 1);
         } else if (entry.isFile() && /\.md$/i.test(entry.name)) {
             if (isNativePathWithinDirectory(fullPath, boundary) && await isTranscriptFileCandidate(fullPath)) {
                 files.add(fullPath);
@@ -407,7 +414,7 @@ export async function scanWorkspaceTranscripts(
 
     if (!recursive) {
         if (hints.scanAllDirs) {
-            await collectTranscriptFilesInDir(rootDir, rootDir, candidateFiles, counters);
+            await collectTranscriptFilesInDir(rootDir, rootDir, candidateFiles, counters, 1);
         } else {
             for (const folderName of targetNames) {
                 const direct = path.join(rootDir, folderName);

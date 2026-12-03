@@ -186,11 +186,32 @@ export function buildWorkspaceRelativeHref(
         : encodedPath;
 }
 
+export function isUnsafeFileUri(uri: Uri): boolean {
+    if (uri.scheme !== 'file') {
+        return false;
+    }
+    if (uri.authority || uri.path.startsWith('//') || uri.path.includes('\\')) {
+        return true;
+    }
+    if (typeof uri.fsPath === 'string' && /^\\\\/.test(uri.fsPath)) {
+        return true;
+    }
+    return false;
+}
+
 export function isUriLexicallyWithinDirectory(
     candidate: Uri,
     directory: Uri
 ): boolean {
     if (candidate.scheme !== directory.scheme || candidate.authority !== directory.authority) {
+        return false;
+    }
+    if (
+        candidate.path.includes('\\') ||
+        directory.path.includes('\\') ||
+        isUnsafeFileUri(candidate) ||
+        isUnsafeFileUri(directory)
+    ) {
         return false;
     }
     const normalizePathForComparison = (value: string): string => {
@@ -266,6 +287,12 @@ export async function isUriSecurelyWithinDirectory(
             return false;
         }
         try {
+            if (
+                candidate.path.split('/').some(segment => segment === '.' || segment === '..') ||
+                directory.path.split('/').some(segment => segment === '.' || segment === '..')
+            ) {
+                return false;
+            }
             const relativePath = path.posix.relative(directory.path, candidate.path);
             const pathSegments = relativePath.split('/').filter(Boolean);
             if (pathSegments.length > 256) {

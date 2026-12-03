@@ -3,6 +3,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { closingBracket, collectMarkdownLinkPaths } from '../utils/markdownImagePaths';
 import {
+    isUnsafeFileUri,
     isUriLexicallyWithinDirectory,
     isUriSecurelyWithinDirectory,
     relativeUriPathWithinDirectory,
@@ -82,7 +83,7 @@ export function resolveLinkTargetUris(
     if (/^file:/i.test(trimmed)) {
         try {
             const parsed = vscode.Uri.parse(trimmed);
-            if (parsed.scheme === 'file' && !parsed.authority) {
+            if (parsed.scheme === 'file' && !isUnsafeFileUri(parsed)) {
                 return [parsed.with({ query: '', fragment: '' })];
             }
         } catch {
@@ -429,16 +430,29 @@ export async function scanWorkspaceBacklinks(
     const canonicalCache = new Map<string, Promise<string>>();
     const resolveKey = (uri: vscode.Uri): Promise<string> => {
         const lexical = lexicalUriKey(uri);
+        if (uri.scheme !== 'file' || isUnsafeFileUri(uri)) {
+            return Promise.resolve(lexical);
+        }
         let pending = canonicalCache.get(lexical);
         if (!pending) {
-            pending = uri.scheme === 'file'
-                ? fs.realpath(uri.fsPath)
-                    .then(resolved => lexicalUriKey(vscode.Uri.file(resolved)))
-                    .catch(() => lexical)
-                : Promise.resolve(lexical);
+            pending = fs.realpath(uri.fsPath)
+                .then(resolved => lexicalUriKey(vscode.Uri.file(resolved)))
+                .catch(() => lexical);
             canonicalCache.set(lexical, pending);
         }
         return pending;
+    };
+    const resolveLinkKey = (uri: vscode.Uri): Promise<string> => {
+        const lexical = lexicalUriKey(uri);
+        if (
+            vscode.workspace.isTrusted === false ||
+            uri.scheme !== 'file' ||
+            isUnsafeFileUri(uri) ||
+            !folders.some(folder => isUriLexicallyWithinDirectory(uri, folder.uri))
+        ) {
+            return Promise.resolve(lexical);
+        }
+        return resolveKey(uri);
     };
 
     const targetLexicalKey = lexicalUriKey(targetUri);
@@ -584,7 +598,7 @@ export async function scanWorkspaceBacklinks(
             uri,
             targetKeys,
             folder.uri,
-            resolveKey,
+            resolveLinkKey,
             maxMatchesPerFile
         );
         if (count === 0) {

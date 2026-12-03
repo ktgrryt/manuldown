@@ -17,12 +17,15 @@ export async function exportDocumentFile(
     }
 
     const { bytes, warnings } = await build();
-    const temporary = target.with({ path: `${target.path}.${getNonce()}.tmp` });
+    let temporary: vscode.Uri | undefined = target.with({ path: `${target.path}.${getNonce()}.tmp` });
     try {
         await vscode.workspace.fs.writeFile(temporary, bytes);
         await vscode.workspace.fs.rename(temporary, target, { overwrite: true });
+        temporary = undefined;
     } finally {
-        await vscode.workspace.fs.delete(temporary).then(undefined, () => {});
+        if (temporary) {
+            await vscode.workspace.fs.delete(temporary).then(undefined, () => {});
+        }
     }
     if (warnings.length) {
         void vscode.window.showWarningMessage(`${format} exported. ${warnings.join(' ')}`);

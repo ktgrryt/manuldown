@@ -26,6 +26,7 @@ import {
 } from '../utils/remoteImageSecurity';
 import {
     encodeMarkdownRelativePath,
+    isUnsafeFileUri,
     isUriLexicallyWithinDirectory,
     isUriSecurelyWithinDirectory,
     normalizeExternalLinkHref,
@@ -5408,6 +5409,9 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         this.imagePickerOpen = true;
         let inserted = false;
         try {
+            if (vscode.workspace.isTrusted === false) {
+                throw new ImageImportError('Saving images is disabled in an untrusted workspace.');
+            }
             const selected = await vscode.window.showOpenDialog({
                 title: 'Insert Image',
                 openLabel: 'Insert Image',
@@ -5863,6 +5867,9 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             if (!allowRemoteImageImport) {
                 throw new Error('Remote image import is disabled.');
             }
+            if (vscode.workspace.isTrusted === false) {
+                throw new ImageImportError('Saving images is disabled in an untrusted workspace.');
+            }
             const remoteImage = await this.fetchRemoteImage(raw, true);
             const mimeType = remoteImage.mimeType || this.getImageMimeTypeFromPath(sourceUri.path);
 
@@ -5911,7 +5918,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         }
         try {
             const decodedUrl = decodeURIComponent(rawUrl);
-            if (/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(decodedUrl)) {
+            if (/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\\]/u.test(decodedUrl)) {
                 return invalid;
             }
             const externalHref = normalizeExternalLinkHref(rawUrl);
@@ -5925,7 +5932,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                     return fileLinksDisabled;
                 }
                 const uri = vscode.Uri.parse(rawUrl);
-                if (uri.scheme !== 'file' || uri.authority) {
+                if (uri.scheme !== 'file' || isUnsafeFileUri(uri)) {
                     return invalid;
                 }
                 try {
@@ -5946,6 +5953,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 !decodedPath ||
                 rawPath.startsWith('//') ||
                 decodedPath.startsWith('//') ||
+                decodedPath.includes('\\') ||
                 (/^[a-z][a-z0-9+.-]*:/i.test(decodedPath) &&
                     !(path.win32.isAbsolute(decodedPath) && !decodedPath.startsWith('/')))
             ) {
@@ -5964,7 +5972,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 ? vscode.Uri.file(path.join(os.homedir(), decodedPath === '~' ? '' : decodedPath.slice(2)))
                 : this.resolveImageSourceUri(decodedPath, document);
             const uri = target.with({ fragment });
-            if (uri.scheme === 'file' && uri.authority) {
+            if (isUnsafeFileUri(uri)) {
                 return invalid;
             }
             const targetsDocumentFileSystem = uri.scheme === document.uri.scheme &&
@@ -6067,8 +6075,9 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                         // Preserve literal percent signs in unencoded paths.
                     }
                     if (!imagePath || imagePath.startsWith('//') || imagePath.startsWith('\\\\') ||
+                        (imagePath.includes('\\') && !(process.platform === 'win32' && /^[a-z]:\\/i.test(imagePath))) ||
                         (/^[a-z][a-z0-9+.-]*:/i.test(imagePath) && !path.win32.isAbsolute(imagePath))) {
-                        vscode.window.showErrorMessage('Opening images with encoded URI schemes is blocked.');
+                        vscode.window.showErrorMessage('Opening images with unsafe or encoded URI paths is blocked.');
                         return;
                     }
                 }
@@ -6076,7 +6085,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 if (hadExplicitScheme) {
                     imageUri = imageUri.with({ query: '', fragment: '' });
                 }
-                if (imageUri.scheme === 'file' && imageUri.authority) {
+                if (isUnsafeFileUri(imageUri)) {
                     vscode.window.showErrorMessage('Opening images from network share paths is blocked.');
                     return;
                 }
@@ -6233,16 +6242,18 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 return null;
             }
 
-            // Reject percent-encoded schemes (e.g. %68ttps://, %64ata:, file:) that
-            // did not have an explicit allowed scheme before decoding.
+            // Reject percent-encoded schemes (e.g. %68ttps://, %64ata:, file:) or backslashes
+            // that could traverse outside the workspace on Windows or remote Windows hosts.
             if (
-                /^[a-z][a-z0-9+.-]*:/i.test(decodedSrc) &&
-                !(path.win32.isAbsolute(decodedSrc) && !decodedSrc.startsWith('/'))
+                (decodedSrc.includes('\\') && !(process.platform === 'win32' && /^[a-z]:\\/i.test(decodedSrc))) ||
+                (/^[a-z][a-z0-9+.-]*:/i.test(decodedSrc) &&
+                    !(path.win32.isAbsolute(decodedSrc) && !decodedSrc.startsWith('/')))
             ) {
                 return null;
             }
 
             let sourceUri = this.resolveImageSourceUri(decodedSrc, document);
+            if (isUnsafeFileUri(sourceUri)) { return null; }
             let root = vscode.workspace.getWorkspaceFolder(document.uri)?.uri || this.getDocumentDirectoryUri(document);
             if (!isUriLexicallyWithinDirectory(sourceUri, root)) {return null;}
             if (sourceUri.scheme === 'file') {

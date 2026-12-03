@@ -275,7 +275,7 @@ export class MarkdownImageMover {
                 }
                 const desired = vscode.Uri.joinPath(destinationDir.directory,
                     image.relativePath);
-                if (key(desired) === key(source)) {
+                if (await this.isSameLocalFile(desired, source)) {
                     replacements.set(sourceKey, source);
                     continue;
                 }
@@ -457,6 +457,30 @@ export class MarkdownImageMover {
                 reserved.add(reservationKey(candidate));
                 return candidate;
             }
+        }
+    }
+
+    private async isSameLocalFile(a: vscode.Uri, b: vscode.Uri): Promise<boolean> {
+        if (key(a) === key(b)) {
+            return true;
+        }
+        if (
+            a.scheme !== 'file' ||
+            b.scheme !== 'file' ||
+            a.with({ query: '', fragment: '' }).toString().toLowerCase() !==
+                b.with({ query: '', fragment: '' }).toString().toLowerCase()
+        ) {
+            return false;
+        }
+        try {
+            const [statA, statB] = await Promise.all([fs.lstat(a.fsPath), fs.lstat(b.fsPath)]);
+            if (statA.ino > 0 && statB.ino > 0) {
+                return statA.dev === statB.dev && statA.ino === statB.ino;
+            }
+            const [realA, realB] = await Promise.all([fs.realpath(a.fsPath), fs.realpath(b.fsPath)]);
+            return realA === realB;
+        } catch {
+            return false;
         }
     }
 

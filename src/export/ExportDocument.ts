@@ -23,7 +23,7 @@ export async function prepareExportDocument(
     for (const node of Array.from<any>(root.querySelectorAll('[data-mdw-caret-anchor], [data-mdw-image-hardbreak-placeholder]'))) {
         node.remove();
     }
-    const usedIds = new Set<string>();
+    const usedIds = new Set<string>(['pdf-content']);
     for (const [index, heading] of Array.from<any>(root.querySelectorAll('h1,h2,h3,h4,h5,h6')).entries()) {
         // Same slug rules as MarkdownToc and MarkdownHeadingSlug.js.
         const base = String(heading.textContent || '').trim().toLowerCase()
@@ -36,7 +36,16 @@ export async function prepareExportDocument(
     }
     for (const link of Array.from<any>(root.querySelectorAll('a[href]'))) {
         const href = link.getAttribute('href') || '';
-        if (!href.startsWith('#') && !normalizeExternalLinkHref(href)) { link.removeAttribute('href'); }
+        if (!href.startsWith('#')) {
+            const normalized = normalizeExternalLinkHref(href);
+            if (normalized) {
+                if (normalized !== href && normalized !== `${href}/`) {
+                    link.setAttribute('href', normalized);
+                }
+            } else {
+                link.removeAttribute('href');
+            }
+        }
     }
     const resources = new Map<string, Promise<string | null>>();
     for (const image of Array.from<any>(root.querySelectorAll('img'))) {

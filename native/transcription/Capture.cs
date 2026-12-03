@@ -15,6 +15,8 @@ class Capture {
         readonly ISampleProvider samples;
         readonly int channels;
         readonly ManualResetEvent stopped = new ManualResetEvent(false);
+        readonly object stopLock = new object();
+        bool disposed;
         public Track(bool loopback) {
             device = loopback ? new WasapiLoopbackCapture() : new WasapiCapture();
             if (device.WaveFormat.SampleRate <= 0 || device.WaveFormat.Channels <= 0) {
@@ -22,7 +24,7 @@ class Capture {
                 throw new InvalidOperationException("Invalid audio device format.");
             }
             buffer = new BufferedWaveProvider(device.WaveFormat);
-            buffer.BufferDuration = TimeSpan.FromSeconds(2);
+            buffer.BufferDuration = TimeSpan.FromSeconds(5);
             samples = new WdlResamplingSampleProvider(buffer.ToSampleProvider(), 16000);
             channels = samples.WaveFormat.Channels;
             device.DataAvailable += (s, e) => {
@@ -30,12 +32,20 @@ class Capture {
                 catch (Exception ex) { Fail(ex.Message); }
             };
             device.RecordingStopped += (s, e) => {
-                stopped.Set();
+                lock (stopLock) {
+                    if (!disposed) stopped.Set();
+                }
                 if (!stopping) Fail(e.Exception == null ? "Audio device disconnected." : e.Exception.Message);
             };
         }
         public void Start() { device.StartRecording(); }
-        public void Stop() { device.StopRecording(); stopped.WaitOne(1000); }
+        public void Stop() {
+            device.StopRecording();
+            lock (stopLock) {
+                if (disposed) return;
+            }
+            stopped.WaitOne(1000);
+        }
         public int Pending {
             get { return (int)(buffer.BufferedDuration.TotalSeconds * 16000); }
         }
@@ -52,7 +62,15 @@ class Capture {
                 offset += stride;
             }
         }
-        public void Dispose() { device.Dispose(); stopped.Dispose(); }
+        public void Dispose() {
+            device.Dispose();
+            lock (stopLock) {
+                if (!disposed) {
+                    disposed = true;
+                    stopped.Dispose();
+                }
+            }
+        }
     }
 
     static volatile bool stopping;

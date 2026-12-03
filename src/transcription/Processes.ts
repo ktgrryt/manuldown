@@ -8,13 +8,25 @@ export type InputSource = 'mic' | 'system';
 export type Source = InputSource | 'both';
 
 const STRIPPED_NATIVE_ENV_KEYS = new Set([
-    'ld_preload',
-    'ld_audit',
-    'ld_library_path',
-    'ld_debug',
-    'ld_dynamic_weak',
     'gconv_path',
+    'developer_dir',
+    'toolchains',
+    'sdkroot',
+    'compiler_path',
+    'cpath',
+    'c_include_path',
+    'cplus_include_path',
+    'library_path',
+    'cor_enable_profiling',
 ]);
+
+const STRIPPED_NATIVE_ENV_PREFIXES = [
+    'dyld_',
+    'ld_',
+    'complus_',
+    'cor_profiler',
+    'dotnet_',
+];
 
 export function sanitizedNativeEnv(
     extra?: Record<string, string>,
@@ -23,7 +35,10 @@ export function sanitizedNativeEnv(
     const env: NodeJS.ProcessEnv = {};
     for (const [key, value] of Object.entries(baseEnv)) {
         const lower = key.toLowerCase();
-        if (lower.startsWith('dyld_') || STRIPPED_NATIVE_ENV_KEYS.has(lower)) {
+        if (
+            STRIPPED_NATIVE_ENV_KEYS.has(lower) ||
+            STRIPPED_NATIVE_ENV_PREFIXES.some(prefix => lower.startsWith(prefix))
+        ) {
             continue;
         }
         if (value !== undefined) {
@@ -141,12 +156,19 @@ export class Recognizer {
             };
             const fail = (error: Error) => { cleanup(); reject(error); };
             const finish = (text: string) => { cleanup(); resolve(text.trim()); };
+            const failAndResetWorker = (error: Error) => {
+                if (this.child === worker) {
+                    this.child = undefined;
+                }
+                fail(error);
+                worker.kill('SIGKILL');
+            };
             const receive = (chunk: Buffer) => {
                 output = Buffer.concat([output, chunk]);
-                if (output.length > 65536) { fail(new Error('Unexpected whisper.cpp output.')); return; }
+                if (output.length > 65536) { failAndResetWorker(new Error('Unexpected whisper.cpp output.')); return; }
                 if (mac && output.length >= 4) {
                     const expected = 4 + output.readUInt32LE(0);
-                    if (output.length > expected) { fail(new Error('Unexpected whisper.cpp output.')); return; }
+                    if (output.length > expected) { failAndResetWorker(new Error('Unexpected whisper.cpp output.')); return; }
                     if (output.length === expected) { finish(output.subarray(4).toString('utf8')); }
                 }
             };

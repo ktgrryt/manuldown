@@ -90,8 +90,12 @@ function escapeXmlText(value: string): string {
         .replace(/>/g, '&gt;');
 }
 
+function normalizeCssInput(cssText: string): string {
+    return String(cssText || '').replace(/\r\n?|\f/g, '\n');
+}
+
 function decodeCssEscapes(cssText: string): string {
-    return cssText.replace(/\\([0-9a-f]{1,6})[\t\r\n\f ]?|\\([^\r\n\f])/gi, (_m, hex, lit) => {
+    return normalizeCssInput(cssText).replace(/\\([0-9a-f]{1,6})[\t\n ]?|\\([^\n])/gi, (_m, hex, lit) => {
         if (hex) {
             const cp = Number.parseInt(hex, 16);
             return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
@@ -100,7 +104,11 @@ function decodeCssEscapes(cssText: string): string {
     });
 }
 
-function replaceCssFunctionCalls(cssText: string, pattern: RegExp, replacement: string): string {
+function replaceCssFunctionCalls(
+    cssText: string,
+    pattern: RegExp,
+    replacement: string | ((innerArg: string) => string)
+): string {
     let result = '';
     let lastIndex = 0;
     pattern.lastIndex = 0;
@@ -109,6 +117,7 @@ function replaceCssFunctionCalls(cssText: string, pattern: RegExp, replacement: 
         result += cssText.slice(lastIndex, match.index);
         let depth = 1;
         let i = pattern.lastIndex;
+        const argStart = i;
         let quote = '';
         while (i < cssText.length && depth > 0) {
             const ch = cssText[i];
@@ -129,7 +138,8 @@ function replaceCssFunctionCalls(cssText: string, pattern: RegExp, replacement: 
             }
             i++;
         }
-        result += replacement;
+        const innerArg = depth === 0 ? cssText.slice(argStart, i - 1) : cssText.slice(argStart, i);
+        result += typeof replacement === 'function' ? replacement(innerArg) : replacement;
         lastIndex = i;
         pattern.lastIndex = i;
     }
@@ -143,24 +153,77 @@ const CSS_PRESENTATION_ATTRS = new Set([
     'background', 'background-image',
 ]);
 
-export function sanitizeSvgCss(cssText: string): string {
-    let sanitized = String(cssText || '').replace(/\/\*[\s\S]*?\*\//g, '');
-    if (sanitized.includes('\\')) {
-        const decoded = decodeCssEscapes(sanitized);
-        if (/@import\b|url\s*\(|(?:(?:-webkit-)?image-set|image)\s*\(|expression\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(decoded)) {
-            sanitized = decoded;
+const FORBIDDEN_CSS_TOKEN_PATTERN = /@import\b|url\s*\(|(?:(?:-webkit-)?image-set|image|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i;
+const FORBIDDEN_CSS_FINAL_PATTERN = /@import\b|(?:(?:-webkit-)?image-set|image|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i;
+
+function hasDisallowedCssUrl(cssText: string): boolean {
+    const pattern = /url\s*\(/gi;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(cssText)) !== null) {
+        let depth = 1;
+        let i = pattern.lastIndex;
+        const argStart = i;
+        let quote = '';
+        while (i < cssText.length && depth > 0) {
+            const ch = cssText[i];
+            if (quote) {
+                if (ch === '\\' && i + 1 < cssText.length) {
+                    i += 2;
+                    continue;
+                }
+                if (ch === quote) {
+                    quote = '';
+                }
+            } else if (ch === '"' || ch === '\'') {
+                quote = ch;
+            } else if (ch === '(') {
+                depth++;
+            } else if (ch === ')') {
+                depth--;
+            }
+            i++;
         }
+        if (depth !== 0) {
+            return true;
+        }
+        const cleaned = cssText.slice(argStart, i - 1).trim().replace(/^['"]|['"]$/g, '').trim();
+        if (!SAFE_FRAGMENT_REF.test(cleaned)) {
+            return true;
+        }
+        pattern.lastIndex = i;
     }
-    sanitized = sanitized
-        .replace(/@import\b[\s\S]*?(?:;|$)/gi, '')
-        .replace(/url\s*\(([^)]*)\)/gi, (_match, rawArg) => {
+    return false;
+}
+
+export function sanitizeSvgCss(cssText: string): string {
+    let sanitized = normalizeCssInput(cssText);
+    for (let pass = 0; pass < 8; pass++) {
+        const previous = sanitized;
+        sanitized = sanitized.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '');
+        if (sanitized.includes('\\')) {
+            const decoded = decodeCssEscapes(sanitized);
+            if (FORBIDDEN_CSS_TOKEN_PATTERN.test(decoded)) {
+                sanitized = decoded;
+            }
+        }
+        sanitized = sanitized.replace(/@import\b[\s\S]*?(?:;|$)/gi, ' ');
+        sanitized = replaceCssFunctionCalls(sanitized, /url\s*\(/gi, rawArg => {
             const cleaned = String(rawArg || '').trim().replace(/^['"]|['"]$/g, '').trim();
             return SAFE_FRAGMENT_REF.test(cleaned) ? `url(${cleaned})` : 'none';
         });
-    sanitized = replaceCssFunctionCalls(sanitized, /(?:(?:-webkit-)?image-set|image|expression)\s*\(/gi, 'none');
-    return sanitized
-        .replace(/(?:-moz-binding|behavior)\s*:[^;{}]+/gi, '')
-        .replace(/javascript\s*:/gi, '');
+        sanitized = replaceCssFunctionCalls(sanitized, /(?:(?:-webkit-)?image-set|image|expression)\s*\(/gi, 'none');
+        sanitized = sanitized
+            .replace(/(?:-moz-binding|behavior)\s*:[^;{}]+/gi, ' ')
+            .replace(/javascript\s*:/gi, ' ');
+        if (sanitized === previous) {
+            break;
+        }
+    }
+    const finalDecoded = decodeCssEscapes(sanitized.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, ''));
+    if (FORBIDDEN_CSS_FINAL_PATTERN.test(finalDecoded) || hasDisallowedCssUrl(finalDecoded)) {
+        return '';
+    }
+    return sanitized;
 }
 
 function sanitizeAttributeValue(tagLower: string, attrLower: string, rawValue: string): string | null {

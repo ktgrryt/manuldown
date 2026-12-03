@@ -35,6 +35,7 @@ function replaceMermaidCssFunctionCalls(cssText, pattern, replacement) {
         result += cssText.slice(lastIndex, match.index);
         let depth = 1;
         let i = pattern.lastIndex;
+        const argStart = i;
         let quote = '';
         while (i < cssText.length && depth > 0) {
             const ch = cssText[i];
@@ -53,15 +54,20 @@ function replaceMermaidCssFunctionCalls(cssText, pattern, replacement) {
             }
             i++;
         }
-        result += replacement;
+        const innerArg = depth === 0 ? cssText.slice(argStart, i - 1) : cssText.slice(argStart, i);
+        result += typeof replacement === 'function' ? replacement(innerArg) : replacement;
         lastIndex = i;
         pattern.lastIndex = i;
     }
     return lastIndex === 0 ? cssText : result + cssText.slice(lastIndex);
 }
 
+function normalizeMermaidCssInput(cssText) {
+    return String(cssText || '').replace(/\r\n?|\f/g, '\n');
+}
+
 function decodeMermaidCssEscapes(cssText) {
-    return String(cssText || '').replace(/\\([0-9a-f]{1,6})[\t\r\n\f ]?|\\([^\r\n\f])/gi, (_match, hex, literal) => {
+    return normalizeMermaidCssInput(cssText).replace(/\\([0-9a-f]{1,6})[\t\n ]?|\\([^\n])/gi, (_match, hex, literal) => {
         if (hex) {
             const codePoint = Number.parseInt(hex, 16);
             if (Number.isFinite(codePoint) && codePoint > 0 && codePoint <= 0x10ffff) {
@@ -73,27 +79,70 @@ function decodeMermaidCssEscapes(cssText) {
     });
 }
 
-function sanitizeMermaidCssText(cssText) {
-    let sanitized = String(cssText || '').replace(/\/\*[\s\S]*?\*\//g, '');
-    if (sanitized.includes('\\')) {
-        const decoded = decodeMermaidCssEscapes(sanitized);
-        if (/@import\b|url\s*\(|(?:(?:-webkit-)?image-set|image)\s*\(|expression\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(decoded)) {
-            sanitized = decoded;
+function hasDisallowedMermaidCssUrl(cssText) {
+    const urlPattern = /url\s*\(/gi;
+    let match;
+    while ((match = urlPattern.exec(cssText)) !== null) {
+        let depth = 1;
+        let i = urlPattern.lastIndex;
+        const argStart = i;
+        let quote = '';
+        while (i < cssText.length && depth > 0) {
+            const ch = cssText[i];
+            if (quote) {
+                if (ch === '\\' && i + 1 < cssText.length) {
+                    i += 2;
+                    continue;
+                }
+                if (ch === quote) quote = '';
+            } else if (ch === '"' || ch === '\'') {
+                quote = ch;
+            } else if (ch === '(') {
+                depth++;
+            } else if (ch === ')') {
+                depth--;
+            }
+            i++;
         }
+        if (depth !== 0) return true;
+        const cleaned = cssText.slice(argStart, i - 1).trim().replace(/^['"]|['"]$/g, '').trim();
+        if (!/^#[A-Za-z0-9_.:-]+$/.test(cleaned)) return true;
+        urlPattern.lastIndex = i;
     }
-    sanitized = sanitized
-        .replace(/@import\b[\s\S]*?(?:;|$)/gi, '')
-        .replace(/url\s*\(([^)]*)\)/gi, (match, rawArg) => {
+    return false;
+}
+
+function sanitizeMermaidCssText(cssText) {
+    let sanitized = normalizeMermaidCssInput(cssText);
+    for (let pass = 0; pass < 8; pass++) {
+        const previous = sanitized;
+        sanitized = sanitized.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '');
+        if (sanitized.includes('\\')) {
+            const decoded = decodeMermaidCssEscapes(sanitized);
+            if (/@import\b|url\s*\(|(?:(?:-webkit-)?image-set|image|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(decoded)) {
+                sanitized = decoded;
+            }
+        }
+        sanitized = sanitized.replace(/@import\b[\s\S]*?(?:;|$)/gi, ' ');
+        sanitized = replaceMermaidCssFunctionCalls(sanitized, /url\s*\(/gi, rawArg => {
             const cleaned = String(rawArg || '').trim().replace(/^['"]|['"]$/g, '').trim();
             if (/^#[A-Za-z0-9_.:-]+$/.test(cleaned)) {
                 return `url(${cleaned})`;
             }
             return 'none';
         });
-    sanitized = replaceMermaidCssFunctionCalls(sanitized, /(?:(?:-webkit-)?image-set|image|expression)\s*\(/gi, 'none');
-    sanitized = sanitized
-        .replace(/(?:-moz-binding|behavior)\s*:[^;{}]+/gi, '')
-        .replace(/javascript\s*:/gi, '');
+        sanitized = replaceMermaidCssFunctionCalls(sanitized, /(?:(?:-webkit-)?image-set|image|expression)\s*\(/gi, 'none');
+        sanitized = sanitized
+            .replace(/(?:-moz-binding|behavior)\s*:[^;{}]+/gi, ' ')
+            .replace(/javascript\s*:/gi, ' ');
+        if (sanitized === previous) {
+            break;
+        }
+    }
+    const finalDecoded = decodeMermaidCssEscapes(sanitized.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, ''));
+    if (/@import\b|(?:(?:-webkit-)?image-set|image|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(finalDecoded) || hasDisallowedMermaidCssUrl(finalDecoded)) {
+        return '';
+    }
     return sanitized;
 }
 
@@ -833,7 +882,13 @@ export class CodeBlockManager {
             return;
         }
 
-        const renderId = `mermaid-${++this.mermaidIdCounter}`;
+        let renderId;
+        do {
+            renderId = `mdw-mermaid-${++this.mermaidIdCounter}-${Math.random().toString(36).slice(2, 8)}`;
+        } while (
+            typeof document !== 'undefined' &&
+            (document.getElementById(renderId) || document.getElementById(`d${renderId}`) || document.getElementById(`i${renderId}`))
+        );
         let result;
         try {
             result = window.mermaid.render(renderId, code);
@@ -850,7 +905,8 @@ export class CodeBlockManager {
             }
             const preview = this._ensureMermaidPreview(pre);
             this._applyMermaidSvg(preview, svg, bindFunctions);
-            this.mermaidCache.set(pre, { code, svg });
+            const sanitizedSvg = preview.querySelector('svg')?.outerHTML || '';
+            this.mermaidCache.set(pre, { code, svg: sanitizedSvg });
         };
 
         if (typeof result === 'string') {
@@ -908,7 +964,16 @@ export class CodeBlockManager {
         try {
             const parser = new DOMParser();
             const doc = parser.parseFromString(svgText, 'image/svg+xml');
-            const svg = doc.documentElement;
+            if (!doc || doc.querySelector('parsererror')) {
+                return null;
+            }
+            const root = doc.documentElement;
+            const svg = root && String(root.tagName || '').toLowerCase() === 'svg'
+                ? root
+                : doc.querySelector('svg');
+            if (!svg || String(svg.tagName || '').toLowerCase() !== 'svg') {
+                return null;
+            }
             this._sanitizeMermaidPreview(doc);
 
             const widthAttr = svg.getAttribute('width') || '';
@@ -942,8 +1007,8 @@ export class CodeBlockManager {
             const serialized = new XMLSerializer().serializeToString(svg);
             return { svgText: serialized, width, height };
         } catch (error) {
-            const fallbackSize = this._getSvgSize(svgText);
-            return { svgText, width: fallbackSize.width, height: fallbackSize.height };
+            console.warn('Failed to sanitize Mermaid SVG for export:', error);
+            return null;
         }
     }
 
@@ -1376,6 +1441,10 @@ export class CodeBlockManager {
             return;
         }
         const prepared = this._prepareMermaidSvgForExport(cached.svg);
+        if (!prepared) {
+            console.warn('Mermaid SVG failed export sanitization');
+            return;
+        }
         const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(prepared.svgText)}`;
         this._saveMermaidImage(svgDataUrl, 'image/svg+xml', filename);
     }
@@ -1387,6 +1456,10 @@ export class CodeBlockManager {
             return;
         }
         const prepared = this._prepareMermaidSvgForExport(cached.svg);
+        if (!prepared) {
+            console.warn('Mermaid SVG failed export sanitization');
+            return;
+        }
         const { width, height, svgText } = prepared;
         const img = new Image();
         img.onload = () => {

@@ -751,6 +751,16 @@ export async function findUnusedImages(
 export async function deleteUnusedImages(
     candidates: readonly UnusedImageCandidate[]
 ): Promise<ImageCleanupDeleteResult> {
+    if (vscode.workspace.isTrusted === false) {
+        return {
+            deleted: [],
+            failed: candidates.map(candidate => ({
+                candidate,
+                error: new Error('ManulDown requires a trusted workspace to clean up unused images.'),
+            })),
+            removedDirectories: [],
+        };
+    }
     const deleted: UnusedImageCandidate[] = [];
     const failed: Array<{ readonly candidate: UnusedImageCandidate; readonly error: unknown }> = [];
     const cleanupDirectories = new Map<string, { uri: vscode.Uri; root: vscode.Uri }>();
@@ -996,7 +1006,31 @@ export async function runUnusedImageCleanup(
         return;
     }
 
-    const result = await deleteUnusedImages(selected);
+    // Re-verify workspace trust and that selected candidates are still unreferenced
+    // after confirmation in case documents were edited while the dialog was open.
+    const verifyToken: vscode.CancellationToken = {
+        isCancellationRequested: false,
+        onCancellationRequested: () => ({ dispose() { /* no-op */ } }),
+    };
+    const verifiedScan = await findUnusedImages(scope, verifyToken, options.scanOptions);
+    if (verifiedScan.status !== 'ok') {
+        if (verifiedScan.status === 'untrusted') {
+            void vscode.window.showWarningMessage('ManulDown requires a trusted workspace to clean up unused images.');
+        } else if (verifiedScan.status === 'incomplete') {
+            void vscode.window.showWarningMessage(
+                `ManulDown stopped image cleanup to avoid deleting referenced files: ${verifiedScan.reason}`
+            );
+        }
+        return;
+    }
+    const stillUnusedKeys = new Set(verifiedScan.candidates.map(candidate => key(candidate.uri)));
+    const verifiedSelected = selected.filter(candidate => stillUnusedKeys.has(key(candidate.uri)));
+    if (verifiedSelected.length === 0) {
+        void vscode.window.showInformationMessage('Selected images are now referenced or already removed.');
+        return;
+    }
+
+    const result = await deleteUnusedImages(verifiedSelected);
     const deletedCount = result.deleted.length;
     const failedCount = result.failed.length;
     const freedBytes = result.deleted.reduce((sum, item) => sum + item.size, 0);

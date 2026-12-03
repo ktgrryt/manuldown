@@ -710,7 +710,9 @@ export class TranscriptPanel {
         }
         document.body.dataset.transcriptVisible = String(visible);
         if (notify) {
-            document.getElementById('toc-content').hidden = visible;
+            const tocContent = this.panel.closest?.('#toc-container')?.querySelector('#toc-content') ||
+                document.getElementById('toc-content');
+            if (tocContent) tocContent.hidden = visible;
             this.setTranscriptVisible(visible);
             this.vscode.setState({
                 ...this.vscode.getState(),
@@ -1006,9 +1008,11 @@ export class TranscriptPanel {
         ];
         this.updateHeaderOverflow();
 
-        const error = document.getElementById('transcript-error');
-        error.hidden = preparing || !session?.error;
-        if (error.textContent !== (session?.error || '')) error.textContent = session?.error || '';
+        const error = this.panel.querySelector('#transcript-error') || document.getElementById('transcript-error');
+        if (error) {
+            error.hidden = preparing || !session?.error;
+            if (error.textContent !== (session?.error || '')) error.textContent = session?.error || '';
+        }
         this.list.hidden = !hasSpeech;
         this.list.setAttribute('aria-busy', String(Boolean(busy)));
         this.buttons.start.hidden = active || hasSpeech;

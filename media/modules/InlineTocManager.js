@@ -66,7 +66,16 @@ export class InlineTocManager {
         else {
             let id = href.slice(1);
             try { id = decodeURIComponent(id); } catch (_error) { /* Preserve literal fragments. */ }
-            const heading = this.document.getElementById(id);
+            const headings = this.getHeadings();
+            let heading = id
+                ? headings.find(item => (item.getAttribute?.('data-mdw-heading-id') || item.id) === id)
+                : null;
+            if (!heading && id) {
+                const candidate = this.document.getElementById(id);
+                if (candidate && candidate !== this.editor && this.editor.contains(candidate)) {
+                    heading = candidate;
+                }
+            }
             if (heading && this.editor.contains(heading)) {
                 this.editor.focus?.({ preventScroll: true });
                 const range = this.document.createRange();

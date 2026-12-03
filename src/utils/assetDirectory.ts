@@ -21,7 +21,7 @@ export interface ParsedDirectoryTemplate {
 
 export function sanitizeDocumentFolderName(documentPath: string): string {
     const parsed = path.posix.parse(documentPath.replace(/\\/g, '/')).name;
-    const cleaned = parsed.replace(/[\\/]/g, '').trim();
+    const cleaned = parsed.replace(/[\\/]/g, '').replace(/[\s.]+$/, '').trim();
     if (!cleaned || cleaned === '.' || cleaned === '..' || UNSAFE_SETTING_PATTERN.test(cleaned)) {
         return 'document';
     }
@@ -90,6 +90,9 @@ export function parseDirectoryTemplate(
         : undefined;
     const segments = templateSegments.map(part => part.replace(/\$\{documentName\}/g, documentName));
     for (const segment of segments) {
+        if (segment !== '..' && /[\s.]+$/.test(segment)) {
+            throw new Error('The configured directory path cannot end a segment with spaces or dots.');
+        }
         const trimmedSegment = segment.replace(/[\s.]+$/, '');
         if (
             RESERVED_DIRECTORY_SEGMENTS.has(segment.toLowerCase()) ||

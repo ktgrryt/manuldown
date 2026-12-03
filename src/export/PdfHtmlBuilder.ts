@@ -74,7 +74,10 @@ export async function buildPdfContent(
         title.textContent = 'Footnotes';
         section.appendChild(title);
         for (const note of notes) { section.appendChild(note); }
-        associations.set(section, associations.get(notes[0]));
+        const sourceBlock = notes.map(note => associations.get(note)).find(Boolean);
+        if (sourceBlock) {
+            associations.set(section, sourceBlock);
+        }
         root.appendChild(section);
     }
     for (const checkbox of Array.from<any>(root.querySelectorAll('input'))) {

@@ -323,30 +323,38 @@ export function deactivate() {
     return provider?.finishTranscription();
 }
 
+type DefaultAssociationPromptResult = 'accepted' | 'declined' | 'dismissed' | 'skipped';
+
 async function initializeDefaultMarkdownAssociation(context: vscode.ExtensionContext): Promise<void> {
-    const explicitlyAccepted = await promptForDefaultMarkdownAssociation(context);
+    const promptResult = await promptForDefaultMarkdownAssociation(context);
+    if (promptResult === 'dismissed') {
+        return;
+    }
+    const explicitlyAccepted = promptResult === 'accepted';
     const updated = await syncDefaultMarkdownAssociationWithSetting(context, explicitlyAccepted);
     if (explicitlyAccepted && updated) {
         vscode.window.showInformationMessage('ManulDown is now the default editor for Markdown files.');
     }
 }
 
-async function promptForDefaultMarkdownAssociation(context: vscode.ExtensionContext): Promise<boolean> {
+async function promptForDefaultMarkdownAssociation(
+    context: vscode.ExtensionContext
+): Promise<DefaultAssociationPromptResult> {
     const hasPrompted = context.globalState.get<boolean>(MARKDOWN_ASSOCIATION_PROMPT_KEY, false);
     if (hasPrompted) {
-        return false;
+        return 'skipped';
     }
 
     if (!getOpenByDefaultSetting()) {
         await context.globalState.update(MARKDOWN_ASSOCIATION_PROMPT_KEY, true);
-        return false;
+        return 'skipped';
     }
 
     const editorAssociations = getEditorAssociations();
 
     if (editorAssociations[MARKDOWN_FILE_ASSOCIATION_KEY] === MANULDOWN_EDITOR_VIEW_TYPE) {
         await context.globalState.update(MARKDOWN_ASSOCIATION_PROMPT_KEY, true);
-        return false;
+        return 'skipped';
     }
 
     const setDefaultAction = 'Set as Default';
@@ -362,27 +370,27 @@ async function promptForDefaultMarkdownAssociation(context: vscode.ExtensionCont
         try {
             await setOpenByDefaultSetting(true);
             await context.globalState.update(MARKDOWN_ASSOCIATION_PROMPT_KEY, true);
-            return true;
+            return 'accepted';
         } catch {
             vscode.window.showErrorMessage('Failed to save the default Markdown editor setting.');
-            return false;
+            return 'dismissed';
         }
     }
 
     if (selection !== skipAction) {
         // User dismissed the modal (e.g. Escape or close button); leave settings untouched.
-        return false;
+        return 'dismissed';
     }
 
     try {
         await setOpenByDefaultSetting(false);
     } catch {
         vscode.window.showErrorMessage('Failed to save the default Markdown editor setting.');
-        return false;
+        return 'dismissed';
     }
 
     await context.globalState.update(MARKDOWN_ASSOCIATION_PROMPT_KEY, true);
-    return false;
+    return 'declined';
 }
 
 async function syncDefaultMarkdownAssociationWithSetting(

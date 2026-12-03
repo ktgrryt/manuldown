@@ -5,9 +5,16 @@
  */
 
 const INLINE_DATA_URL_MIN_LENGTH = 256;
-const INLINE_DATA_URL_TOKEN_PREFIX = 'mdw-history-data-url://';
 const INLINE_DATA_URL_PATTERN = /data:image\/[a-z0-9.+-]+(?:;[^"'\s<>),;]*)*,[A-Za-z0-9+/=%_-]{256,}/gi;
-const INLINE_DATA_URL_TOKEN_PATTERN = /mdw-history-data-url:\/\/(\d+)/g;
+
+function createInlineDataUrlTokenNonce() {
+    if (typeof globalThis !== 'undefined' && globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function') {
+        const bytes = new Uint8Array(8);
+        globalThis.crypto.getRandomValues(bytes);
+        return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    }
+    return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export class StateManager {
     constructor(editor, vscodeApi, options = {}) {
@@ -15,6 +22,9 @@ export class StateManager {
         this.vscodeApi = vscodeApi;
         this.undoStack = [];
         this.redoStack = [];
+        const tokenNonce = createInlineDataUrlTokenNonce();
+        this.inlineDataUrlTokenPrefix = `mdw-history-data-url-${tokenNonce}://`;
+        this.inlineDataUrlTokenPattern = new RegExp(`mdw-history-data-url-${tokenNonce}:\\/\\/(\\d+)`, 'g');
         this.inlineDataUrlPool = new Map();
         this.inlineDataUrlToToken = new Map();
         this.nextInlineDataUrlId = 1;
@@ -45,7 +55,7 @@ export class StateManager {
         return text.replace(INLINE_DATA_URL_PATTERN, (match) => {
             let token = this.inlineDataUrlToToken.get(match);
             if (!token) {
-                token = `${INLINE_DATA_URL_TOKEN_PREFIX}${this.nextInlineDataUrlId++}`;
+                token = `${this.inlineDataUrlTokenPrefix}${this.nextInlineDataUrlId++}`;
                 this.inlineDataUrlToToken.set(match, token);
                 this.inlineDataUrlPool.set(token, match);
             }
@@ -55,20 +65,21 @@ export class StateManager {
 
     expandInlineDataUrls(html) {
         const text = String(html || '');
-        if (!text.includes(INLINE_DATA_URL_TOKEN_PREFIX)) {
+        if (!text.includes(this.inlineDataUrlTokenPrefix)) {
             return text;
         }
-        return text.replace(INLINE_DATA_URL_TOKEN_PATTERN, (match) => this.inlineDataUrlPool.get(match) ?? match);
+        this.inlineDataUrlTokenPattern.lastIndex = 0;
+        return text.replace(this.inlineDataUrlTokenPattern, (match) => this.inlineDataUrlPool.get(match) ?? match);
     }
 
     pruneInlineDataUrlPool() {
         if (this.inlineDataUrlPool.size === 0) return;
         const referenced = new Set();
         const scan = (html) => {
-            if (!html || !html.includes(INLINE_DATA_URL_TOKEN_PREFIX)) return;
-            INLINE_DATA_URL_TOKEN_PATTERN.lastIndex = 0;
+            if (!html || !html.includes(this.inlineDataUrlTokenPrefix)) return;
+            this.inlineDataUrlTokenPattern.lastIndex = 0;
             let match;
-            while ((match = INLINE_DATA_URL_TOKEN_PATTERN.exec(html)) !== null) {
+            while ((match = this.inlineDataUrlTokenPattern.exec(html)) !== null) {
                 referenced.add(match[0]);
             }
         };
@@ -230,6 +241,7 @@ export class StateManager {
             }
         }
         this.trimHistory();
+        this.pruneInlineDataUrlPool();
     }
 
     resolveImageSrc(requestId, resolvedSrc) {
@@ -271,6 +283,7 @@ export class StateManager {
             }
         }
         this.trimHistory();
+        this.pruneInlineDataUrlPool();
     }
 
     clearRedoHistory({ prune = true } = {}) {

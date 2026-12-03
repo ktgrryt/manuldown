@@ -33,8 +33,26 @@ window.manulPdfReady = (async () => {
         code.parentElement.replaceWith(block);
     }
     if (window.Prism && typeof window.Prism.highlightElement === 'function') {
+        const MAX_PRISM_HIGHLIGHT_CHARS = 100_000;
+        const MAX_PRISM_HIGHLIGHT_LINE_CHARS = 4096;
         for (const code of root.querySelectorAll('pre > code')) {
-            if (!hasClassCaseInsensitive(code, 'language-mermaid')) window.Prism.highlightElement(code);
+            if (hasClassCaseInsensitive(code, 'language-mermaid')) continue;
+            if (code.parentElement?.hasAttribute('data-mdw-opaque-kind')) continue;
+            const sourceText = code.textContent || '';
+            if (sourceText.length > MAX_PRISM_HIGHLIGHT_CHARS) continue;
+            let hasLongLine = false;
+            for (const line of sourceText.split('\n')) {
+                if (line.length > MAX_PRISM_HIGHLIGHT_LINE_CHARS) {
+                    hasLongLine = true;
+                    break;
+                }
+            }
+            if (hasLongLine) continue;
+            try {
+                window.Prism.highlightElement(code);
+            } catch (_error) {
+                // Keep plain unhighlighted code text when a Prism grammar fails.
+            }
         }
     }
     await deadline(document.fonts.ready, 'Font loading');
@@ -42,13 +60,24 @@ window.manulPdfReady = (async () => {
         window.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'default',
             fontFamily: window.getComputedStyle(document.body).fontFamily });
         let sequence = 0;
+        const allocateMermaidId = () => {
+            let candidate;
+            do {
+                candidate = `mdw-export-diagram-${sequence++}-${Math.random().toString(36).slice(2, 8)}`;
+            } while (
+                document.getElementById(candidate) ||
+                document.getElementById(`d${candidate}`) ||
+                document.getElementById(`i${candidate}`)
+            );
+            return candidate;
+        };
         for (const code of [...root.querySelectorAll('pre > code')].filter(el => hasClassCaseInsensitive(el, 'language-mermaid'))) {
             const container = document.createElement('div');
             container.className = 'export-diagram';
             const id = code.parentElement.getAttribute('data-export-block');
             if (id) container.setAttribute('data-export-block', id);
             try {
-                const { svg } = await deadline(window.mermaid.render(`pdf-diagram-${sequence++}`, code.textContent), 'Diagram rendering');
+                const { svg } = await deadline(window.mermaid.render(allocateMermaidId(), code.textContent), 'Diagram rendering');
                 const forbiddenTags = new Set([
                     'script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet',
                     'base', 'link', 'meta', 'form', 'input', 'button', 'select', 'textarea',
@@ -75,6 +104,7 @@ window.manulPdfReady = (async () => {
                         result += text.slice(lastIndex, match.index);
                         let depth = 1;
                         let i = pattern.lastIndex;
+                        const argStart = i;
                         let quote = '';
                         while (i < text.length && depth > 0) {
                             const ch = text[i];
@@ -90,36 +120,77 @@ window.manulPdfReady = (async () => {
                             }
                             i++;
                         }
-                        result += replacement;
+                        const innerArg = depth === 0 ? text.slice(argStart, i - 1) : text.slice(argStart, i);
+                        result += typeof replacement === 'function' ? replacement(innerArg) : replacement;
                         lastIndex = i;
                         pattern.lastIndex = i;
                     }
                     return lastIndex === 0 ? text : result + text.slice(lastIndex);
                 };
-                const sanitizeCss = cssText => {
-                    let sanitized = String(cssText || '').replace(/\/\*[\s\S]*?\*\//g, '');
-                    if (sanitized.includes('\\')) {
-                        const decoded = sanitized.replace(/\\([0-9a-f]{1,6})[\t\r\n\f ]?|\\([^\r\n\f])/gi, (_m, hex, lit) => {
-                            if (hex) {
-                                const cp = Number.parseInt(hex, 16);
-                                return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
-                            }
-                            return lit || '';
-                        });
-                        if (/@import\b|url\s*\(|(?:(?:-webkit-)?image-set|image)\s*\(|expression\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(decoded)) {
-                            sanitized = decoded;
-                        }
+                const normalizeCss = text => String(text || '').replace(/\r\n?|\f/g, '\n');
+                const decodeCss = text => normalizeCss(text).replace(/\\([0-9a-f]{1,6})[\t\n ]?|\\([^\n])/gi, (_m, hex, lit) => {
+                    if (hex) {
+                        const cp = Number.parseInt(hex, 16);
+                        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
                     }
-                    sanitized = sanitized
-                        .replace(/@import\b[\s\S]*?(?:;|$)/gi, '')
-                        .replace(/url\s*\(([^)]*)\)/gi, (_m, rawArg) => {
+                    return lit || '';
+                });
+                const hasDisallowedUrl = text => {
+                    const urlPattern = /url\s*\(/gi;
+                    let match;
+                    while ((match = urlPattern.exec(text)) !== null) {
+                        let depth = 1;
+                        let i = urlPattern.lastIndex;
+                        const argStart = i;
+                        let quote = '';
+                        while (i < text.length && depth > 0) {
+                            const ch = text[i];
+                            if (quote) {
+                                if (ch === '\\' && i + 1 < text.length) { i += 2; continue; }
+                                if (ch === quote) quote = '';
+                            } else if (ch === '"' || ch === '\'') {
+                                quote = ch;
+                            } else if (ch === '(') {
+                                depth++;
+                            } else if (ch === ')') {
+                                depth--;
+                            }
+                            i++;
+                        }
+                        if (depth !== 0) return true;
+                        const cleaned = text.slice(argStart, i - 1).trim().replace(/^['"]|['"]$/g, '').trim();
+                        if (!/^#[A-Za-z0-9_.:-]+$/.test(cleaned)) return true;
+                        urlPattern.lastIndex = i;
+                    }
+                    return false;
+                };
+                const sanitizeCss = cssText => {
+                    let sanitized = normalizeCss(cssText);
+                    for (let pass = 0; pass < 8; pass++) {
+                        const previous = sanitized;
+                        sanitized = sanitized.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '');
+                        if (sanitized.includes('\\')) {
+                            const decoded = decodeCss(sanitized);
+                            if (/@import\b|url\s*\(|(?:(?:-webkit-)?image-set|image|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(decoded)) {
+                                sanitized = decoded;
+                            }
+                        }
+                        sanitized = sanitized.replace(/@import\b[\s\S]*?(?:;|$)/gi, ' ');
+                        sanitized = replaceCssCalls(sanitized, /url\s*\(/gi, rawArg => {
                             const cleaned = String(rawArg || '').trim().replace(/^['"]|['"]$/g, '').trim();
                             return /^#[A-Za-z0-9_.:-]+$/.test(cleaned) ? `url(${cleaned})` : 'none';
                         });
-                    sanitized = replaceCssCalls(sanitized, /(?:(?:-webkit-)?image-set|image|expression)\s*\(/gi, 'none');
-                    return sanitized
-                        .replace(/(?:-moz-binding|behavior)\s*:[^;{}]+/gi, '')
-                        .replace(/javascript\s*:/gi, '');
+                        sanitized = replaceCssCalls(sanitized, /(?:(?:-webkit-)?image-set|image|expression)\s*\(/gi, 'none');
+                        sanitized = sanitized
+                            .replace(/(?:-moz-binding|behavior)\s*:[^;{}]+/gi, ' ')
+                            .replace(/javascript\s*:/gi, ' ');
+                        if (sanitized === previous) break;
+                    }
+                    const finalDecoded = decodeCss(sanitized.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, ''));
+                    if (/@import\b|(?:(?:-webkit-)?image-set|image|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(finalDecoded) || hasDisallowedUrl(finalDecoded)) {
+                        return '';
+                    }
+                    return sanitized;
                 };
                 // Parse and sanitize in an inert <template> before attaching to the DOM.
                 const template = document.createElement('template');

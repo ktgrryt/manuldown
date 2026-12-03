@@ -2833,7 +2833,7 @@ export class TableManager {
                 pos = runEnd;
             }
         }
-        const detectedLinkPattern = /https?:\/\/[^\s<>"'`]+|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
+        const detectedLinkPattern = /https?:\/\/[^\s<>"'`]+|(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@(?:[A-Z0-9-]+\.)+[A-Z]{2,}/gi;
         const tokens = [];
         let lastIndex = 0;
         let match;

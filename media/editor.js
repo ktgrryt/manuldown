@@ -798,7 +798,31 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             if (/^https:\/\//i.test(src) && settingsState.allowRemoteImages && remoteImagesPermittedByCsp) {
                 try {
                     const parsed = new URL(src);
-                    const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+                    const host = parsed.hostname
+                        .replace(/^\[|\]$/g, '')
+                        .replace(/%.*$/, '')
+                        .toLowerCase()
+                        .replace(/\.+$/, '');
+                    const isPrivateIpv4 = (
+                        /^0\./.test(host) ||
+                        /^127\./.test(host) ||
+                        /^10\./.test(host) ||
+                        /^169\.254\./.test(host) ||
+                        /^192\.0\.0\./.test(host) ||
+                        /^192\.0\.2\./.test(host) ||
+                        /^192\.88\.99\./.test(host) ||
+                        /^192\.168\./.test(host) ||
+                        /^172\.(?:1[6-9]|2\d|3[01])\./.test(host) ||
+                        /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
+                        /^198\.(?:1[89]|51\.100)\./.test(host) ||
+                        /^203\.0\.113\./.test(host) ||
+                        /^(?:22[4-9]|2[34]\d|25[0-5])\./.test(host)
+                    );
+                    const isPrivateIpv6 = host.includes(':') && (
+                        !/^[23][0-9a-f]{3}:/i.test(host) ||
+                        /^2001:(?::|0:|2:(?:0:|:)|[12][0-9a-f]:|db8:)/i.test(host) ||
+                        /^2002:/i.test(host)
+                    );
                     const isLocalOrPrivateHost = (
                         !host ||
                         parsed.username ||
@@ -806,17 +830,10 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                         host === 'localhost' ||
                         host.endsWith('.localhost') ||
                         host.endsWith('.local') ||
-                        host === '::1' ||
-                        host === '::' ||
-                        /^0\./.test(host) ||
-                        /^127\./.test(host) ||
-                        /^10\./.test(host) ||
-                        /^169\.254\./.test(host) ||
-                        /^192\.168\./.test(host) ||
-                        /^172\.(?:1[6-9]|2\d|3[01])\./.test(host) ||
-                        /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
-                        /^(?:fc|fd|fe[89ab])[0-9a-f]{0,2}:/i.test(host) ||
-                        /^::ffff:/i.test(host)
+                        host.endsWith('.internal') ||
+                        host.endsWith('.home.arpa') ||
+                        isPrivateIpv4 ||
+                        isPrivateIpv6
                     );
                     if (!isLocalOrPrivateHost) {
                         return { kind: 'direct', src, original: src };
@@ -20062,9 +20079,9 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         });
 
         const absoluteUrlPattern = /^https?:\/\/[^\s<>"'`]+$/i;
-        const detectedLinkPattern = /https?:\/\/[^\s<>"'`]+|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
-        const emailAddressPattern = /^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i;
-        const linkLikeTextPattern = /https?:\/\/[^\s<>"'`]+|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
+        const detectedLinkPattern = /https?:\/\/[^\s<>"'`]+|(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@(?:[A-Z0-9-]+\.)+[A-Z]{2,}/gi;
+        const emailAddressPattern = /^[A-Z0-9._%+-]+@(?:[A-Z0-9-]+\.)+[A-Z]{2,}$/i;
+        const linkLikeTextPattern = /https?:\/\/[^\s<>"'`]+|(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@(?:[A-Z0-9-]+\.)+[A-Z]{2,}/i;
 
         const resolveDirectLinkTarget = (text) => {
             const normalized = String(text || '').trim();
@@ -24876,7 +24893,15 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                         }
                         return false;
                     }
-                    currentLink.setAttribute('href', newUrl);
+                    const sanitizedUrl = sanitizeLinkHref(newUrl);
+                    if (!sanitizedUrl) {
+                        if (revertInvalid) {
+                            input.value = oldUrl;
+                            syncLinkPopoverOpenButtonState(input.value);
+                        }
+                        return false;
+                    }
+                    currentLink.setAttribute('href', sanitizedUrl);
                     currentLink.removeAttribute('data-mdw-preserved-href');
                     if (notify) {
                         notifyChange();
@@ -25057,7 +25082,20 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                 // Keep the literal fragment if decoding fails.
             }
             assignStableHeadingIds(editor.querySelectorAll('h1, h2, h3, h4, h5, h6'));
-            const target = anchorId ? document.getElementById(anchorId) : null;
+            let target = null;
+            if (anchorId) {
+                const headings = Array.from(editor.querySelectorAll('h1, h2, h3, h4, h5, h6'));
+                target = headings.find(heading =>
+                    !heading.closest?.('[data-mdw-toc="true"], [data-mdw-opaque-source], [data-exclude-from-markdown="true"]') &&
+                    (heading.getAttribute?.('data-mdw-heading-id') || heading.id) === anchorId
+                ) || null;
+                if (!target) {
+                    const candidate = document.getElementById(anchorId);
+                    if (candidate && candidate !== editor && editor.contains(candidate)) {
+                        target = candidate;
+                    }
+                }
+            }
             if (target && editor.contains(target)) {
                 target.scrollIntoView({ block: 'start' });
             }

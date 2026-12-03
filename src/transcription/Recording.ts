@@ -112,6 +112,7 @@ export class Recording {
             try {
                 await previous;
                 await this.releaseInput();
+                if (this.disposed) { return; }
                 delete this.session.ownerPid;
                 this.session.completed = !this.session.error;
                 await this.save(this.session);

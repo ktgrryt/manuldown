@@ -1,5 +1,53 @@
 // @ts-nocheck
 
+const EXCLUDED_HEADING_CONTAINER_SELECTOR = '[data-mdw-toc="true"], [data-mdw-opaque-source], [data-exclude-from-markdown="true"]';
+const RESERVED_HEADING_UI_IDS = new Set([
+    'editor',
+    'editor-loading',
+    'editor-sync-warning',
+    'editor-scrollbar-indicator',
+    'editor-scrollbar-thumb',
+    'toc-resizer',
+    'toc-container',
+    'toc-content',
+    'toc-empty',
+    'toolbar-overflow-menu',
+    'manuldown-editor-styles',
+    'side-panel-switcher-menu',
+]);
+const RESERVED_HEADING_PREFIX = /^(?:editor-|toc-|toolbar-|manuldown-|transcript-|backlinks-|side-panel-)/i;
+
+function isDocumentHeading(heading) {
+    if (!heading || !/^H[1-6]$/.test(heading.tagName || '')) return false;
+    if (typeof heading.closest === 'function' && heading.closest(EXCLUDED_HEADING_CONTAINER_SELECTOR)) {
+        return false;
+    }
+    return true;
+}
+
+function isHeadingIdReservedForChrome(heading, slug) {
+    const lower = String(slug || '').toLowerCase();
+    if (!lower || RESERVED_HEADING_UI_IDS.has(lower) || RESERVED_HEADING_PREFIX.test(slug)) {
+        return true;
+    }
+    const ownerDoc = heading?.ownerDocument;
+    if (ownerDoc && typeof ownerDoc.getElementById === 'function') {
+        const existing = ownerDoc.getElementById(slug);
+        if (existing && existing !== heading) {
+            const editorRoot = typeof heading.closest === 'function' ? heading.closest('#editor') : null;
+            if (!editorRoot || existing === editorRoot || !editorRoot.contains(existing)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+export function getDocumentHeadingId(heading) {
+    if (!heading) return '';
+    return heading.getAttribute?.('data-mdw-heading-id') || heading.id || '';
+}
+
 export function slugifyMarkdownHeading(value) {
     return String(value || '')
         .trim()
@@ -9,18 +57,28 @@ export function slugifyMarkdownHeading(value) {
 }
 
 export function assignStableHeadingIds(headings) {
-    const items = Array.from(headings || []);
+    const items = Array.from(headings || []).filter(isDocumentHeading);
     const usedIds = new Set();
 
     items.forEach((heading, index) => {
-        if (!heading) return;
         const baseSlug = slugifyMarkdownHeading(heading.textContent || '') || `heading-${index}`;
         let slug = baseSlug;
         let duplicateIndex = 1;
         while (usedIds.has(slug)) {
             slug = `${baseSlug}-${duplicateIndex++}`;
         }
-        heading.id = slug;
+        if (typeof heading.setAttribute === 'function') {
+            heading.setAttribute('data-mdw-heading-id', slug);
+        }
+        if (isHeadingIdReservedForChrome(heading, slug)) {
+            if (typeof heading.removeAttribute === 'function') {
+                heading.removeAttribute('id');
+            } else {
+                heading.id = '';
+            }
+        } else {
+            heading.id = slug;
+        }
         usedIds.add(slug);
     });
 }
@@ -34,7 +92,7 @@ export function getMarkdownHeadingLinkSuggestions(headings, value = '', limit = 
     ) {
         return [];
     }
-    const items = Array.from(headings || []);
+    const items = Array.from(headings || []).filter(isDocumentHeading);
     // Use the same IDs as the table of contents and fragment-link navigation,
     // including the suffixes assigned to duplicate headings.
     assignStableHeadingIds(items);
@@ -49,16 +107,17 @@ export function getMarkdownHeadingLinkSuggestions(headings, value = '', limit = 
     const search = searchText.normalize('NFKC').toLowerCase();
     return items.flatMap((heading, index) => {
         if (!/^H[1-6]$/.test(heading?.tagName || '')) return [];
+        const headingId = getDocumentHeadingId(heading);
         const text = String(heading.textContent || '').replace(/\s+/g, ' ').trim();
         if (
             search &&
             !text.normalize('NFKC').toLowerCase().includes(search) &&
-            !heading.id.normalize('NFKC').toLowerCase().includes(search)
+            !headingId.normalize('NFKC').toLowerCase().includes(search)
         ) return [];
         return [{
             kind: 'heading',
-            headingId: heading.id,
-            path: `#${heading.id}`,
+            headingId,
+            path: `#${headingId}`,
             label: `${'#'.repeat(Number(heading.tagName.slice(1)))} ${text || `Heading ${index + 1}`}`,
             linkLabel: text || `Heading ${index + 1}`
         }];
@@ -66,7 +125,7 @@ export function getMarkdownHeadingLinkSuggestions(headings, value = '', limit = 
 }
 
 export function createMarkdownTableOfContents(headings, ownerDocument) {
-    const items = Array.from(headings || []);
+    const items = Array.from(headings || []).filter(isDocumentHeading);
     assignStableHeadingIds(items);
     const list = ownerDocument.createElement('ul');
     const ancestors = [];
@@ -74,6 +133,7 @@ export function createMarkdownTableOfContents(headings, ownerDocument) {
         if (!/^H[1-6]$/.test(heading?.tagName || '')) continue;
         const text = String(heading.textContent || '').replace(/\s+/g, ' ').trim();
         if (!text) continue;
+        const headingId = getDocumentHeadingId(heading);
         const level = Number(heading.tagName.slice(1));
         while (ancestors.length && ancestors[ancestors.length - 1].level >= level) {
             ancestors.pop();
@@ -89,7 +149,7 @@ export function createMarkdownTableOfContents(headings, ownerDocument) {
         }
         const item = ownerDocument.createElement('li');
         const link = ownerDocument.createElement('a');
-        link.setAttribute('href', `#${heading.id}`);
+        link.setAttribute('href', `#${headingId}`);
         link.textContent = text;
         item.appendChild(link);
         parentList.appendChild(item);
