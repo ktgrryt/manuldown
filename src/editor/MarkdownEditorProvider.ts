@@ -442,8 +442,9 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             replacement: function (content: string, node: any, options: any) {
                 // Get direct text content (excluding nested lists)
                 let directText = '';
-                // An image has no text, but an item holding one is not empty.
+                // An image or checkbox has no text, but an item holding one is not empty.
                 let hasDirectImage = false;
+                let hasDirectCheckbox = false;
                 for (let child of node.childNodes) {
                     if (child.nodeType === 3) { // TEXT_NODE
                         directText += child.textContent;
@@ -454,6 +455,12 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                             if (tagName === 'IMG' || child.querySelector('img')) {
                                 hasDirectImage = true;
                             }
+                            if ((tagName === 'INPUT' && child.type === 'checkbox') ||
+                                (tagName === 'P' && child === node.firstElementChild &&
+                                    child.firstElementChild?.tagName === 'INPUT' &&
+                                    child.firstElementChild.type === 'checkbox')) {
+                                hasDirectCheckbox = true;
+                            }
                         }
                     }
                 }
@@ -463,14 +470,15 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 const hasNestedList = !!node.querySelector('ul, ol');
                 // Check for &nbsp; which indicates a preserved empty list item
                 const hasNbsp = directText.includes('\u00A0');
-                const isEmptyWithNestedList = hasNestedList && !hasDirectImage && directText.trim() === '';
-                const isPreservedEmptyWithNestedList = hasNestedList && !hasDirectImage && hasNbsp && directText.replace(/\u00A0/g, '').trim() === '';
+                const isEmptyWithNestedList = hasNestedList && !hasDirectImage && !hasDirectCheckbox && directText.trim() === '';
+                const isPreservedEmptyWithNestedList = hasNestedList && !hasDirectImage && !hasDirectCheckbox && hasNbsp && directText.replace(/\u00A0/g, '').trim() === '';
                 const isIndependentIndentWrapper = !!(
                     node &&
                     typeof node.getAttribute === 'function' &&
                     node.getAttribute('data-mdw-indent-wrapper') === 'true' &&
                     hasNestedList &&
                     !hasDirectImage &&
+                    !hasDirectCheckbox &&
                     directText.replace(/\u00A0/g, '').trim() === ''
                 );
                 const getSourceIndent = (element: any): number | null => {

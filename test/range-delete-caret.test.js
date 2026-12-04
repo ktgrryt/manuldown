@@ -332,3 +332,164 @@ test('range restoration does not add a blank line when one selected list item su
     assert.equal(list.firstElementChild, items[1]);
     assert.equal(f.selection.getRangeAt(0), nativeRange);
 });
+
+function createNestedListDeleteFixture(html) {
+    const window = domino.createWindow(`<div id="editor">${html}</div>`);
+    const document = window.document;
+    const editor = document.getElementById('editor');
+    document.createRange = () => new TestRange();
+    let range = null;
+    const selection = {
+        get rangeCount() { return range ? 1 : 0; },
+        get isCollapsed() { return !range || range.collapsed; },
+        getRangeAt: () => range,
+        removeAllRanges() { range = null; },
+        addRange(next) { range = next; },
+    };
+    window.getSelection = () => selection;
+    const domUtils = {
+        getParentElement(node, tagName) {
+            let current = node && node.nodeType === window.Node.TEXT_NODE ? node.parentElement : node;
+            while (current && current !== editor) {
+                if (current.tagName === tagName) return current;
+                current = current.parentElement;
+            }
+            return null;
+        },
+        getFirstTextNode(root) {
+            const walker = document.createTreeWalker(root, window.NodeFilter.SHOW_TEXT, null);
+            return walker.nextNode();
+        },
+    };
+    const names = [
+        'getDirectTextContent', 'listItemHasDirectImage', 'hasDirectTextContent',
+        'getNestedListContainerForListItem', 'hasNestedListChild', 'isNodeInsideListItemSublist',
+        'getDirectTextNodesForListItem', 'getFirstDirectTextNode', 'getLastDirectTextNode',
+        'getLastMeaningfulDirectTextNode', 'getCheckboxInListItemDirectContent', 'hasCheckbox',
+        'hasCheckboxAtStart', 'getFirstDirectTextNodeAfterCheckbox',
+        'isRangeInListItemDirectContent', 'getDirectNestedListsForListItem',
+        'cloneNestedListSnapshots', 'captureListStructureForDelete',
+        'mergeNestedListsIntoListItem', 'convertEmptiedListItemToIndentWrapper',
+        'pruneEmptyListItemsAfterRangeDelete', 'listHasDirectListItems',
+        'cleanupEmptyListContainers', 'placeCollapsedCaret',
+    ];
+    const helpers = new Function('window', 'document', 'Node', 'NodeFilter', 'editor', 'domUtils',
+        `const getSelectedListItemsFromRange = () => [];
+        const createCollapsedRangeAtElementBoundary = () => null;
+        const applySelectionRange = () => false;
+        ${names.map(extractFunction).join('\n')}
+        return {
+            isRangeInListItemDirectContent,
+            captureListStructureForDelete,
+            pruneEmptyListItemsAfterRangeDelete,
+        };`
+    )(window, document, window.Node, window.NodeFilter, editor, domUtils);
+    return {
+        editor,
+        selection,
+        ...helpers,
+        select(start, startOffset, end = start, endOffset = startOffset) {
+            range = new TestRange();
+            range.setStart(start, startOffset);
+            range.setEnd(end, endOffset);
+            return range;
+        },
+    };
+}
+
+test('isRangeInListItemDirectContent and captureListStructureForDelete reject cross-sublist selections', () => {
+    const f = createNestedListDeleteFixture('<ul><li>aaa</li><li>bbb<ul><li>ccc</li><li>ddd</li></ul></li></ul>');
+    const [aaa, bbb] = Array.from(f.editor.querySelector('ul').children);
+    const [ccc] = Array.from(bbb.querySelector('ul').children);
+
+    // Strictly inside bbb direct text -> true and snapshots nested list.
+    const directRange = f.select(bbb.firstChild, 0, bbb.firstChild, 3);
+    assert.equal(f.isRangeInListItemDirectContent(directRange, bbb), true);
+    assert.equal(f.captureListStructureForDelete(directRange)?.length, 1);
+
+    // Crossing from bbb into nested ccc -> false and must not snapshot ccc/ddd.
+    const crossChildRange = f.select(bbb.firstChild, 0, ccc.firstChild, 3);
+    assert.equal(f.isRangeInListItemDirectContent(crossChildRange, bbb), false);
+    assert.equal(f.captureListStructureForDelete(crossChildRange), null);
+
+    // Spanning the parent LI past its nested UL -> false.
+    const spanParentRange = f.select(bbb, 0, bbb, bbb.childNodes.length);
+    assert.equal(f.isRangeInListItemDirectContent(spanParentRange, bbb), false);
+    assert.equal(f.captureListStructureForDelete(spanParentRange), null);
+
+    // Crossing from sibling aaa into bbb -> false.
+    const crossSiblingRange = f.select(aaa.firstChild, 1, bbb.firstChild, 2);
+    assert.equal(f.isRangeInListItemDirectContent(crossSiblingRange, bbb), false);
+    assert.equal(f.captureListStructureForDelete(crossSiblingRange), null);
+});
+
+test('pruneEmptyListItemsAfterRangeDelete merges emptied parent sublists, wraps top-level, and preserves unselected parents and images', () => {
+    // 1. Emptied directly-selected parent merges surviving child into previous sibling and moves caret there.
+    let f = createNestedListDeleteFixture('<ul><li>aaa</li><li><br><ul><li>ddd</li></ul></li></ul>');
+    let [aaa, bbb] = Array.from(f.editor.querySelector('ul').children);
+    f.select(bbb, 0);
+    assert.equal(f.pruneEmptyListItemsAfterRangeDelete([bbb], [bbb]), true);
+    assert.equal(f.editor.innerHTML, '<ul><li>aaa<ul><li>ddd</li></ul></li></ul>');
+    assert.equal(f.selection.getRangeAt(0).startContainer, aaa.firstChild);
+    assert.equal(f.selection.getRangeAt(0).startOffset, 3);
+
+    // 2. Emptied top-level parent without previous sibling becomes an indent wrapper with caret at first child.
+    f = createNestedListDeleteFixture('<ul><li><br><ul><li>ddd</li></ul></li></ul>');
+    [bbb] = Array.from(f.editor.querySelector('ul').children);
+    const ddd = bbb.querySelector('li');
+    f.select(bbb, 0);
+    assert.equal(f.pruneEmptyListItemsAfterRangeDelete([bbb], [bbb]), true);
+    assert.equal(bbb.getAttribute('data-mdw-indent-wrapper'), 'true');
+    assert.equal(bbb.classList.contains('nested-list-only'), true);
+    assert.equal(f.selection.getRangeAt(0).startContainer, ddd.firstChild);
+    assert.equal(f.selection.getRangeAt(0).startOffset, 0);
+
+    // 3. Unselected empty parent with surviving child is NOT removed when only a child was selected.
+    f = createNestedListDeleteFixture('<ul><li>aaa</li><li data-preserve-empty="true">&nbsp;<ul><li><br></li><li>eee</li></ul></li></ul>');
+    const [, emptyParent] = Array.from(f.editor.querySelector('ul').children);
+    const [removedChild] = Array.from(emptyParent.querySelector('ul').children);
+    f.select(removedChild, 0);
+    assert.equal(f.pruneEmptyListItemsAfterRangeDelete([emptyParent, removedChild], [removedChild]), true);
+    assert.equal(emptyParent.isConnected, true);
+    assert.equal(emptyParent.getAttribute('data-preserve-empty'), 'true');
+    assert.equal(emptyParent.querySelectorAll('li').length, 1);
+
+    // 4. List item with direct image is not pruned even when it has no direct text.
+    f = createNestedListDeleteFixture('<ul><li>aaa</li><li><img src="x.png"></li></ul>');
+    const [, imageItem] = Array.from(f.editor.querySelector('ul').children);
+    assert.equal(f.pruneEmptyListItemsAfterRangeDelete([imageItem], [imageItem]), false);
+    assert.equal(imageItem.isConnected, true);
+});
+
+test('empty task parent with nested task items serializes and roundtrips without corrupting the checkbox', () => {
+    const Module = require('node:module');
+    const { uri } = require('./helpers/pdf-modules');
+    const original = Module._load;
+    const vscode = {
+        Uri: { file: uri, joinPath: (base, ...parts) => uri(path.join(base.path, ...parts)) },
+        ExtensionMode: { Production: 1, Development: 2 },
+        workspace: { getConfiguration: () => ({ get: (_key, fallback) => fallback }) },
+    };
+    Module._load = (name, ...args) => (name === 'vscode' ? vscode : original.call(this, name, ...args));
+    try {
+        const { MarkdownEditorProvider } = require('../out/editor/MarkdownEditorProvider');
+        const { MarkdownDocument } = require('../out/editor/MarkdownDocument');
+        const provider = new MarkdownEditorProvider({ extensionUri: uri(path.resolve(__dirname, '..')), extensionMode: 2 });
+        const origMd = '- [ ] aaa\n- [ ] bbb\n  - [ ] ccc\n  - [ ] ddd\n';
+        const cleanedHtml = '<ul><li data-mdw-source-indent="0" data-mdw-list-marker="-"><input type="checkbox">aaa</li>' +
+            '<li data-mdw-source-indent="0" data-mdw-list-marker="-" data-preserve-empty="true"><input type="checkbox">' +
+            '<ul><li data-mdw-source-indent="2" data-mdw-list-marker="-"><input type="checkbox">ddd</li></ul></li></ul>';
+        const md = provider.htmlToMarkdown(cleanedHtml, { uri: uri('/workspace/notes.md'), getText: () => origMd });
+        assert.equal(md, '- [ ] aaa\n- [ ] \n  - [ ] ddd\n');
+        const reopened = new MarkdownDocument({ uri: uri('/workspace/notes.md'), getText: () => md }).toHtml();
+        assert.equal((reopened.match(/type="checkbox"/g) || []).length, 3);
+
+        const nbspHtml = cleanedHtml.replace('<input type="checkbox"><ul>', '<input type="checkbox">&nbsp;<ul>');
+        const nbspMd = provider.htmlToMarkdown(nbspHtml, { uri: uri('/workspace/notes.md'), getText: () => origMd });
+        assert.ok(!nbspMd.includes('- &nbsp;'), `must not emit non-task empty marker: ${nbspMd}`);
+        const reopenedNbsp = new MarkdownDocument({ uri: uri('/workspace/notes.md'), getText: () => nbspMd }).toHtml();
+        assert.equal((reopenedNbsp.match(/type="checkbox"/g) || []).length, 3);
+    } finally {
+        Module._load = original;
+    }
+});

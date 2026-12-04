@@ -93,6 +93,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
     let pendingStrikeCleanup = false;
     let pendingEmptyListItemInsert = null;
     let pendingListStructureRestore = null;
+    let pendingRangeDeleteListContext = null;
+    let pendingRangeReplaceListContext = null;
+    let pendingForwardMergeListItem = null;
     let pendingCtrlKDeleteSync = false;
     let pendingListMouseAdjustment = null;
     let pendingInlineCodeSideClick = null;
@@ -2907,23 +2910,50 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
 
     function isRangeInListItemDirectContent(range, listItem) {
         if (!range || !listItem) return false;
-        let current = range.startContainer.nodeType === Node.TEXT_NODE
-            ? range.startContainer.parentElement
-            : range.startContainer;
-        while (current && current !== listItem) {
-            if (current.tagName === 'UL' || current.tagName === 'OL') {
-                if (current.parentElement === listItem && range.startContainer === current) {
-                    const offset = range.startOffset;
-                    const maxOffset = current.childNodes ? current.childNodes.length : 0;
-                    if (offset <= 0 || offset >= maxOffset) {
-                        return true;
+        const isListElement = (node) => !!(
+            node &&
+            node.nodeType === Node.ELEMENT_NODE &&
+            (node.tagName === 'UL' || node.tagName === 'OL')
+        );
+        const isBoundaryInDirectContent = (container, offset, isEnd) => {
+            if (!container) return false;
+            if (container === listItem) {
+                if (!range.collapsed) {
+                    const firstNestedListIndex = Array.from(listItem.childNodes || []).findIndex(isListElement);
+                    if (firstNestedListIndex !== -1 && offset > firstNestedListIndex) {
+                        return false;
                     }
                 }
-                return false;
+                return true;
             }
-            current = current.parentElement;
+            let current = container.nodeType === Node.TEXT_NODE
+                ? container.parentElement
+                : container;
+            while (current && current !== listItem) {
+                if (isListElement(current)) {
+                    if (current.parentElement === listItem && container === current) {
+                        const maxOffset = current.childNodes ? current.childNodes.length : 0;
+                        if (range.collapsed) {
+                            if (offset <= 0 || offset >= maxOffset) {
+                                return true;
+                            }
+                        } else if (isEnd && offset <= 0) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                current = current.parentElement;
+            }
+            return current === listItem;
+        };
+        if (!isBoundaryInDirectContent(range.startContainer, range.startOffset, false)) {
+            return false;
         }
-        return current === listItem;
+        if (range.collapsed) {
+            return true;
+        }
+        return isBoundaryInDirectContent(range.endContainer, range.endOffset, true);
     }
 
     function getEmptyListItemAtRange(range) {
@@ -4997,7 +5027,160 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         }
     }
 
-    function pruneEmptyListItemsAfterRangeDelete(listItems) {
+    function mergeNestedListsIntoListItem(targetListItem, sourceListItem) {
+        if (!targetListItem || !sourceListItem || targetListItem === sourceListItem) {
+            return false;
+        }
+        const sublists = getDirectNestedListsForListItem(sourceListItem);
+        if (sublists.length === 0) {
+            return false;
+        }
+        sublists.forEach((sublist) => {
+            const targetLastChild = targetListItem.lastElementChild;
+            if (targetLastChild && targetLastChild.tagName === sublist.tagName) {
+                while (sublist.firstChild) {
+                    targetLastChild.appendChild(sublist.firstChild);
+                }
+                sublist.remove();
+            } else {
+                targetListItem.appendChild(sublist);
+            }
+        });
+        return true;
+    }
+
+    function convertEmptiedListItemToIndentWrapper(listItem) {
+        if (!listItem || listItem.tagName !== 'LI' || !hasNestedListChild(listItem)) {
+            return false;
+        }
+        Array.from(listItem.childNodes || []).forEach((child) => {
+            if (child.nodeType === Node.ELEMENT_NODE &&
+                (child.tagName === 'UL' || child.tagName === 'OL')) {
+                return;
+            }
+            child.remove();
+        });
+        listItem.removeAttribute('data-preserve-empty');
+        listItem.setAttribute('data-mdw-indent-wrapper', 'true');
+        listItem.classList.add('nested-list-only');
+        return true;
+    }
+
+    function getDirectTrailingBreakBeforeNestedList(listItem) {
+        if (!listItem || listItem.tagName !== 'LI') return null;
+        const children = Array.from(listItem.childNodes || []);
+        const firstNestedIndex = children.findIndex((child) =>
+            child.nodeType === Node.ELEMENT_NODE && (child.tagName === 'UL' || child.tagName === 'OL')
+        );
+        if (firstNestedIndex <= 0) return null;
+
+        let lastMeaningfulIndex = -1;
+        for (let i = firstNestedIndex - 1; i >= 0; i--) {
+            const child = children[i];
+            if (child.nodeType === Node.TEXT_NODE &&
+                (child.textContent || '').replace(/[\u00A0\u200B\u2060\uFEFF]/g, '').trim() === '') {
+                continue;
+            }
+            lastMeaningfulIndex = i;
+            break;
+        }
+        if (lastMeaningfulIndex === -1) return null;
+        const candidate = children[lastMeaningfulIndex];
+        if (candidate.nodeType !== Node.ELEMENT_NODE ||
+            candidate.tagName !== 'BR' ||
+            candidate.getAttribute?.('data-mdw-checkbox-placeholder') === 'true') {
+            return null;
+        }
+        for (let i = lastMeaningfulIndex - 1; i >= 0; i--) {
+            const prev = children[i];
+            if (prev.nodeType === Node.TEXT_NODE &&
+                (prev.textContent || '').replace(/[\u00A0\u200B\u2060\uFEFF]/g, '').trim() === '') {
+                continue;
+            }
+            if (prev.nodeType === Node.ELEMENT_NODE && prev.tagName === 'BR') {
+                return null;
+            }
+            break;
+        }
+        return candidate;
+    }
+
+    function captureRangeDeleteListContext(range) {
+        if (!range || range.collapsed) return null;
+        const selectedListItems = getSelectedListItemsFromRange(range);
+        if (selectedListItems.length === 0) return null;
+        const directSelectedListItems = selectedListItems.filter((item) =>
+            rangeIntersectsListItemDirectContent(range, item)
+        );
+        return {
+            selectedListItems,
+            directSelectedListItems,
+            rangeDeleteListAnchor: captureRangeDeleteListAnchor(selectedListItems)
+        };
+    }
+
+    function cleanupStrayBreaksAfterRangeListReplace(context) {
+        if (!context || !Array.isArray(context.selectedListItems)) return false;
+        const skipItems = context.itemsWithTrailingBreak;
+        let changed = false;
+        context.selectedListItems.forEach((li) => {
+            if (!li || !li.isConnected || li.tagName !== 'LI') return;
+            if (skipItems && skipItems.has(li)) return;
+            if (!hasDirectTextContent(li) && !listItemHasDirectImage(li)) return;
+            const strayBr = getDirectTrailingBreakBeforeNestedList(li);
+            if (strayBr) {
+                strayBr.remove();
+                changed = true;
+            }
+        });
+        return changed;
+    }
+
+    function cleanupEmptiedForwardMergeListItem(listItem) {
+        if (!listItem || !listItem.isConnected || listItem.tagName !== 'LI') return false;
+        if (listItem.getAttribute('data-mdw-indent-wrapper') === 'true') return false;
+        if (hasCheckboxAtStart(listItem) || listItemHasDirectImage(listItem) || hasDirectTextContent(listItem)) {
+            return false;
+        }
+        if (!hasNestedListChild(listItem)) return false;
+
+        const prevLi = listItem.previousElementSibling;
+        if (!prevLi || prevLi.tagName !== 'LI') return false;
+
+        const selection = window.getSelection();
+        const initialRange = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+        const saved = initialRange ? {
+            startContainer: initialRange.startContainer,
+            startOffset: initialRange.startOffset,
+            endContainer: initialRange.endContainer,
+            endOffset: initialRange.endOffset,
+            collapsed: initialRange.collapsed
+        } : null;
+
+        mergeNestedListsIntoListItem(prevLi, listItem);
+        listItem.remove();
+
+        if (selection && saved && saved.startContainer.isConnected && editor.contains(saved.startContainer)) {
+            try {
+                const restored = document.createRange();
+                restored.setStart(saved.startContainer, saved.startOffset);
+                if (saved.collapsed) {
+                    restored.collapse(true);
+                } else if (saved.endContainer.isConnected && editor.contains(saved.endContainer)) {
+                    restored.setEnd(saved.endContainer, saved.endOffset);
+                } else {
+                    restored.collapse(true);
+                }
+                selection.removeAllRanges();
+                selection.addRange(restored);
+            } catch (_e) {
+                // Keep browser caret if restoration fails.
+            }
+        }
+        return true;
+    }
+
+    function pruneEmptyListItemsAfterRangeDelete(listItems, directSelectedListItems = null) {
         if (!Array.isArray(listItems) || listItems.length === 0) {
             return false;
         }
@@ -5016,6 +5199,119 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             return false;
         }
 
+        const directSelectedSet = new Set(
+            Array.isArray(directSelectedListItems) ? directSelectedListItems : listItems
+        );
+
+        const isListElement = (node) => !!(
+            node &&
+            node.nodeType === Node.ELEMENT_NODE &&
+            (node.tagName === 'UL' || node.tagName === 'OL')
+        );
+        const getListItemDepth = (li) => {
+            let depth = 0;
+            let current = li ? li.parentElement : null;
+            while (current && current !== editor) {
+                if (current.tagName === 'LI') depth++;
+                current = current.parentElement;
+            }
+            return depth;
+        };
+        const getLastVisibleListItemWithin = (li) => {
+            if (!li || li.tagName !== 'LI') return null;
+            const nestedLists = Array.from(li.children || []).filter(isListElement);
+            for (let i = nestedLists.length - 1; i >= 0; i--) {
+                const items = Array.from(nestedLists[i].children || []).filter(c => c.tagName === 'LI');
+                for (let j = items.length - 1; j >= 0; j--) {
+                    const candidate = getLastVisibleListItemWithin(items[j]);
+                    if (candidate) return candidate;
+                }
+            }
+            return li.getAttribute?.('data-mdw-indent-wrapper') === 'true' ? null : li;
+        };
+        const getFirstVisibleListItemWithin = (li) => {
+            if (!li || li.tagName !== 'LI') return null;
+            if (li.getAttribute?.('data-mdw-indent-wrapper') !== 'true') {
+                return li;
+            }
+            const nestedLists = Array.from(li.children || []).filter(isListElement);
+            for (const nestedList of nestedLists) {
+                const items = Array.from(nestedList.children || []).filter(c => c.tagName === 'LI');
+                for (const item of items) {
+                    const candidate = getFirstVisibleListItemWithin(item);
+                    if (candidate) return candidate;
+                }
+            }
+            return null;
+        };
+        const isNodeInDirectContentOfLi = (node, li) => {
+            if (!node || !li || !li.contains(node)) return false;
+            let current = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+            while (current && current !== li) {
+                if (isListElement(current)) return false;
+                current = current.parentElement;
+            }
+            return current === li;
+        };
+        const isNodeInDirectContentOfAnyIndentWrapper = (node) => {
+            if (!node || !editor.contains(node)) return false;
+            let current = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+            while (current && current !== editor) {
+                if (isListElement(current)) return false;
+                if (current.tagName === 'LI') {
+                    return current.getAttribute?.('data-mdw-indent-wrapper') === 'true';
+                }
+                current = current.parentElement;
+            }
+            return false;
+        };
+
+        const selection = window.getSelection();
+        const initialRange = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+        const savedSelection = initialRange ? {
+            startContainer: initialRange.startContainer,
+            startOffset: initialRange.startOffset,
+            endContainer: initialRange.endContainer,
+            endOffset: initialRange.endOffset,
+            collapsed: initialRange.collapsed
+        } : null;
+
+        let caretFallback = null;
+        const recordCaretFallbackForItem = (listItem, mode) => {
+            const ownsCaret = (savedSelection && isNodeInDirectContentOfLi(savedSelection.startContainer, listItem)) ||
+                (caretFallback && caretFallback.listItem === listItem);
+            if (!ownsCaret) return;
+
+            const prevLi = listItem.previousElementSibling && listItem.previousElementSibling.tagName === 'LI'
+                ? listItem.previousElementSibling
+                : null;
+            if (prevLi) {
+                const prevVisible = getLastVisibleListItemWithin(prevLi);
+                if (prevVisible) {
+                    caretFallback = { listItem: prevVisible, edge: 'end', resolveFirstVisible: false };
+                    return;
+                }
+            }
+            if (mode === 'wrap') {
+                caretFallback = { listItem, edge: 'start', resolveFirstVisible: true };
+                return;
+            }
+            const nextLi = listItem.nextElementSibling && listItem.nextElementSibling.tagName === 'LI'
+                ? listItem.nextElementSibling
+                : null;
+            if (nextLi) {
+                caretFallback = { listItem: nextLi, edge: 'start', resolveFirstVisible: true };
+                return;
+            }
+            const parentList = listItem.parentElement;
+            const ancestorLi = parentList ? domUtils.getParentElement(parentList, 'LI') : null;
+            if (ancestorLi) {
+                caretFallback = { listItem: ancestorLi, edge: 'end', resolveFirstVisible: false };
+                return;
+            }
+            caretFallback = null;
+        };
+
         let changed = false;
         let didRemove = false;
         do {
@@ -5025,8 +5321,11 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                     continue;
                 }
                 if (hasCheckboxAtStart(listItem)) continue;
+                if (listItemHasDirectImage(listItem)) continue;
                 if (hasNestedListChild(listItem)) continue;
                 if (hasDirectTextContent(listItem)) continue;
+
+                recordCaretFallbackForItem(listItem, 'remove');
 
                 const parentList = listItem.parentElement;
                 const ancestorListItem = parentList ? domUtils.getParentElement(parentList, 'LI') : null;
@@ -5047,9 +5346,125 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             }
         } while (changed);
 
+        // Collapse directly-selected list items that were emptied by the range deletion
+        // but still hold surviving unselected nested lists (deepest items first).
+        const emptyNestedTargets = Array.from(directSelectedSet)
+            .filter((li) => li && li.isConnected && li.tagName === 'LI')
+            .sort((a, b) => getListItemDepth(b) - getListItemDepth(a));
+
+        for (const listItem of emptyNestedTargets) {
+            if (!listItem.isConnected) continue;
+            if (listItem.getAttribute('data-mdw-indent-wrapper') === 'true') continue;
+            if (hasCheckboxAtStart(listItem)) continue;
+            if (listItemHasDirectImage(listItem)) continue;
+            if (hasDirectTextContent(listItem)) continue;
+            if (!hasNestedListChild(listItem)) continue;
+
+            const prevLi = listItem.previousElementSibling && listItem.previousElementSibling.tagName === 'LI'
+                ? listItem.previousElementSibling
+                : null;
+            if (prevLi) {
+                recordCaretFallbackForItem(listItem, 'merge');
+                mergeNestedListsIntoListItem(prevLi, listItem);
+                listItem.remove();
+                didRemove = true;
+            } else {
+                recordCaretFallbackForItem(listItem, 'wrap');
+                if (convertEmptiedListItemToIndentWrapper(listItem)) {
+                    didRemove = true;
+                }
+            }
+        }
+
         if (didRemove) {
             cleanupEmptyListContainers(true);
         }
+
+        if (didRemove && selection) {
+            const savedStart = savedSelection ? savedSelection.startContainer : null;
+            const savedStillValid = !!(
+                savedSelection &&
+                savedStart &&
+                savedStart.isConnected &&
+                editor.contains(savedStart) &&
+                !isListElement(savedStart) &&
+                savedStart !== editor &&
+                !isNodeInDirectContentOfAnyIndentWrapper(savedStart)
+            );
+            if (savedStillValid) {
+                const curRange = selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+                const needsRestore = !curRange ||
+                    curRange.startContainer !== savedSelection.startContainer ||
+                    curRange.startOffset !== savedSelection.startOffset;
+                if (needsRestore) {
+                    try {
+                        const restored = document.createRange();
+                        restored.setStart(savedSelection.startContainer, savedSelection.startOffset);
+                        if (savedSelection.collapsed) {
+                            restored.collapse(true);
+                        } else if (savedSelection.endContainer && savedSelection.endContainer.isConnected &&
+                            editor.contains(savedSelection.endContainer)) {
+                            restored.setEnd(savedSelection.endContainer, savedSelection.endOffset);
+                        } else {
+                            restored.collapse(true);
+                        }
+                        selection.removeAllRanges();
+                        selection.addRange(restored);
+                    } catch (_e) {
+                        // Ignore range restoration failures.
+                    }
+                }
+            } else if (caretFallback && caretFallback.listItem && caretFallback.listItem.isConnected &&
+                editor.contains(caretFallback.listItem)) {
+                let targetItem = caretFallback.listItem;
+                if (caretFallback.resolveFirstVisible || targetItem.getAttribute?.('data-mdw-indent-wrapper') === 'true') {
+                    targetItem = caretFallback.edge === 'end'
+                        ? getLastVisibleListItemWithin(targetItem)
+                        : getFirstVisibleListItemWithin(targetItem);
+                }
+                if (targetItem && targetItem.isConnected && editor.contains(targetItem)) {
+                    try {
+                        if (caretFallback.edge === 'end') {
+                            const lastText = getLastMeaningfulDirectTextNode(targetItem) ||
+                                getLastDirectTextNode(targetItem) ||
+                                getFirstDirectTextNode(targetItem);
+                            if (lastText && lastText.nodeType === Node.TEXT_NODE) {
+                                placeCollapsedCaret(selection, lastText, (lastText.textContent || '').length);
+                            } else {
+                                const firstSublistIndex = Array.from(targetItem.childNodes || []).findIndex(isListElement);
+                                placeCollapsedCaret(
+                                    selection,
+                                    targetItem,
+                                    firstSublistIndex >= 0 ? firstSublistIndex : targetItem.childNodes.length
+                                );
+                            }
+                        } else {
+                            const checkbox = getCheckboxInListItemDirectContent(targetItem);
+                            if (checkbox) {
+                                const textAfter = getFirstDirectTextNodeAfterCheckbox(targetItem);
+                                if (textAfter) {
+                                    placeCollapsedCaret(selection, textAfter, 0);
+                                } else {
+                                    const idx = Array.prototype.indexOf.call(targetItem.childNodes, checkbox);
+                                    placeCollapsedCaret(selection, targetItem, idx + 1);
+                                }
+                            } else {
+                                const firstText = getFirstDirectTextNode(targetItem) || domUtils.getFirstTextNode(targetItem);
+                                if (firstText && firstText.nodeType === Node.TEXT_NODE &&
+                                    isNodeInDirectContentOfLi(firstText, targetItem)) {
+                                    placeCollapsedCaret(selection, firstText, 0);
+                                } else {
+                                    placeCollapsedCaret(selection, targetItem, 0);
+                                }
+                            }
+                        }
+                    } catch (_e) {
+                        // Ignore caret placement failures.
+                    }
+                }
+            }
+        }
+
         return didRemove;
     }
 
@@ -7145,30 +7560,80 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             }
 
             if (isPreservedEmpty && !hasItemContent && hasNestedList) {
-                const hasNbspNode = Array.from(li.childNodes).some(
+                let removedLeadingBreak = false;
+                if (!hasCheckboxAtStart(li)) {
+                    Array.from(li.childNodes || []).forEach(child => {
+                        if (child.nodeType === Node.ELEMENT_NODE &&
+                            child.tagName === 'BR' &&
+                            child.getAttribute?.('data-mdw-checkbox-placeholder') !== 'true') {
+                            child.remove();
+                            removedLeadingBreak = true;
+                        }
+                    });
+                }
+                let nbspNode = Array.from(li.childNodes).find(
                     child => child.nodeType === Node.TEXT_NODE && child.textContent.includes('\u00A0')
                 );
-                if (!hasNbspNode) {
-                    const nbspNode = document.createTextNode('\u00A0');
+                if (!nbspNode) {
+                    nbspNode = document.createTextNode('\u00A0');
                     const firstSublist = Array.from(li.children).find(
                         child => child.tagName === 'UL' || child.tagName === 'OL'
                     );
                     li.insertBefore(nbspNode, firstSublist || li.firstChild);
+                }
+                if (removedLeadingBreak && isActiveItem && selection && selection.rangeCount > 0) {
+                    const curRange = selection.getRangeAt(0);
+                    if (curRange.collapsed && curRange.startContainer === li && curRange.startOffset === 0) {
+                        try {
+                            const nextRange = document.createRange();
+                            nextRange.setStart(nbspNode, 0);
+                            nextRange.collapse(true);
+                            selection.removeAllRanges();
+                            selection.addRange(nextRange);
+                        } catch (_e) {
+                            // Keep current selection if caret adjustment fails.
+                        }
+                    }
                 }
             }
 
             if (!isIndentWrapper && !isPreservedEmpty && hasNestedList && !hasItemContent) {
                 li.setAttribute('data-preserve-empty', 'true');
                 isPreservedEmpty = true;
-                const hasNbspNode = Array.from(li.childNodes).some(
+                let removedLeadingBreak = false;
+                if (!hasCheckboxAtStart(li)) {
+                    Array.from(li.childNodes || []).forEach(child => {
+                        if (child.nodeType === Node.ELEMENT_NODE &&
+                            child.tagName === 'BR' &&
+                            child.getAttribute?.('data-mdw-checkbox-placeholder') !== 'true') {
+                            child.remove();
+                            removedLeadingBreak = true;
+                        }
+                    });
+                }
+                let nbspNode = Array.from(li.childNodes).find(
                     child => child.nodeType === Node.TEXT_NODE && child.textContent.includes('\u00A0')
                 );
-                if (!hasNbspNode) {
-                    const nbspNode = document.createTextNode('\u00A0');
+                if (!nbspNode) {
+                    nbspNode = document.createTextNode('\u00A0');
                     const firstSublist = Array.from(li.children).find(
                         child => child.tagName === 'UL' || child.tagName === 'OL'
                     );
                     li.insertBefore(nbspNode, firstSublist || li.firstChild);
+                }
+                if (removedLeadingBreak && isActiveItem && selection && selection.rangeCount > 0) {
+                    const curRange = selection.getRangeAt(0);
+                    if (curRange.collapsed && curRange.startContainer === li && curRange.startOffset === 0) {
+                        try {
+                            const nextRange = document.createRange();
+                            nextRange.setStart(nbspNode, 0);
+                            nextRange.collapse(true);
+                            selection.removeAllRanges();
+                            selection.addRange(nextRange);
+                        } catch (_e) {
+                            // Keep current selection if caret adjustment fails.
+                        }
+                    }
                 }
             } else if (isIndentWrapper && (hasItemContent || !hasNestedList)) {
                 li.removeAttribute('data-mdw-indent-wrapper');
@@ -7307,10 +7772,11 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             if (!listItem || !listItem.isConnected || hasCheckboxAtStart(listItem)) return;
             if (!hasNestedListChild(listItem)) return;
 
-            const affectsDirectContent = range.collapsed
-                ? isRangeInListItemDirectContent(range, listItem)
-                : rangeIntersectsListItemDirectContent(range, listItem);
-            if (!affectsDirectContent) return;
+            // Only snapshot a parent item's sublists when the deletion stays strictly
+            // inside that item's own direct content. If the selection crosses into
+            // its nested lists or across multiple items, restoring a pre-delete
+            // snapshot would resurrect deleted descendants or recreate deleted items.
+            if (!isRangeInListItemDirectContent(range, listItem)) return;
 
             const sublists = cloneNestedListSnapshots(getDirectNestedListsForListItem(listItem));
             if (sublists.length === 0) return;
@@ -10857,8 +11323,10 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 if (shouldFlagStrikeCleanupForDelete(range)) {
                     pendingStrikeCleanup = true;
                 }
-                const selectedListItems = getSelectedListItemsFromRange(range);
-                const rangeDeleteListAnchor = captureRangeDeleteListAnchor(selectedListItems);
+                const rangeDeleteListContext = captureRangeDeleteListContext(range);
+                const selectedListItems = rangeDeleteListContext ? rangeDeleteListContext.selectedListItems : [];
+                const directSelectedListItems = rangeDeleteListContext ? rangeDeleteListContext.directSelectedListItems : [];
+                const rangeDeleteListAnchor = rangeDeleteListContext ? rangeDeleteListContext.rangeDeleteListAnchor : null;
                 const listStructureRestore = captureListStructureForDelete(range);
                 const startQuoteBeforeDelete = domUtils.getParentElement(range.startContainer, 'BLOCKQUOTE') ||
                     (() => {
@@ -10879,7 +11347,11 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 stateManager.saveState();
                 e.preventDefault();
                 e.stopPropagation();
+                pendingRangeDeleteListContext = null;
+                pendingForwardMergeListItem = null;
                 const deleted = document.execCommand('delete', false, null);
+                pendingRangeDeleteListContext = null;
+                pendingForwardMergeListItem = null;
                 if (!deleted) {
                     try {
                         range.deleteContents();
@@ -10893,7 +11365,10 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 deferCaretPlacement(() => {
                     try {
                         const didRestore = restoreListStructureAfterDelete(listStructureRestore);
-                        const didPrune = pruneEmptyListItemsAfterRangeDelete(selectedListItems);
+                        const didPrune = pruneEmptyListItemsAfterRangeDelete(
+                            selectedListItems,
+                            directSelectedListItems
+                        );
                         const restoredAnchorLine = restoreEmptyLineAtRangeDeleteAnchor(
                             rangeDeleteListAnchor,
                             selectedListItems
@@ -19576,6 +20051,18 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                         return;
                     }
                     if (compositionUpdateGate.shouldCommitLocalChange(finalizationToken)) {
+                        if (pendingRangeReplaceListContext) {
+                            const replaceCtx = pendingRangeReplaceListContext;
+                            pendingRangeReplaceListContext = null;
+                            const cleanedBreak = cleanupStrayBreaksAfterRangeListReplace(replaceCtx);
+                            const didPrune = pruneEmptyListItemsAfterRangeDelete(
+                                replaceCtx.selectedListItems,
+                                replaceCtx.directSelectedListItems
+                            );
+                            if (cleanedBreak || didPrune) {
+                                normalizeListRenderingAfterStructureChange();
+                            }
+                        }
                         stripEditorControlCharacters(editor);
                         domUtils.normalizeInlineCodeAfterInput();
                         stateManager.saveStateDebounced();
@@ -19823,6 +20310,22 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                     return;
                 }
                 pendingListStructureRestore = captureListStructureForDelete(range);
+                pendingRangeReplaceListContext = null;
+                if (range && !range.collapsed) {
+                    pendingRangeDeleteListContext = captureRangeDeleteListContext(range);
+                    pendingForwardMergeListItem = null;
+                } else {
+                    pendingRangeDeleteListContext = null;
+                    if (range && range.collapsed && /Forward/i.test(e.inputType)) {
+                        const startLi = domUtils.getParentElement(range.startContainer, 'LI');
+                        const nextLi = startLi && startLi.nextElementSibling && startLi.nextElementSibling.tagName === 'LI'
+                            ? startLi.nextElementSibling
+                            : null;
+                        pendingForwardMergeListItem = nextLi && hasNestedListChild(nextLi) ? nextLi : null;
+                    } else {
+                        pendingForwardMergeListItem = null;
+                    }
+                }
                 if (shouldFlagStrikeCleanupForDelete(range)) {
                     pendingStrikeCleanup = true;
                 }
@@ -19831,6 +20334,26 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             const isInsertTextInput =
                 e.inputType === 'insertText' ||
                 e.inputType === 'insertCompositionText';
+            if (isInsertTextInput || e.inputType === 'insertFromPaste' || e.inputType === 'insertReplacementText') {
+                const replaceSelection = window.getSelection();
+                const replaceRange = replaceSelection && replaceSelection.rangeCount ? replaceSelection.getRangeAt(0) : null;
+                if (replaceRange && !replaceRange.collapsed) {
+                    const ctx = captureRangeDeleteListContext(replaceRange);
+                    if (ctx && ctx.selectedListItems.length > 1) {
+                        const itemsWithTrailingBreak = new Set();
+                        ctx.selectedListItems.forEach((li) => {
+                            if (getDirectTrailingBreakBeforeNestedList(li)) {
+                                itemsWithTrailingBreak.add(li);
+                            }
+                        });
+                        pendingRangeReplaceListContext = { ...ctx, itemsWithTrailingBreak };
+                    } else {
+                        pendingRangeReplaceListContext = null;
+                    }
+                } else if (e.inputType !== 'insertCompositionText') {
+                    pendingRangeReplaceListContext = null;
+                }
+            }
             if (isInsertTextInput) {
                 moveCaretToParagraphAfterImageRightEdgeForTextInput();
 
@@ -19986,6 +20509,17 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                         restoreListStructureAfterDelete(pendingListStructureRestore);
                         pendingListStructureRestore = null;
                     }
+                    if (pendingRangeDeleteListContext) {
+                        const ctx = pendingRangeDeleteListContext;
+                        pendingRangeDeleteListContext = null;
+                        pruneEmptyListItemsAfterRangeDelete(ctx.selectedListItems, ctx.directSelectedListItems);
+                        restoreEmptyLineAtRangeDeleteAnchor(ctx.rangeDeleteListAnchor, ctx.selectedListItems);
+                    }
+                    if (pendingForwardMergeListItem) {
+                        const forwardMergeLi = pendingForwardMergeListItem;
+                        pendingForwardMergeListItem = null;
+                        cleanupEmptiedForwardMergeListItem(forwardMergeLi);
+                    }
                     if (pendingDeleteListItem) {
                         preserveEmptyListItemAfterDelete(pendingDeleteListItem);
                     }
@@ -19997,6 +20531,17 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 } else {
                     pendingDeleteListItem = null;
                     pendingListStructureRestore = null;
+                    pendingRangeDeleteListContext = null;
+                    pendingForwardMergeListItem = null;
+                    if (pendingRangeReplaceListContext) {
+                        const replaceCtx = pendingRangeReplaceListContext;
+                        pendingRangeReplaceListContext = null;
+                        cleanupStrayBreaksAfterRangeListReplace(replaceCtx);
+                        pruneEmptyListItemsAfterRangeDelete(
+                            replaceCtx.selectedListItems,
+                            replaceCtx.directSelectedListItems
+                        );
+                    }
                 }
 
                 // Update list item classes and keep source-indent wrappers in sync after delete.
@@ -23470,13 +24015,18 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 typingUndoGroup.break();
                 // Delete the way a native cut would, so list items and blocks
                 // around the selection merge as they do for Backspace.
+                const cutRangeDeleteListContext = captureRangeDeleteListContext(selectedRange);
                 const fallbackRange = selectedRange.cloneRange();
                 const beforeDeleteHtml = editor.innerHTML;
+                pendingRangeDeleteListContext = null;
+                pendingForwardMergeListItem = null;
                 try {
                     document.execCommand('delete', false, null);
                 } catch (_error) {
                     // A Webview cut can already be inside an editing command.
                 }
+                pendingRangeDeleteListContext = null;
+                pendingForwardMergeListItem = null;
                 // Native delete can fail (or report success without changing
                 // the DOM) during cut. The default cut is already cancelled,
                 // so remove the saved range ourselves only if nothing changed.
@@ -23488,7 +24038,26 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                     selection.addRange(fallbackRange);
                     stateManager.saveStateDebounced();
                 }
-                notifyChange();
+                let didPruneCutList = false;
+                if (cutRangeDeleteListContext) {
+                    const didPrune = pruneEmptyListItemsAfterRangeDelete(
+                        cutRangeDeleteListContext.selectedListItems,
+                        cutRangeDeleteListContext.directSelectedListItems
+                    );
+                    const restoredAnchorLine = restoreEmptyLineAtRangeDeleteAnchor(
+                        cutRangeDeleteListContext.rangeDeleteListAnchor,
+                        cutRangeDeleteListContext.selectedListItems
+                    );
+                    if (didPrune || restoredAnchorLine) {
+                        didPruneCutList = true;
+                        normalizeListRenderingAfterStructureChange();
+                    }
+                }
+                if (didPruneCutList) {
+                    notifyChangeImmediate();
+                } else {
+                    notifyChange();
+                }
                 return;
             }
 

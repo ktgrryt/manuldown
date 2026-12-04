@@ -48,6 +48,7 @@ async function fixture(html = '') {
         let isComposing = false;
         let lastCompositionEndTs = 0;
         let pendingEmptyListItemInsert = null;
+        let pendingRangeReplaceListContext = null;
         const cursorManager = null;
         const compositionUpdateGate = new CompositionUpdateGate();
         const pendingHistoryCommandsAfterComposition = [];
