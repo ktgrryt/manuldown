@@ -14,12 +14,12 @@ const editorCss = fs.readFileSync(
     'utf8'
 );
 
-function extractEditorFunction(name) {
-    const start = editorSource.indexOf(`    function ${name}(`);
+function extractEditorFunction(name, indent = '    ') {
+    const start = editorSource.indexOf(`${indent}function ${name}(`);
     assert.notEqual(start, -1, `${name} is defined in editor.js`);
-    const end = editorSource.indexOf('\n    }\n', start);
+    const end = editorSource.indexOf(`\n${indent}}\n`, start);
     assert.notEqual(end, -1, `${name} closing brace found in editor.js`);
-    return editorSource.slice(start, end + '\n    }'.length);
+    return editorSource.slice(start, end + `\n${indent}}`.length);
 }
 
 function createHarness({ clientWidth = 0, paddingLeft = 20, paddingRight = 20 } = {}) {
@@ -50,7 +50,7 @@ function createHarness({ clientWidth = 0, paddingLeft = 20, paddingRight = 20 } 
         'applyImageRenderSizeFromAlt',
         'applyImageRenderSizes',
         'setImageRenderSize',
-    ].map(extractEditorFunction).join('\n\n');
+    ].map(name => extractEditorFunction(name)).join('\n\n');
 
     const factory = new Function(
         'editor',
@@ -156,4 +156,115 @@ test('editor.css constrains image-only list-item inline-block wrappers to the li
         editorCss,
         /#editor li\.image-only-list-item>:is\(p, div, a, span, strong, em, del\):first-child:has\(img\)\s*\{\s*max-width:\s*100%;\s*\}/
     );
+});
+
+test('image resize overlay suppresses duplicate whole-block selection outline while active', async () => {
+    assert.match(
+        editorCss,
+        /#editor img\.md-image-resize-active\.md-block-whole-selected\s*\{\s*outline:\s*none;/
+    );
+
+    const blockSelectionSource = fs.readFileSync(
+        path.join(__dirname, '..', 'media', 'modules', 'BlockObjectSelection.js'),
+        'utf8'
+    );
+    const { BlockObjectSelection } = await import(
+        `data:text/javascript;base64,${Buffer.from(blockSelectionSource).toString('base64')}`
+    );
+
+    const window = domino.createWindow(
+        '<div id="editor"><p><img id="first" src="a.png"></p><p><img id="second" src="b.png"></p></div>'
+    );
+    const document = window.document;
+    const editor = document.getElementById('editor');
+    const nodeListProto = Object.getPrototypeOf(editor.querySelectorAll('img'));
+    if (typeof nodeListProto.forEach !== 'function') {
+        nodeListProto.forEach = Array.prototype.forEach;
+    }
+
+    const first = document.getElementById('first');
+    const second = document.getElementById('second');
+    for (const img of [first, second]) {
+        img.getBoundingClientRect = () => ({ top: 10, left: 20, width: 120, height: 80 });
+    }
+
+    let selectedTarget = null;
+    const selection = {
+        get rangeCount() { return selectedTarget ? 1 : 0; },
+        getRangeAt() {
+            const parent = selectedTarget.parentNode;
+            const index = Array.prototype.indexOf.call(parent.childNodes, selectedTarget);
+            return {
+                collapsed: false,
+                startContainer: parent,
+                startOffset: index,
+                endContainer: parent,
+                endOffset: index + 1,
+                isPointInRange(node, offset) {
+                    return node === parent && (offset === index || offset === index + 1);
+                },
+            };
+        },
+    };
+    window.getSelection = () => selection;
+    window.scrollX = 0;
+    window.scrollY = 0;
+
+    const blockObjectSelection = new BlockObjectSelection(editor);
+    const overlay = document.createElement('div');
+    overlay.style.display = 'none';
+
+    const sources = [
+        extractEditorFunction('clearImageResizeActiveClass', '    '),
+        extractEditorFunction('hideImageResizeOverlay', '    '),
+        extractEditorFunction('syncImageResizeOverlayPosition', '        '),
+        extractEditorFunction('showImageResizeOverlay', '        '),
+    ].join('\n\n');
+
+    const controls = new Function(
+        'editor',
+        'document',
+        'window',
+        'overlay',
+        'onSelectImage',
+        `const IMAGE_RESIZE_ACTIVE_CLASS = 'md-image-resize-active';
+        let imageResizeOverlay = overlay;
+        let activeResizeImage = null;
+        let imageResizeState = null;
+        function ensureImageResizeOverlay() { return imageResizeOverlay; }
+        function focusEditorWithoutScroll() {}
+        function selectImageNode(image) { onSelectImage(image); return true; }
+        ${sources}
+        return { showImageResizeOverlay, hideImageResizeOverlay, syncImageResizeOverlayPosition };`
+    )(editor, document, window, overlay, (image) => {
+        selectedTarget = image;
+        blockObjectSelection.update();
+    });
+
+    // Clicking the first image shows the resize overlay and marks only that image active,
+    // so CSS suppresses its outer .md-block-whole-selected outline instead of drawing two frames.
+    controls.showImageResizeOverlay(first);
+    assert.equal(overlay.style.display, 'block');
+    assert.equal(first.classList.contains('md-block-whole-selected'), true);
+    assert.equal(first.classList.contains('md-image-resize-active'), true);
+    assert.equal(second.classList.contains('md-image-resize-active'), false);
+
+    // Switching to the second image moves the active marker cleanly.
+    controls.showImageResizeOverlay(second);
+    assert.equal(first.hasAttribute('class'), false);
+    assert.equal(second.classList.contains('md-block-whole-selected'), true);
+    assert.equal(second.classList.contains('md-image-resize-active'), true);
+
+    // Dismissing the resize overlay (e.g. Escape) restores the single whole-block outline.
+    controls.hideImageResizeOverlay();
+    assert.equal(overlay.style.display, 'none');
+    assert.equal(second.classList.contains('md-image-resize-active'), false);
+    assert.equal(second.classList.contains('md-block-whole-selected'), true);
+
+    // Removing an active image from the DOM also clears the active resize class.
+    controls.showImageResizeOverlay(second);
+    second.remove();
+    controls.syncImageResizeOverlayPosition();
+    assert.equal(overlay.style.display, 'none');
+    assert.equal(second.classList.contains('md-image-resize-active'), false);
 });

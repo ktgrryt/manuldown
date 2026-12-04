@@ -706,7 +706,8 @@ body[data-list-dash-style="true"] #editor ul ul ul {
 /* When an enclosing block or table already displays the whole-object frame,
    avoid double outlines on nested blocks, images, rules, or tables. */
 #editor :is(.md-block-whole-selected, table.md-table-whole-selected, .md-opaque-selected) :is(pre, blockquote, hr, img, [data-mdw-toc="true"], [data-mdw-callout="true"], [data-mdw-footnote-definition], span[data-mdw-math="display"]).md-block-whole-selected,
-#editor .md-block-whole-selected table.md-table-whole-selected {
+#editor .md-block-whole-selected table.md-table-whole-selected,
+#editor img.md-image-resize-active.md-block-whole-selected {
     outline: none;
     box-shadow: none;
 }

@@ -1383,6 +1383,23 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         }
     }
 
+    const IMAGE_RESIZE_ACTIVE_CLASS = 'md-image-resize-active';
+
+    function clearImageResizeActiveClass(image = null) {
+        if (image?.classList?.contains(IMAGE_RESIZE_ACTIVE_CLASS)) {
+            image.classList.remove(IMAGE_RESIZE_ACTIVE_CLASS);
+            if (image.getAttribute('class') === '') {
+                image.removeAttribute('class');
+            }
+        }
+        editor?.querySelectorAll?.(`img.${IMAGE_RESIZE_ACTIVE_CLASS}`).forEach((candidate) => {
+            candidate.classList.remove(IMAGE_RESIZE_ACTIVE_CLASS);
+            if (candidate.getAttribute('class') === '') {
+                candidate.removeAttribute('class');
+            }
+        });
+    }
+
     function hideImageResizeOverlay() {
         if (imageResizeState && typeof imageResizeState.cancel === 'function') {
             imageResizeState.cancel();
@@ -1390,6 +1407,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         if (imageResizeOverlay) {
             imageResizeOverlay.style.display = 'none';
         }
+        clearImageResizeActiveClass(activeResizeImage);
         activeResizeImage = null;
         imageResizeState = null;
         document.body.classList.remove('image-resizing');
@@ -25207,6 +25225,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             if (!imageResizeOverlay) return;
             if (!activeResizeImage || !activeResizeImage.isConnected || !editor.contains(activeResizeImage)) {
                 imageResizeOverlay.style.display = 'none';
+                clearImageResizeActiveClass(activeResizeImage);
                 activeResizeImage = null;
                 return;
             }
@@ -25359,7 +25378,11 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             if (!image || image.tagName !== 'IMG' || !editor.contains(image)) return;
             const { preserveSelection = false } = options;
             ensureImageResizeOverlay();
+            if (activeResizeImage !== image) {
+                clearImageResizeActiveClass(activeResizeImage);
+            }
             activeResizeImage = image;
+            image.classList.add(IMAGE_RESIZE_ACTIVE_CLASS);
             focusEditorWithoutScroll();
             if (!preserveSelection) {
                 selectImageNode(image);

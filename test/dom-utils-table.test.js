@@ -86,7 +86,7 @@ test('editor cleanup excludes transient cursor and selection classes', async () 
         '<hr class="selected">' +
         '<ul><li><input type="checkbox" class="cursor-on">task</li>' +
         '<li class="image-only-list-item"><img src="diagram.png"></li></ul>' +
-        '<p><img src="image.png" class="photo image-caret-left-edge image-caret-right-edge"></p>' +
+        '<p><img src="image.png" class="photo image-caret-left-edge image-caret-right-edge md-image-resize-active"></p>' +
         '<table class="md-table md-table-whole-selected"><tbody><tr><td>cell</td></tr></tbody></table>' +
         '<pre class="md-block-whole-selected"><code>const answer = 42;\n</code></pre>' +
         '<p><span class="mdw-math md-block-whole-selected" data-mdw-math="display">x^2</span></p>' +
@@ -94,13 +94,14 @@ test('editor cleanup excludes transient cursor and selection classes', async () 
         '<blockquote class="md-block-whole-selected"><p>Quote</p></blockquote>' +
         '<div class="mdw-footnote-definition md-block-whole-selected" data-mdw-footnote-definition="1"><div class="mdw-footnote-content"><p>Footnote</p></div></div>' +
         '<hr class="md-block-whole-selected">' +
-        '<p><img src="a.png" class="md-block-whole-selected"></p>'
+        '<p><img src="a.png" class="md-block-whole-selected md-image-resize-active"></p>'
     );
 
     assert.doesNotMatch(cleanedHTML, /\bselected\b/);
     assert.doesNotMatch(cleanedHTML, /\bcursor-on\b/);
     assert.doesNotMatch(cleanedHTML, /\bimage-only-list-item\b/);
     assert.doesNotMatch(cleanedHTML, /\bimage-caret-(?:left|right)-edge\b/);
+    assert.doesNotMatch(cleanedHTML, /\bmd-image-resize-active\b/);
     assert.doesNotMatch(cleanedHTML, /\bmd-table\b/);
     assert.doesNotMatch(cleanedHTML, /\bmd-table-whole-selected\b/);
     assert.doesNotMatch(cleanedHTML, /\bmd-block-whole-selected\b/);

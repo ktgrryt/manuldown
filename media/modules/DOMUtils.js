@@ -918,6 +918,7 @@ export class DOMUtils {
         removeTransientClass('input[type="checkbox"].cursor-on', 'cursor-on');
         removeTransientClass('img.image-caret-left-edge', 'image-caret-left-edge');
         removeTransientClass('img.image-caret-right-edge', 'image-caret-right-edge');
+        removeTransientClass('img.md-image-resize-active', 'md-image-resize-active');
         removeTransientClass('li.image-only-list-item', 'image-only-list-item');
         removeTransientClass('table.md-table', 'md-table');
         removeTransientClass('table.md-table-whole-selected', 'md-table-whole-selected');
