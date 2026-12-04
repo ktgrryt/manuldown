@@ -239,12 +239,19 @@ export class DOMUtils {
         if (this._isEmptyQuoteParagraph(lastBlock)) {
             return { node: lastBlock, offset: 0 };
         }
+        if (lastBlock.getAttribute?.('data-mdw-callout') === 'true') {
+            const content = Array.from(lastBlock.children || []).find(child => child.classList?.contains('mdw-callout-content'));
+            if (content) return this.getBlockquoteEndCaretTarget(content);
+        }
         if (lastBlock.tagName === 'PRE') {
             const code = lastBlock.querySelector('code');
             const codeText = code ? this.getLastTextNode(code) : null;
-            return codeText
-                ? { node: codeText, offset: (codeText.textContent || '').length }
-                : { node: code || lastBlock, offset: 0 };
+            if (codeText) {
+                const text = codeText.textContent || '';
+                const offset = text.endsWith('\n') ? text.length - 1 : text.length;
+                return { node: codeText, offset };
+            }
+            return { node: code || lastBlock, offset: 0 };
         }
         const editableTexts = this.getEditableTextNodes(lastBlock);
         const lastText = editableTexts.length > 0 ? editableTexts[editableTexts.length - 1] : null;

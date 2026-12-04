@@ -671,6 +671,70 @@ test('callout format controls align with the title and preserve editing, history
         assert.equal(await evaluate(`!!document.querySelector('#editor blockquote blockquote')`), false);
         assert.match(await evaluate(`document.getElementById('editor').textContent`), /Inserted\./);
     });
+    await t.test('Enter on an empty line inside a callout inserts a newline within the callout', async () => {
+        await reset('> [!NOTE]\n> First line\n');
+        await evaluate(`(() => {
+            const editor = document.getElementById('editor');
+            const content = editor.querySelector('.mdw-callout-content');
+            const empty = document.createElement('p');
+            empty.appendChild(document.createElement('br'));
+            content.appendChild(empty);
+            editor.focus();
+            getSelection().collapse(empty, 0);
+        })()`);
+        await connection.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' }, sessionId);
+        await connection.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }, sessionId);
+        await connection.send('Input.insertText', { text: 'Third line' }, sessionId);
+        await settle();
+        const result = await evaluate(`(() => {
+            const content = document.querySelector('.mdw-callout-content');
+            const sel = getSelection();
+            const anchor = sel.anchorNode;
+            return {
+                outsideCount: document.querySelectorAll('#editor > p').length,
+                paragraphs: Array.from(content.querySelectorAll('p')).map(p => p.textContent),
+                insideCallout: !!(anchor && content.contains(anchor)),
+            };
+        })()`);
+        assert.equal(result.outsideCount, 0);
+        assert.deepEqual(result.paragraphs, ['First line', '', 'Third line']);
+        assert.equal(result.insideCallout, true);
+    });
+    await t.test('Backspace and macOS Ctrl+H on an empty line below a quotation remove the line and move to the quotation end', async () => {
+        for (const [label, dispatch] of [
+            ['Backspace', () => key('Backspace', 'Backspace', 8)],
+            ['Ctrl+H', async () => {
+                await connection.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'h', code: 'KeyH', windowsVirtualKeyCode: 72, modifiers: 2 }, sessionId);
+                await connection.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'h', code: 'KeyH', windowsVirtualKeyCode: 72, modifiers: 2 }, sessionId);
+            }],
+        ]) {
+            if (label === 'Ctrl+H' && process.platform !== 'darwin') continue;
+            await reset('> ajoifajeiofjao\n\n\n\nafter\n');
+            await evaluate(`(() => {
+                const editor = document.getElementById('editor');
+                const blank = editor.querySelector(':scope > p');
+                editor.focus();
+                getSelection().collapse(blank, 0);
+            })()`);
+            await dispatch();
+            await settle();
+            const result = await evaluate(`(() => {
+                const editor = document.getElementById('editor');
+                const sel = getSelection();
+                const r = sel.rangeCount ? sel.getRangeAt(0) : null;
+                return {
+                    blankCount: editor.querySelectorAll(':scope > p[data-mdw-blankline="true"]').length,
+                    text: r?.startContainer?.textContent || null,
+                    offset: r?.startOffset ?? -1,
+                    inQuote: !!(r && editor.querySelector('blockquote')?.contains(r.startContainer)),
+                };
+            })()`);
+            assert.equal(result.blankCount, 1, label);
+            assert.equal(result.inQuote, true, label);
+            assert.equal(result.text, 'ajoifajeiofjao', label);
+            assert.equal(result.offset, 'ajoifajeiofjao'.length, label);
+        }
+    });
     assert.deepEqual(await evaluate('window.editorErrors'), []);
     t.diagnostic(`Callout screenshots: ${artifacts}`);
 });

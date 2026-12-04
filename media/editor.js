@@ -9126,37 +9126,38 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             }
         }
 
-        const currentBlockForQuoteMerge = getCurrentBlock(container);
-        if (currentBlockForQuoteMerge && range.collapsed) {
+        let currentBlockForQuoteMerge = getCurrentBlock(container);
+        if (range.collapsed) {
             const editingRoot = domUtils.getEditingRoot(container);
-            const isRemovableEmptyLineBlock =
-                currentBlockForQuoteMerge.parentElement === editingRoot &&
+            if (!currentBlockForQuoteMerge && container === editingRoot) {
+                const direct = editingRoot.childNodes[range.startOffset];
+                if (direct?.nodeType === Node.ELEMENT_NODE && domUtils.isBlockElement(direct)) {
+                    currentBlockForQuoteMerge = direct;
+                }
+            }
+            const isRemovableEmptyLineBlock = !!(
+                currentBlockForQuoteMerge &&
+                (currentBlockForQuoteMerge.parentElement === editingRoot ||
+                    currentBlockForQuoteMerge.parentElement?.tagName === 'LI') &&
                 /^(P|DIV)$/.test(currentBlockForQuoteMerge.tagName) &&
-                isEffectivelyEmptyBlock(currentBlockForQuoteMerge);
+                isEffectivelyEmptyBlock(currentBlockForQuoteMerge)
+            );
             if (isRemovableEmptyLineBlock) {
                 const prevQuote = domUtils.getAdjacentBlockquote?.(currentBlockForQuoteMerge, false);
                 if (prevQuote) {
                     const nextEl = domUtils.getAdjacentElementSibling?.(currentBlockForQuoteMerge, true);
-                    if (nextEl && /^(P|DIV)$/.test(nextEl.tagName) && isEffectivelyEmptyBlock(nextEl)) {
-                        // 直後に別の空行がまだ残っている場合は、上の引用へジャンプせず残りの空行にカーソルを保つ
-                        currentBlockForQuoteMerge.remove();
-                        placeCollapsedCaret(selection, nextEl, 0);
-                        notifyChange();
-                        stateManager.saveStateDebounced?.();
-                        return true;
-                    }
                     const nextQuote = nextEl?.tagName === 'BLOCKQUOTE' ? nextEl : null;
+                    const target = domUtils.getBlockquoteEndCaretTarget?.(prevQuote);
+                    currentBlockForQuoteMerge.remove();
                     if (nextQuote) {
-                        const target = domUtils.getBlockquoteEndCaretTarget?.(prevQuote);
-                        currentBlockForQuoteMerge.remove();
                         domUtils.mergeAdjacentBlockquotes?.(prevQuote, selection);
-                        if (target && editor.contains(target.node)) {
-                            placeCollapsedCaret(selection, target.node, target.offset);
-                        }
-                        notifyChange();
-                        stateManager.saveStateDebounced?.();
-                        return true;
                     }
+                    if (target && editor.contains(target.node)) {
+                        placeCollapsedCaret(selection, target.node, target.offset);
+                    }
+                    notifyChange();
+                    stateManager.saveStateDebounced?.();
+                    return true;
                 }
             }
         }

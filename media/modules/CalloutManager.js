@@ -1109,6 +1109,11 @@ export class CalloutManager {
         if (!content || !this.deleteBlock ||
             content.textContent.replace(/[\u200B\u2060\uFEFF]/g, '').trim() !== '' ||
             content.querySelector('img, input, code, pre, hr, table, ul, ol, blockquote, [data-mdw-callout], [data-mdw-math], [contenteditable="false"]')) return false;
+        if (!title) {
+            const blocks = Array.from(content.children).filter(child =>
+                !child.matches('[contenteditable="false"], [data-exclude-from-markdown="true"], [aria-hidden="true"]'));
+            if (blocks.length > 1 || (blocks.length === 1 && blocks[0].querySelectorAll('br').length > 1)) return false;
+        }
         this.beforeChange();
         this.deleteBlock(block, this.selection);
         this.refresh();
@@ -1125,22 +1130,6 @@ export class CalloutManager {
             event.preventDefault(); return true;
         }
         return false;
-    }
-
-    exitEmptyParagraph() {
-        const range = this.getRange();
-        const content = this.getContent(range?.startContainer);
-        const paragraph = elementOf(range?.startContainer)?.closest('p');
-        if (!range?.collapsed || !content || paragraph?.parentElement !== content ||
-            paragraph !== content.lastElementChild || paragraph.textContent !== '' ||
-            paragraph.querySelector('img, input, code, pre, hr, table')) return false;
-        this.beforeChange();
-        const block = content.parentElement, outside = this.emptyParagraph();
-        block.parentNode.insertBefore(outside, block.nextSibling);
-        if (content.children.length > 1) paragraph.remove();
-        this.placeCaret(outside);
-        this.finishChange();
-        return true;
     }
 
     handleKeydown(event, isMac = false) {
@@ -1181,7 +1170,7 @@ export class CalloutManager {
         }
         if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
         if (event.key === 'Enter' && (this.convertQuote() || this.convertContainer() ||
-            this.convertMkdocs() || this.exitEmptyParagraph())) {
+            this.convertMkdocs())) {
             event.preventDefault();
             return true;
         }

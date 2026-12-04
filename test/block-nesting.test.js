@@ -403,3 +403,40 @@ test('wrapping a paragraph between quotes or selecting across multiple quotes co
     assert.ok(!spanning.editor.querySelector('blockquote blockquote'));
     assert.equal(spanning.editor.innerHTML, '<blockquote><p>First</p><p><br></p><p>Middle</p><p>Last</p></blockquote>');
 });
+
+test('Backspace on an empty line immediately below a quote removes that line and moves the caret to the quote end', async (t) => {
+    for (const [label, html, expectedHtml] of [
+        ['sole trailing blank line', '<blockquote><p>ajoifajeiofjao</p></blockquote><p><br></p>', '<blockquote><p>ajoifajeiofjao</p></blockquote>'],
+        ['blank line before text', '<blockquote><p>ajoifajeiofjao</p></blockquote><p><br></p><p>after</p>', '<blockquote><p>ajoifajeiofjao</p></blockquote><p>after</p>'],
+        ['first of multiple blank lines', '<blockquote><p>ajoifajeiofjao</p></blockquote><p><br></p><p><br></p><p>after</p>', '<blockquote><p>ajoifajeiofjao</p></blockquote><p><br></p><p>after</p>'],
+        ['blank line with caret anchor', '<blockquote><p>ajoifajeiofjao</p></blockquote><p>\u200B</p>', '<blockquote><p>ajoifajeiofjao</p></blockquote>'],
+    ]) {
+        const f = await quoteEditingFixture(t, html);
+        const emptyP = f.editor.children[1];
+        if (emptyP.firstChild?.nodeType === 3) {
+            f.setCollapsed(emptyP.firstChild, 1);
+        } else {
+            f.setCollapsed(emptyP, 0);
+        }
+        assert.equal(f.handlers.handleBackspace(), true, label);
+        f.flush();
+        assert.equal(f.editor.innerHTML, expectedHtml, label);
+        const range = f.selection.getRangeAt(0);
+        assert.equal(range.startContainer.textContent, 'ajoifajeiofjao', label);
+        assert.equal(range.startOffset, 'ajoifajeiofjao'.length, label);
+    }
+
+    // Quote ending with a code block (trailing sentinel newline) or empty nested callout lands cleanly inside editable content.
+    const withCode = await quoteEditingFixture(t, '<blockquote><pre><code>abc\n</code></pre></blockquote><p><br></p>');
+    withCode.setCollapsed(withCode.editor.children[1], 0);
+    assert.equal(withCode.handlers.handleBackspace(), true);
+    assert.equal(withCode.editor.innerHTML, '<blockquote><pre><code>abc\n</code></pre></blockquote>');
+    assert.equal(withCode.selection.getRangeAt(0).startContainer.textContent, 'abc\n');
+    assert.equal(withCode.selection.getRangeAt(0).startOffset, 3);
+
+    const withCallout = await quoteEditingFixture(t, '<blockquote><div class="mdw-callout" data-mdw-callout="true"><div class="mdw-callout-title" contenteditable="false">NOTE</div><div class="mdw-callout-content"><p><br></p></div></div></blockquote><p><br></p>');
+    withCallout.setCollapsed(withCallout.editor.children[1], 0);
+    assert.equal(withCallout.handlers.handleBackspace(), true);
+    assert.equal(withCallout.selection.getRangeAt(0).startContainer, withCallout.editor.querySelector('.mdw-callout-content p'));
+    assert.equal(withCallout.selection.getRangeAt(0).startOffset, 0);
+});

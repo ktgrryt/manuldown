@@ -198,15 +198,41 @@ test('Backspace and Delete at body boundaries retain the callout and surrounding
     assert.equal(f.editor.innerHTML, original);
 });
 
-test('Enter on the last empty body paragraph exits without removing an empty callout', async () => {
-    const f = await fixture('<div data-mdw-callout="true"><div class="mdw-callout-title" contenteditable="false">Note</div><div class="mdw-callout-content"><p><br></p></div></div><p>After</p>');
-    const block = f.editor.firstElementChild;
-    f.caret(block.querySelector('p'), 0);
-    assert.equal(f.manager.handleKeydown(key('Enter')), true);
-    assert.equal(f.editor.firstElementChild, block);
-    assert.ok(block.querySelector('.mdw-callout-content p br'));
-    assert.equal(f.range().startContainer, block.nextElementSibling);
-    assert.equal(f.editor.lastElementChild.textContent, 'After');
+test('Enter on an empty callout body paragraph stays inside the callout for a newline', async () => {
+    for (const body of ['<p><br></p>', '<p>Line</p><p><br></p>']) {
+        const f = await fixture(`<div data-mdw-callout="true"><div class="mdw-callout-title" contenteditable="false">Note</div><div class="mdw-callout-content">${body}</div></div><p>After</p>`);
+        const block = f.editor.firstElementChild;
+        const original = f.editor.innerHTML;
+        const lastParagraph = block.querySelector('.mdw-callout-content').lastElementChild;
+        f.caret(lastParagraph, 0);
+        const enter = key('Enter');
+        assert.equal(f.manager.handleKeydown(enter), false, body);
+        assert.equal(enter.defaultPrevented, false, body);
+        const insertPara = input('insertParagraph');
+        assert.equal(f.manager.handleBeforeInput(insertPara), false, body);
+        assert.equal(insertPara.defaultPrevented, false, body);
+        assert.equal(f.editor.innerHTML, original, body);
+        assert.equal(f.range().startContainer, lastParagraph, body);
+    }
+});
+
+test('Backspace in an empty callout with multiple blank lines deletes a line rather than the whole block', async () => {
+    let deleted = false;
+    const f = await fixture('<p>Before</p><div data-mdw-callout="true"><div class="mdw-callout-title" contenteditable="false">Note</div><div class="mdw-callout-content"><p><br></p><p><br></p></div></div>', {
+        deleteBlock: block => { deleted = true; block.remove(); }
+    });
+    const paragraphs = f.editor.querySelectorAll('.mdw-callout-content p');
+    f.caret(paragraphs[1], 0);
+    const secondLineBackspace = key('Backspace');
+    assert.equal(f.manager.handleKeydown(secondLineBackspace), false);
+    assert.equal(secondLineBackspace.defaultPrevented, false);
+    assert.equal(deleted, false);
+    paragraphs[1].remove();
+    f.caret(paragraphs[0], 0);
+    const singleLineBackspace = key('Backspace');
+    assert.equal(f.manager.handleKeydown(singleLineBackspace), true);
+    assert.equal(singleLineBackspace.defaultPrevented, true);
+    assert.equal(deleted, true);
 });
 
 test('callout bodies form an editing root and cannot reach an enclosing quote', async () => {
