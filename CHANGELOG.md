@@ -6,6 +6,12 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [2.6.7] - 2026-12-04
+
+### Fixed
+- Fix range deletion across a parent list item and its nested children (Backspace, Delete, Ctrl+H, Ctrl+D, Cut, typing over selection, and forward Delete at item end) so deleted nested items are not restored, emptied parents cleanly merge or wrap without leaving stray empty bullets or `<br>` breaks, and the caret lands inside a surviving item.
+- Fix Markdown serialization and roundtrip for an empty task list parent with nested task items.
+
 ## [2.6.6] - 2026-12-04
 
 ### Fixed
