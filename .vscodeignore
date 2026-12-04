@@ -14,6 +14,7 @@ tsconfig.json
 package-lock.json
 media/vendor/*-entry.js
 media/editor.js
+media/pdf-preview.js
 media/modules/**
 
 # Runtime dependencies are bundled into out/extension.js (scripts/bundle-host.js)

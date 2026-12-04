@@ -51,11 +51,27 @@ test('the VSIX ships the bundles instead of node_modules', () => {
 
 test('PDF preview ships browser assets and keeps its executable path in user settings', () => {
     const manifest = JSON.parse(readRepositoryFile('package.json'));
+    const ignorePatterns = readRepositoryFile('.vscodeignore')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line && !line.startsWith('#'));
+    const pdfPreviewHtmlSource = readRepositoryFile('src', 'export', 'PdfPreviewHtml.ts');
     assert.equal(manifest.contributes.configuration.properties['manulDown.pdf.browserPath'].scope, 'application');
     assert.ok(manifest.devDependencies['pdfjs-dist']);
     assert.ok(!manifest.dependencies['pdfjs-dist']);
     for (const asset of ['pdf.mjs', 'pdf.worker.mjs', 'pdf.renderer.mjs', 'LICENSE']) {
         assert.ok(fs.existsSync(path.join(repositoryRoot, 'media/vendor/pdfjs', asset)), asset);
+    }
+    assert.ok(fs.existsSync(path.join(repositoryRoot, 'media', 'vendor', 'pdf-preview.bundle.js')), 'pdf-preview.bundle.js');
+    assert.match(pdfPreviewHtmlSource, /asset\('vendor\/pdf-preview\.bundle\.js'\)/);
+    assert.ok(ignorePatterns.includes('media/pdf-preview.js'), 'unbundled media/pdf-preview.js is ignored');
+    const previewBundle = readRepositoryFile('media', 'vendor', 'pdf-preview.bundle.js');
+    assert.doesNotMatch(previewBundle, /from\s*["']\.\/modules\//, 'pdf-preview.bundle.js must not import excluded media/modules/* at runtime');
+    for (const match of pdfPreviewHtmlSource.matchAll(/asset\('([^']+)'\)/g)) {
+        const relative = `media/${match[1].replace(/\/$/, '')}`;
+        assert.ok(fs.existsSync(path.join(repositoryRoot, relative)), `PDF preview asset exists: ${relative}`);
+        assert.ok(!ignorePatterns.includes(relative), `PDF preview asset must not be excluded by .vscodeignore: ${relative}`);
+        assert.ok(!relative.startsWith('media/modules/'), `PDF preview asset must not live under ignored media/modules/: ${relative}`);
     }
     assert.match(providerSource, /data-command="export" data-overflow-only/);
 });

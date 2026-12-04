@@ -67,5 +67,5 @@ export function getPdfPreviewHtml(webview: vscode.Webview, extensionUri: vscode.
  </div>
  <div class="preview-status" role="status" aria-live="polite"><span id="activity-indicator" class="pdf-loading-spinner" aria-hidden="true"></span><span id="status">Preparing PDF…</span></div>
 </footer>
-<script type="module" nonce="${nonce}" src="${asset('pdf-preview.js')}"></script></body></html>`;
+<script type="module" nonce="${nonce}" src="${asset('vendor/pdf-preview.bundle.js')}"></script></body></html>`;
 }
