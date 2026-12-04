@@ -6,6 +6,13 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [2.6.6] - 2026-12-04
+
+### Fixed
+- Move the caret to the end of the preceding blockquote when pressing Backspace or macOS Ctrl+H on an empty line immediately below it, and keep Enter on an empty line inside a callout within the callout instead of exiting to plain text.
+- Fix duplicate selection border when clicking an image.
+- Fix callout blank line spacing in PDF export and macOS Emacs keybindings across callouts, code blocks, the Mermaid viewer, toolbar overflow, and PDF preview thumbnails.
+
 ## [2.6.5] - 2026-12-04
 
 ### Fixed
