@@ -2,6 +2,7 @@ import { promises as fs } from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { closingBracket, collectMarkdownLinkPaths } from '../utils/markdownImagePaths';
+import { runWithConcurrency } from '../utils/concurrency';
 import {
     isUnsafeFileUri,
     isUriLexicallyWithinDirectory,
@@ -525,103 +526,113 @@ export async function scanWorkspaceBacklinks(
     }> = [];
     let totalBytesScanned = 0;
 
-    for (const { uri, folder } of candidateEntries) {
-        if (token?.isCancellationRequested) {
-            return { status: 'ok', items: [], totalLinks: 0, urisById: new Map() };
-        }
-        if (!isUriLexicallyWithinDirectory(uri, folder.uri)) {
-            continue;
-        }
-        const candidateLexicalKey = lexicalUriKey(uri);
-        if (targetKeys.has(candidateLexicalKey)) {
-            continue;
-        }
-        const candidateCanonicalKey = await resolveKey(uri);
-        if (targetKeys.has(candidateCanonicalKey)) {
-            continue;
-        }
+    await runWithConcurrency(
+        candidateEntries,
+        16,
+        async ({ uri, folder }) => {
+            if (token?.isCancellationRequested || truncated) {
+                return;
+            }
+            if (!isUriLexicallyWithinDirectory(uri, folder.uri)) {
+                return;
+            }
+            const candidateLexicalKey = lexicalUriKey(uri);
+            if (targetKeys.has(candidateLexicalKey)) {
+                return;
+            }
+            const candidateCanonicalKey = await resolveKey(uri);
+            if (targetKeys.has(candidateCanonicalKey)) {
+                return;
+            }
 
-        if (!await isUriSecurelyWithinDirectory(uri, folder.uri, readStat)) {
-            continue;
-        }
+            if (!await isUriSecurelyWithinDirectory(uri, folder.uri, readStat)) {
+                return;
+            }
 
-        let markdown: string;
-        const openText = openDocumentTextByKey.get(candidateCanonicalKey) ??
-            openDocumentTextByKey.get(candidateLexicalKey);
-        if (openText !== undefined) {
-            const byteLength = Buffer.byteLength(openText, 'utf8');
-            if (byteLength > maxDocumentBytes) {
-                continue;
-            }
-            if (totalBytesScanned + byteLength > maxScanBytes) {
-                truncated = true;
-                break;
-            }
-            totalBytesScanned += byteLength;
-            markdown = openText;
-        } else {
-            let stat: vscode.FileStat;
-            try {
-                stat = await readStat(uri);
-            } catch {
-                continue;
-            }
-            if (
-                (stat.type & vscode.FileType.File) === 0 ||
-                (stat.type & vscode.FileType.SymbolicLink) !== 0 ||
-                stat.size > maxDocumentBytes
-            ) {
-                continue;
-            }
-            if (totalBytesScanned + stat.size > maxScanBytes) {
-                truncated = true;
-                break;
-            }
-            try {
-                const bytes = await vscode.workspace.fs.readFile(uri);
-                totalBytesScanned += bytes.byteLength;
-                if (bytes.byteLength > maxDocumentBytes) {
-                    continue;
+            let markdown: string;
+            const openText = openDocumentTextByKey.get(candidateCanonicalKey) ??
+                openDocumentTextByKey.get(candidateLexicalKey);
+            if (openText !== undefined) {
+                const byteLength = Buffer.byteLength(openText, 'utf8');
+                if (byteLength > maxDocumentBytes) {
+                    return;
                 }
-                markdown = utf8Decoder.decode(bytes);
-            } catch {
-                continue;
+                if (totalBytesScanned + byteLength > maxScanBytes) {
+                    truncated = true;
+                    return;
+                }
+                totalBytesScanned += byteLength;
+                markdown = openText;
+            } else {
+                let stat: vscode.FileStat;
+                try {
+                    stat = await readStat(uri);
+                } catch {
+                    return;
+                }
+                if (
+                    (stat.type & vscode.FileType.File) === 0 ||
+                    (stat.type & vscode.FileType.SymbolicLink) !== 0 ||
+                    stat.size > maxDocumentBytes
+                ) {
+                    return;
+                }
+                if (totalBytesScanned + stat.size > maxScanBytes) {
+                    truncated = true;
+                    return;
+                }
+                totalBytesScanned += stat.size;
+                try {
+                    const bytes = await vscode.workspace.fs.readFile(uri);
+                    totalBytesScanned += Math.max(0, bytes.byteLength - stat.size);
+                    if (bytes.byteLength > maxDocumentBytes) {
+                        return;
+                    }
+                    markdown = utf8Decoder.decode(bytes);
+                } catch {
+                    return;
+                }
             }
-        }
 
-        if (!mightContainTargetLink(markdown, targetExtension)) {
-            continue;
-        }
+            if (token?.isCancellationRequested || !mightContainTargetLink(markdown, targetExtension)) {
+                return;
+            }
 
-        const { count, matches } = await extractBacklinkMatches(
-            markdown,
-            uri,
-            targetKeys,
-            folder.uri,
-            resolveLinkKey,
-            maxMatchesPerFile
-        );
-        if (count === 0) {
-            continue;
-        }
+            const { count, matches } = await extractBacklinkMatches(
+                markdown,
+                uri,
+                targetKeys,
+                folder.uri,
+                resolveLinkKey,
+                maxMatchesPerFile
+            );
+            if (count === 0) {
+                return;
+            }
 
-        const withinFolder = relativeUriPathWithinDirectory(uri, folder.uri) ?? path.posix.basename(uri.path);
-        const displayRelativePath = multiRoot
-            ? `${folder.name || path.posix.basename(folder.uri.path)}/${withinFolder}`
-            : withinFolder;
-        const normalizedRelative = displayRelativePath.replace(/\\/g, '/');
-        const slash = normalizedRelative.lastIndexOf('/');
-        const rawFileName = slash >= 0 ? normalizedRelative.slice(slash + 1) : normalizedRelative;
-        const rawFolderPath = slash >= 0 ? normalizedRelative.slice(0, slash) : '';
+            const withinFolder = relativeUriPathWithinDirectory(uri, folder.uri) ?? path.posix.basename(uri.path);
+            const displayRelativePath = multiRoot
+                ? `${folder.name || path.posix.basename(folder.uri.path)}/${withinFolder}`
+                : withinFolder;
+            const normalizedRelative = displayRelativePath.replace(/\\/g, '/');
+            const slash = normalizedRelative.lastIndexOf('/');
+            const rawFileName = slash >= 0 ? normalizedRelative.slice(slash + 1) : normalizedRelative;
+            const rawFolderPath = slash >= 0 ? normalizedRelative.slice(0, slash) : '';
 
-        rawResults.push({
-            uri,
-            fileName: sanitizeWorkspaceLinkDisplayText(rawFileName, 160) || 'file.md',
-            folderPath: sanitizeWorkspaceLinkDisplayText(rawFolderPath, 240),
-            relativePath: sanitizeWorkspaceLinkDisplayText(normalizedRelative, 320),
-            count,
-            matches,
-        });
+            rawResults.push({
+                uri,
+                fileName: sanitizeWorkspaceLinkDisplayText(rawFileName, 160) || 'file.md',
+                folderPath: sanitizeWorkspaceLinkDisplayText(rawFolderPath, 240),
+                relativePath: sanitizeWorkspaceLinkDisplayText(normalizedRelative, 320),
+                count,
+                matches,
+            });
+        },
+        () => Boolean(token?.isCancellationRequested) || truncated
+    );
+
+    if (token?.isCancellationRequested) {
+        return { status: 'ok', items: [], totalLinks: 0, urisById: new Map() };
     }
 
     rawResults.sort((first, second) =>

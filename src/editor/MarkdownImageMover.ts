@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { collectMarkdownFilePaths, collectMarkdownImagePaths } from '../utils/markdownImagePaths';
+import { runWithConcurrency } from '../utils/concurrency';
 import {
     encodeMarkdownRelativePath,
     isUriLexicallyWithinDirectory,
@@ -562,46 +563,69 @@ export class MarkdownImageMover {
                 uris.set(key(doc.uri), doc.uri);
             }
             let scannedBytes = 0;
-            for (const [documentKey, uri] of uris) {
-                if (token.isCancellationRequested) {
-                    return undefined;
-                }
-                const root = vscode.workspace.getWorkspaceFolder(uri)?.uri;
-                if (!root) {
-                    continue;
-                }
-                let text = open.get(documentKey)?.getText();
-                if (text === undefined) {
-                    if (!await this.safePath(uri, root, false)) {
-                        return undefined;
+            let aborted = false;
+            await runWithConcurrency(
+                [...uris.entries()],
+                16,
+                async ([documentKey, uri]) => {
+                    if (token.isCancellationRequested || aborted) {
+                        aborted = true;
+                        return;
                     }
-                    const stat = await vscode.workspace.fs.stat(uri);
-                    if (stat.size > maxSharedDocumentBytes) {
-                        return undefined;
+                    const root = vscode.workspace.getWorkspaceFolder(uri)?.uri;
+                    if (!root) {
+                        return;
                     }
-                    const bytes = await vscode.workspace.fs.readFile(uri);
-                    // Do not mistake a UTF-16 document for an absence of readers.
-                    if (bytes.includes(0)) {
-                        return undefined;
+                    let text = open.get(documentKey)?.getText();
+                    if (text === undefined) {
+                        if (!await this.safePath(uri, root, false)) {
+                            aborted = true;
+                            return;
+                        }
+                        const stat = await vscode.workspace.fs.stat(uri);
+                        if (stat.size > maxSharedDocumentBytes) {
+                            aborted = true;
+                            return;
+                        }
+                        if (scannedBytes + stat.size > maxSharedScanBytes) {
+                            aborted = true;
+                            return;
+                        }
+                        scannedBytes += stat.size;
+                        const bytes = await vscode.workspace.fs.readFile(uri);
+                        // Do not mistake a UTF-16 document for an absence of readers.
+                        if (bytes.includes(0)) {
+                            aborted = true;
+                            return;
+                        }
+                        scannedBytes += Math.max(0, bytes.byteLength - stat.size);
+                        text = Buffer.from(bytes).toString('utf8');
+                    } else {
+                        scannedBytes += Buffer.byteLength(text, 'utf8');
                     }
-                    scannedBytes += bytes.byteLength;
-                    text = Buffer.from(bytes).toString('utf8');
-                } else {
-                    scannedBytes += Buffer.byteLength(text, 'utf8');
-                }
-                if (scannedBytes > maxSharedScanBytes) {
-                    return undefined;
-                }
-                for (const reference of collectMarkdownFilePaths(text)) {
-                    for (const resolved of resolveReaderPaths(uri, reference.path)) {
-                        const sourceKey = await findSource(resolved);
-                        if (sourceKey) {
-                            const documents = readers.get(sourceKey) || new Set<string>();
-                            documents.add(documentKey);
-                            readers.set(sourceKey, documents);
+                    if (scannedBytes > maxSharedScanBytes) {
+                        aborted = true;
+                        return;
+                    }
+                    for (const reference of collectMarkdownFilePaths(text)) {
+                        if (token.isCancellationRequested || aborted) {
+                            aborted = true;
+                            return;
+                        }
+                        for (const resolved of resolveReaderPaths(uri, reference.path)) {
+                            const sourceKey = await findSource(resolved);
+                            if (sourceKey) {
+                                const documents = readers.get(sourceKey) || new Set<string>();
+                                documents.add(documentKey);
+                                readers.set(sourceKey, documents);
+                            }
                         }
                     }
-                }
+                },
+                () => Boolean(token.isCancellationRequested) || aborted
+            );
+            if (aborted || token.isCancellationRequested) {
+                return undefined;
             }
             return versions.some(entry => entry.document.version !== entry.version) ? undefined : readers;
         } catch {

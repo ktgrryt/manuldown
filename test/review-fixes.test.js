@@ -64,9 +64,8 @@ test('svgSanitizer blocks style chunk-splitting, image-set(), and CSS-escaped pr
 });
 
 test('CodeBlockManager sanitizes Mermaid exports and blocks image-set() and escaped CSS attributes', async () => {
-    const codeBlockSource = syncFs.readFileSync(path.join(__dirname, '..', 'media/modules/CodeBlockManager.js'), 'utf8');
     const { CodeBlockManager } = await import(
-        `data:text/javascript;base64,${Buffer.from(codeBlockSource).toString('base64')}`
+        require('node:url').pathToFileURL(path.join(__dirname, '..', 'media/modules/CodeBlockManager.js')).href
     );
     const window = domino.createWindow('<div id="editor"><div class="mermaid-preview"></div></div>');
     const document = window.document;
@@ -186,11 +185,16 @@ test('saveImageBytes sanitizes SVGs, enforces Restricted Mode on standalone file
     await fs.writeFile(fakePngPath, 'not actually a png');
     assert.equal(await provider.buildCleanupThumbnailDataUrl(makeFileUri(fakePngPath), { bytes: 1024 * 1024 }), undefined);
 
-    // 4. resolveImageSrcForWebview blocks local/private HTTPS hosts even when allowRemoteImages is enabled.
+    // 4. resolveImageSrcForWebview blocks local/private HTTPS hosts even when allowRemoteImages is enabled,
+    // and proxies allowed remote HTTPS images through fetchRemoteImage as data: URLs.
     assert.equal(await provider.resolveImageSrcForWebview('https://localhost/pic.png', doc, webview), null);
     assert.equal(await provider.resolveImageSrcForWebview('https://127.0.0.1/pic.png', doc, webview), null);
     assert.equal(await provider.resolveImageSrcForWebview('https://user:pass@cdn.example.com/pic.png', doc, webview), null);
-    assert.equal(await provider.resolveImageSrcForWebview('https://cdn.example.com/pic.png', doc, webview), 'https://cdn.example.com/pic.png');
+    provider.fetchRemoteImage = async () => ({ bytes: pngBytes, mimeType: 'image/png' });
+    assert.equal(
+        await provider.resolveImageSrcForWebview('https://cdn.example.com/pic.png', doc, webview),
+        `data:image/png;base64,${pngBytes.toString('base64')}`
+    );
 });
 
 test('buildPdfContent strips data-mdw-callout-source so redacted links do not leak into exported HTML', async () => {
@@ -300,7 +304,7 @@ test('editor.js isWebviewResourceUrl and classifyImageSourceForEditor reject spo
     assert.equal(permissive.classifyImageSourceForEditor('https://localhost/pic.png').kind, 'blocked-remote');
     assert.equal(permissive.classifyImageSourceForEditor('https://127.0.0.1/pic.png').kind, 'blocked-remote');
     assert.equal(permissive.classifyImageSourceForEditor('https://192.168.1.5/pic.png').kind, 'blocked-remote');
-    assert.equal(permissive.classifyImageSourceForEditor('https://cdn.example.com/pic.png').kind, 'direct');
+    assert.equal(permissive.classifyImageSourceForEditor('https://cdn.example.com/pic.png').kind, 'resolve-remote');
 });
 
 test('StateManager interns large inline data URLs so Undo/Redo survives image-heavy documents', async () => {
@@ -615,4 +619,136 @@ test('Capture.cs checks pending frames before int cast and recognize.cpp checks 
     assert.match(recognizeCpp, /fwrite\(&length,\s*sizeof\(length\),\s*1,\s*stdout\)\s*!=\s*1/);
     assert.match(recognizeCpp, /fwrite\(text\.data\(\),\s*1,\s*length,\s*stdout\)\s*!=\s*length/);
     assert.match(recognizeCpp, /fflush\(stdout\)\s*!=\s*0/);
+});
+
+test('svgSanitizer rejects cyclic, deeply nested, and exponential <use> expansion bombs while allowing normal <use>', () => {
+    const safeUse = '<svg xmlns="http://www.w3.org/2000/svg"><defs><g id="icon"><rect width="10" height="10"/></g></defs><use href="#icon" x="0"/><use xlink:href="#icon" x="20"/></svg>';
+    const sanitizedSafe = sanitizeSvgMarkup(safeUse);
+    assert.ok(sanitizedSafe);
+    assert.match(sanitizedSafe, /<use href="#icon"/);
+
+    // Direct cycle: a -> b -> a
+    const cyclic = '<svg xmlns="http://www.w3.org/2000/svg"><defs><g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g></defs><use href="#a"/></svg>';
+    assert.equal(sanitizeSvgMarkup(cyclic), null);
+
+    // Exponential billion-laughs style <use> expansion: 10^6 nodes
+    let bombDefs = '<g id="g0"><rect width="1" height="1"/></g>';
+    for (let level = 1; level <= 6; level++) {
+        bombDefs += `<g id="g${level}">${`<use href="#g${level - 1}"/>`.repeat(10)}</g>`;
+    }
+    const bomb = `<svg xmlns="http://www.w3.org/2000/svg"><defs>${bombDefs}</defs><use href="#g6"/></svg>`;
+    assert.equal(sanitizeSvgMarkup(bomb), null);
+});
+
+test('verifyRuntimeManifest detects simultaneous binary and manifest tampering via external digest', async t => {
+    const crypto = require('node:crypto');
+    const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'manuldown-manifest-digest-'));
+    t.after(() => fs.rm(baseDir, { recursive: true, force: true }));
+    const runtimeDir = path.join(baseDir, 'runtime');
+    await fs.mkdir(runtimeDir, { recursive: true });
+    await fs.writeFile(path.join(runtimeDir, 'recognize'), 'legit-binary');
+    await writeRuntimeManifest(runtimeDir);
+    const originalManifestRaw = await fs.readFile(path.join(runtimeDir, 'manifest.sha256.json'), 'utf8');
+    const expectedDigest = crypto.createHash('sha256').update(originalManifestRaw).digest('hex');
+
+    assert.equal(await verifyRuntimeManifest(runtimeDir, ['recognize'], undefined, expectedDigest), true);
+
+    // Attacker overwrites both the binary and manifest.sha256.json in the same folder.
+    await fs.writeFile(path.join(runtimeDir, 'recognize'), 'tampered-binary');
+    await writeRuntimeManifest(runtimeDir);
+    assert.equal(await verifyRuntimeManifest(runtimeDir, ['recognize'], undefined, expectedDigest), false);
+});
+
+test('sanitizedNativeEnv strips browser/runtime injection variables and BrowserPdfRenderer uses it', async () => {
+    const { sanitizedNativeEnv } = require('../out/utils/sanitizedEnv');
+    const cleaned = sanitizedNativeEnv(undefined, {
+        PATH: '/usr/bin',
+        HOME: '/home/user',
+        LD_PRELOAD: '/tmp/evil.so',
+        DYLD_INSERT_LIBRARIES: '/tmp/evil.dylib',
+        NODE_OPTIONS: '--require /tmp/evil.js',
+        SSLKEYLOGFILE: '/tmp/keys.log',
+        CHROME_LOG_FILE: '/tmp/chrome.log',
+        ELECTRON_RUN_AS_NODE: '1',
+    });
+    assert.equal(cleaned.PATH, '/usr/bin');
+    assert.equal(cleaned.HOME, '/home/user');
+    assert.equal(cleaned.LD_PRELOAD, undefined);
+    assert.equal(cleaned.DYLD_INSERT_LIBRARIES, undefined);
+    assert.equal(cleaned.NODE_OPTIONS, undefined);
+    assert.equal(cleaned.SSLKEYLOGFILE, undefined);
+    assert.equal(cleaned.CHROME_LOG_FILE, undefined);
+    assert.equal(cleaned.ELECTRON_RUN_AS_NODE, undefined);
+
+    const rendererSource = await fs.readFile(path.join(__dirname, '..', 'src/export/BrowserPdfRenderer.ts'), 'utf8');
+    assert.match(rendererSource, /env:\s*sanitizedNativeEnv\(\)/);
+});
+
+test('MermaidSanitizer allowlist strips unknown tags/attributes while keeping SVG and foreignObject HTML labels', async () => {
+    const { sanitizeMermaidDomTree } = await import(
+        require('node:url').pathToFileURL(path.join(__dirname, '..', 'media/modules/MermaidSanitizer.js')).href
+    );
+    const doc = domino.createWindow(
+        '<div id="root"><svg viewBox="0 0 100 100">' +
+        '<math><mi>x</mi></math><dialog open>hi</dialog><template><script>1</script></template>' +
+        '<foreignObject><div class="nodeLabel" autofocus popover="auto" is="x-evil"><span>Keep me</span><img src="https://evil.example/x.png"/></div></foreignObject>' +
+        '<a href="#safe_1" target="_blank"><rect width="10" height="10" onclick="alert(1)"/></a>' +
+        '<a href="#bad space"><text>Bad href</text></a>' +
+        '</svg></div>'
+    ).document;
+    const root = doc.getElementById('root');
+    sanitizeMermaidDomTree(root);
+
+    assert.equal(root.querySelectorAll('math').length, 0);
+    assert.equal(root.querySelectorAll('dialog').length, 0);
+    assert.equal(root.querySelectorAll('template').length, 0);
+    assert.equal(root.querySelectorAll('img').length, 0);
+    const labelDiv = root.querySelector('foreignObject div');
+    assert.ok(labelDiv);
+    assert.equal(labelDiv.getAttribute('autofocus'), null);
+    assert.equal(labelDiv.getAttribute('popover'), null);
+    assert.equal(labelDiv.getAttribute('is'), null);
+    assert.equal(root.querySelector('span').textContent, 'Keep me');
+    const anchors = root.querySelectorAll('a');
+    assert.equal(anchors[0].getAttribute('href'), '#safe_1');
+    assert.equal(anchors[0].getAttribute('target'), null);
+    assert.equal(anchors[1].getAttribute('href'), null);
+    assert.equal(root.querySelector('rect').getAttribute('onclick'), null);
+});
+
+test('runWithConcurrency bounds parallelism and stops early when shouldStop turns true', async () => {
+    const { runWithConcurrency } = require('../out/utils/concurrency');
+    let active = 0;
+    let peak = 0;
+    const visited = [];
+    await runWithConcurrency(
+        [1, 2, 3, 4, 5, 6, 7, 8],
+        3,
+        async item => {
+            active++;
+            peak = Math.max(peak, active);
+            await new Promise(resolve => setTimeout(resolve, 5));
+            visited.push(item);
+            active--;
+        }
+    );
+    assert.ok(peak <= 3 && peak >= 2, `expected bounded concurrency 2..3, got ${peak}`);
+    assert.equal(visited.length, 8);
+
+    const stoppedVisited = [];
+    await runWithConcurrency(
+        [1, 2, 3, 4, 5, 6],
+        1,
+        async item => { stoppedVisited.push(item); },
+        () => stoppedVisited.length >= 2
+    );
+    assert.deepEqual(stoppedVisited, [1, 2]);
+});
+
+test('webview bundles and workspace-scoped activation events are configured', async () => {
+    assert.equal(syncFs.existsSync(path.join(__dirname, '..', 'media/vendor/editor.bundle.js')), true);
+    assert.equal(syncFs.existsSync(path.join(__dirname, '..', 'media/vendor/mermaid-sanitizer.bundle.js')), true);
+    const pkg = JSON.parse(await fs.readFile(path.join(__dirname, '..', 'package.json'), 'utf8'));
+    assert.ok(!pkg.activationEvents.includes('onStartupFinished'));
+    assert.ok(pkg.activationEvents.includes('workspaceContains:**/*.md'));
 });

@@ -83,9 +83,8 @@ test('SVG and Mermaid CSS sanitizers block single-pass token reconstruction and 
     assert.match(sanitizedSvg, /filter="url\(#safe-filter\)"/);
 
     // CodeBlockManager & MermaidViewer & export.js also block the same CSS bypasses.
-    const codeBlockSource = syncFs.readFileSync(path.join(__dirname, '..', 'media/modules/CodeBlockManager.js'), 'utf8');
     const { CodeBlockManager } = await import(
-        `data:text/javascript;base64,${Buffer.from(codeBlockSource).toString('base64')}`
+        require('node:url').pathToFileURL(path.join(__dirname, '..', 'media/modules/CodeBlockManager.js')).href
     );
     const window = domino.createWindow('<div id="editor"><div class="mermaid-preview"></div></div>');
     const document = window.document;
@@ -259,8 +258,8 @@ test('classifyImageSourceForEditor blocks trailing-dot, internal, and special IP
     for (const url of blockedUrls) {
         assert.equal(fn(url).kind, 'blocked-remote', url);
     }
-    assert.equal(fn('https://example.com/img.png').kind, 'direct');
-    assert.equal(fn('https://[2606:4700:4700::1111]/img.png').kind, 'direct');
+    assert.equal(fn('https://example.com/img.png').kind, 'resolve-remote');
+    assert.equal(fn('https://[2606:4700:4700::1111]/img.png').kind, 'resolve-remote');
 });
 
 test('detectedLinkPattern runs in linear time on adversarial input without ReDoS', () => {

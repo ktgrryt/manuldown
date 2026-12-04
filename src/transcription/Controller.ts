@@ -121,7 +121,7 @@ export class TranscriptionController {
         // Convert it to a file URI before taking fsPath so UNC authorities survive too.
         const directory = storage.scheme === 'vscode-userdata' ? storage.with({ scheme: 'file' }) : storage;
         const root = path.join(directory.fsPath, 'transcription');
-        this.assets = new Assets(root, context.asAbsolutePath('native/transcription'));
+        this.assets = new Assets(root, context.asAbsolutePath('native/transcription'), context.secrets);
         this.store = new SessionStore(root);
         this.decorationProvider = vscode.window.registerFileDecorationProvider({
             onDidChangeFileDecorations: this.decorationChanges.event,

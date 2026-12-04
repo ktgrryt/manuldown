@@ -1,7 +1,7 @@
 import * as path from 'path';
 import * as fs from 'fs/promises';
 import { createReadStream, createWriteStream } from 'fs';
-import { createHash, randomUUID } from 'crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'crypto';
 import { get } from 'https';
 import { pipeline } from 'stream/promises';
 import { Transform } from 'stream';
@@ -11,7 +11,24 @@ import { sanitizedNativeEnv } from './Processes';
 
 const run = promisify(execFile);
 const RUNTIME_MANIFEST_NAME = 'manifest.sha256.json';
+const RUNTIME_MANIFEST_SECRET_PREFIX = 'manulDown.transcription.runtimeManifest.';
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
+
+export interface RuntimeManifestDigestStore {
+    get(key: string): PromiseLike<string | undefined>;
+    store(key: string, value: string): PromiseLike<void>;
+}
+
+function sha256Hex(content: string | Buffer): string {
+    return createHash('sha256').update(content).digest('hex');
+}
+
+function timingSafeHexEqual(actual: string, expected: string): boolean {
+    if (!SHA256_HEX_PATTERN.test(actual) || !SHA256_HEX_PATTERN.test(expected)) {
+        return false;
+    }
+    return timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex'));
+}
 
 export function resolveWindowsSystemRoot(rawEnv: string | undefined = process.env.SystemRoot): string {
     const fallback = 'C:\\Windows';
@@ -110,7 +127,8 @@ export async function writeRuntimeManifest(rootDir: string, signal?: AbortSignal
 export async function verifyRuntimeManifest(
     rootDir: string,
     requiredRelativePaths: readonly string[],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    expectedManifestHash?: string
 ): Promise<boolean> {
     const manifestPath = path.join(rootDir, RUNTIME_MANIFEST_NAME);
     let parsed: { version?: unknown; files?: unknown; symlinks?: unknown };
@@ -125,7 +143,13 @@ export async function verifyRuntimeManifest(
         if (stat.isSymbolicLink() || !stat.isFile()) {
             return false;
         }
-        parsed = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+        const rawManifest = await fs.readFile(manifestPath, 'utf8');
+        if (expectedManifestHash !== undefined) {
+            if (!timingSafeHexEqual(sha256Hex(rawManifest), expectedManifestHash)) {
+                return false;
+            }
+        }
+        parsed = JSON.parse(rawManifest);
     } catch {
         return false;
     }
@@ -263,7 +287,11 @@ export async function exists(file: string) {
 
 export interface Runtime { executable: string; capture: string; }
 export class Assets {
-    constructor(readonly root: string, private native: string) {}
+    constructor(
+        readonly root: string,
+        private native: string,
+        private digestStore?: RuntimeManifestDigestStore
+    ) {}
     modelPath(name: Model) { return path.join(this.root, 'models', 'ggml-' + name + '.bin'); }
     async model(name: Model, signal: AbortSignal, report: (message: string) => void) {
         const file = this.modelPath(name);
@@ -285,7 +313,32 @@ export class Assets {
         if (!asset) { throw new Error('Unsupported recording platform: ' + key); }
         // Native helpers built before stereo output / expanded macOS buffer / the macOS recognizer using Metal / input hardening cannot be reused.
         const captureVersion = platform === 'darwin' ? 5 : platform === 'win32' ? 3 : 1;
-        const dir = path.join(this.root, 'runtime', `${release}-${captureVersion}-${key}`);
+        const runtimeId = `${release}-${captureVersion}-${key}`;
+        const dir = path.join(this.root, 'runtime', runtimeId);
+        const digestKey = `${RUNTIME_MANIFEST_SECRET_PREFIX}${runtimeId}`;
+        const readExpectedManifestHash = async (): Promise<{ available: boolean; hash?: string }> => {
+            if (!this.digestStore) {
+                return { available: false };
+            }
+            try {
+                const stored = await this.digestStore.get(digestKey);
+                return { available: true, hash: typeof stored === 'string' ? stored : undefined };
+            } catch {
+                return { available: false };
+            }
+        };
+        const verifyCachedRuntime = async (targetDir: string): Promise<boolean> => {
+            const expected = await readExpectedManifestHash();
+            if (expected.available && !expected.hash) {
+                return false;
+            }
+            return verifyRuntimeManifest(
+                targetDir,
+                requiredManifestFiles,
+                signal,
+                expected.available ? expected.hash : undefined
+            );
+        };
         const info = (root: string) => ({
             executable: path.join(root, platform === 'darwin' ? 'recognize' : platform === 'win32' ? 'Release/whisper-cli.exe' : `whisper-bin-ubuntu-${process.arch}/whisper-cli`),
             capture: platform === 'linux' ? '/usr/bin/ffmpeg' : path.join(root, platform === 'win32' ? 'capture.exe' : 'capture'),
@@ -298,7 +351,7 @@ export class Assets {
             throw new Error('Install FFmpeg with PulseAudio support (/usr/bin/ffmpeg) before recording.');
         }
         if (await exists(info(dir).executable) && await exists(info(dir).capture)) {
-            if (await verifyRuntimeManifest(dir, requiredManifestFiles, signal)) {
+            if (await verifyCachedRuntime(dir)) {
                 return info(dir);
             }
             // Cached runtime is missing a valid SHA-256 manifest or was altered; rebuild cleanly.
@@ -361,19 +414,31 @@ export class Assets {
             await fs.access(info(stage).capture);
             await fs.rm(archive);
             await writeRuntimeManifest(stage, signal);
-            try { await fs.rename(stage, dir); }
-            catch (error) {
+            const stageManifestHash = sha256Hex(await fs.readFile(path.join(stage, RUNTIME_MANIFEST_NAME), 'utf8'));
+            const storeManifestHash = async (): Promise<void> => {
+                if (!this.digestStore) {
+                    return;
+                }
+                try {
+                    await this.digestStore.store(digestKey, stageManifestHash);
+                } catch { /* Keyring may be unavailable in headless environments. */ }
+            };
+            try {
+                await fs.rename(stage, dir);
+                await storeManifestHash();
+            } catch (error) {
                 if (await exists(info(dir).executable) && await exists(info(dir).capture) &&
-                    await verifyRuntimeManifest(dir, requiredManifestFiles, signal)) {
+                    await verifyCachedRuntime(dir)) {
                     return info(dir);
                 }
                 // Replace an incomplete or unverified previous runtime directory.
                 await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
                 try {
                     await fs.rename(stage, dir);
+                    await storeManifestHash();
                 } catch {
                     if (!(await exists(info(dir).executable) && await exists(info(dir).capture) &&
-                        await verifyRuntimeManifest(dir, requiredManifestFiles, signal))) {
+                        await verifyCachedRuntime(dir))) {
                         throw error;
                     }
                 }

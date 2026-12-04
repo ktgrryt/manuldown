@@ -3,148 +3,9 @@
  * コードブロック管理モジュール
  * コードブロックのシンタックスハイライト、言語選択、コピー機能を提供
  */
-
-const MERMAID_FORBIDDEN_TAGS = new Set([
-    'script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet',
-    'base', 'link', 'meta', 'form', 'input', 'button', 'select', 'textarea',
-    'audio', 'video', 'source', 'track', 'animate', 'animatemotion',
-    'animatetransform', 'set', 'handler', 'listener', 'portal', 'noscript',
-]);
-
-const MERMAID_FORBIDDEN_ATTRS = new Set([
-    'target', 'src', 'srcset', 'poster', 'action', 'formaction',
-    'ping', 'background', 'dynsrc', 'lowsrc', 'data', 'codebase',
-    'cite', 'archive',
-]);
-
-const MERMAID_CSS_PRESENTATION_ATTRS = new Set([
-    'fill', 'stroke', 'filter', 'clip-path', 'mask',
-    'marker', 'marker-start', 'marker-mid', 'marker-end',
-    'color', 'stop-color', 'flood-color', 'lighting-color',
-    'background-image',
-]);
+import { sanitizeMermaidDomTree } from './MermaidSanitizer.js';
 
 const MAX_MERMAID_PNG_PIXELS = 32 * 1024 * 1024;
-
-function replaceMermaidCssFunctionCalls(cssText, pattern, replacement) {
-    let result = '';
-    let lastIndex = 0;
-    pattern.lastIndex = 0;
-    let match;
-    while ((match = pattern.exec(cssText)) !== null) {
-        result += cssText.slice(lastIndex, match.index);
-        let depth = 1;
-        let i = pattern.lastIndex;
-        const argStart = i;
-        let quote = '';
-        while (i < cssText.length && depth > 0) {
-            const ch = cssText[i];
-            if (quote) {
-                if (ch === '\\' && i + 1 < cssText.length) {
-                    i += 2;
-                    continue;
-                }
-                if (ch === quote) quote = '';
-            } else if (ch === '"' || ch === '\'') {
-                quote = ch;
-            } else if (ch === '(') {
-                depth++;
-            } else if (ch === ')') {
-                depth--;
-            }
-            i++;
-        }
-        const innerArg = depth === 0 ? cssText.slice(argStart, i - 1) : cssText.slice(argStart, i);
-        result += typeof replacement === 'function' ? replacement(innerArg) : replacement;
-        lastIndex = i;
-        pattern.lastIndex = i;
-    }
-    return lastIndex === 0 ? cssText : result + cssText.slice(lastIndex);
-}
-
-function normalizeMermaidCssInput(cssText) {
-    return String(cssText || '').replace(/\r\n?|\f/g, '\n');
-}
-
-function decodeMermaidCssEscapes(cssText) {
-    return normalizeMermaidCssInput(cssText).replace(/\\([0-9a-f]{1,6})[\t\n ]?|\\([^\n])/gi, (_match, hex, literal) => {
-        if (hex) {
-            const codePoint = Number.parseInt(hex, 16);
-            if (Number.isFinite(codePoint) && codePoint > 0 && codePoint <= 0x10ffff) {
-                return String.fromCodePoint(codePoint);
-            }
-            return '';
-        }
-        return literal || '';
-    });
-}
-
-function hasDisallowedMermaidCssUrl(cssText) {
-    const urlPattern = /url\s*\(/gi;
-    let match;
-    while ((match = urlPattern.exec(cssText)) !== null) {
-        let depth = 1;
-        let i = urlPattern.lastIndex;
-        const argStart = i;
-        let quote = '';
-        while (i < cssText.length && depth > 0) {
-            const ch = cssText[i];
-            if (quote) {
-                if (ch === '\\' && i + 1 < cssText.length) {
-                    i += 2;
-                    continue;
-                }
-                if (ch === quote) quote = '';
-            } else if (ch === '"' || ch === '\'') {
-                quote = ch;
-            } else if (ch === '(') {
-                depth++;
-            } else if (ch === ')') {
-                depth--;
-            }
-            i++;
-        }
-        if (depth !== 0) return true;
-        const cleaned = cssText.slice(argStart, i - 1).trim().replace(/^['"]|['"]$/g, '').trim();
-        if (!/^#[A-Za-z0-9_.:-]+$/.test(cleaned)) return true;
-        urlPattern.lastIndex = i;
-    }
-    return false;
-}
-
-function sanitizeMermaidCssText(cssText) {
-    let sanitized = normalizeMermaidCssInput(cssText);
-    for (let pass = 0; pass < 8; pass++) {
-        const previous = sanitized;
-        sanitized = sanitized.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '');
-        if (sanitized.includes('\\')) {
-            const decoded = decodeMermaidCssEscapes(sanitized);
-            if (/@import\b|url\s*\(|(?:(?:-webkit-)?image-set|image|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(decoded)) {
-                sanitized = decoded;
-            }
-        }
-        sanitized = sanitized.replace(/@import\b[\s\S]*?(?:;|$)/gi, ' ');
-        sanitized = replaceMermaidCssFunctionCalls(sanitized, /url\s*\(/gi, rawArg => {
-            const cleaned = String(rawArg || '').trim().replace(/^['"]|['"]$/g, '').trim();
-            if (/^#[A-Za-z0-9_.:-]+$/.test(cleaned)) {
-                return `url(${cleaned})`;
-            }
-            return 'none';
-        });
-        sanitized = replaceMermaidCssFunctionCalls(sanitized, /(?:(?:-webkit-)?image-set|image|expression)\s*\(/gi, 'none');
-        sanitized = sanitized
-            .replace(/(?:-moz-binding|behavior)\s*:[^;{}]+/gi, ' ')
-            .replace(/javascript\s*:/gi, ' ');
-        if (sanitized === previous) {
-            break;
-        }
-    }
-    const finalDecoded = decodeMermaidCssEscapes(sanitized.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, ''));
-    if (/@import\b|(?:(?:-webkit-)?image-set|image|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(finalDecoded) || hasDisallowedMermaidCssUrl(finalDecoded)) {
-        return '';
-    }
-    return sanitized;
-}
 
 const CODE_BLOCK_TOOLBAR_ICONS = {
     copy: 'copy',
@@ -536,14 +397,12 @@ export class CodeBlockManager {
             frame.setAttribute('referrerpolicy', 'no-referrer');
             preview.appendChild(frame);
         }
-        // srcdoc also inherits the webview's CSP, including its remote-image
-        // preference. This additional policy only permits static HTML/CSS.
-        const allowRemoteImages = typeof window !== 'undefined' &&
-            window.__manulDownSettings?.allowRemoteImages === true;
-        const imgSrcPolicy = allowRemoteImages ? 'data: https:' : 'data:';
+        // srcdoc also inherits the webview's CSP. Keep HTML code block previews
+        // strictly restricted to data: images so raw HTML cannot bypass the
+        // host's DNS/private-IP/redirect SSRF checks for remote images.
         const html = '<!DOCTYPE html><html><head><meta charset="UTF-8">' +
             '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; ' +
-            `script-src 'none'; style-src 'unsafe-inline'; img-src ${imgSrcPolicy}; ` +
+            'script-src \'none\'; style-src \'unsafe-inline\'; img-src data:; ' +
             'form-action \'none\'; base-uri \'none\'">' +
             '<meta name="viewport" content="width=device-width, initial-scale=1.0">' +
             '<style>html { color-scheme: light; } body { margin: 16px; }</style>' +
@@ -782,47 +641,7 @@ export class CodeBlockManager {
     }
 
     _sanitizeMermaidPreview(preview) {
-        if (!preview || typeof preview.querySelectorAll !== 'function') {
-            return;
-        }
-        // Diagram directives must not introduce active content, external
-        // resource loads, or bypass the editor's link security gate.
-        const elements = Array.from(preview.querySelectorAll('*'));
-        for (const element of elements) {
-            const tagName = String(element.tagName || '').toLowerCase();
-            if (MERMAID_FORBIDDEN_TAGS.has(tagName)) {
-                element.remove();
-                continue;
-            }
-            for (const attr of Array.from(element.attributes || [])) {
-                const lower = String(attr.name || '').toLowerCase();
-                if (lower.startsWith('on') || MERMAID_FORBIDDEN_ATTRS.has(lower)) {
-                    element.removeAttribute(attr.name);
-                } else if (lower === 'href' || lower === 'xlink:href') {
-                    const value = String(attr.value || '').trim();
-                    if (!value.startsWith('#')) {
-                        element.removeAttribute(attr.name);
-                    }
-                } else if (lower === 'style') {
-                    const cleanedStyle = sanitizeMermaidCssText(attr.value);
-                    if (cleanedStyle.trim()) {
-                        element.setAttribute(attr.name, cleanedStyle);
-                    } else {
-                        element.removeAttribute(attr.name);
-                    }
-                } else if (
-                    MERMAID_CSS_PRESENTATION_ATTRS.has(lower) ||
-                    String(attr.value || '').includes('\\') ||
-                    /url\s*\(|(?:(?:-webkit-)?image-set|image)\s*\(|javascript\s*:|expression\s*\(/i.test(String(attr.value || ''))
-                ) {
-                    const cleanedVal = sanitizeMermaidCssText(attr.value);
-                    element.setAttribute(attr.name, cleanedVal);
-                }
-            }
-            if (tagName === 'style') {
-                element.textContent = sanitizeMermaidCssText(element.textContent || '');
-            }
-        }
+        sanitizeMermaidDomTree(preview);
     }
 
     _applyMermaidSvg(preview, svg, bindFunctions) {

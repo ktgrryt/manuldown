@@ -502,9 +502,10 @@ test('resolveImageSrcForWebview blocks non-image workspace files, encoded scheme
     assert.equal(await f.provider.resolveImageSrcForWebview('https://example.com/pixel.png', f.document, f.webview), null);
 
     f.state.settings['security.allowRemoteImages'] = true;
+    f.provider.fetchRemoteImage = async () => ({ bytes: imageBytes, mimeType: 'image/png' });
     assert.equal(
         await f.provider.resolveImageSrcForWebview('https://example.com/pixel.png', f.document, f.webview),
-        'https://example.com/pixel.png'
+        dataUrl
     );
     assert.equal(await f.provider.resolveImageSrcForWebview('%68ttps://example.com/pixel.png', f.document, f.webview), null);
 

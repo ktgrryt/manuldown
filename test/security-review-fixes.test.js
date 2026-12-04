@@ -225,7 +225,7 @@ test('Mermaid sanitizer strips active elements, foreignObject beacons, and exter
     assert.match(exportSource, /document\.createElement\('template'\)/);
 
     const { CodeBlockManager } = await import(
-        `data:text/javascript;base64,${Buffer.from(codeBlockSource).toString('base64')}`
+        require('node:url').pathToFileURL(path.join(__dirname, '..', 'media/modules/CodeBlockManager.js')).href
     );
     const window = domino.createWindow('<div id="editor"><div class="mermaid-preview"></div></div>');
     const document = window.document;
@@ -243,8 +243,7 @@ test('Mermaid sanitizer strips active elements, foreignObject beacons, and exter
 
     assert.equal(preview.querySelectorAll('script').length, 0);
     assert.equal(preview.querySelectorAll('iframe').length, 0);
-    assert.equal(preview.querySelector('img').getAttribute('src'), null);
-    assert.equal(preview.querySelector('img').getAttribute('srcset'), null);
+    assert.equal(preview.querySelectorAll('img').length, 0);
     assert.equal(preview.querySelector('span').textContent, 'Label');
     assert.equal(preview.querySelector('path').getAttribute('onclick'), null);
     const styleText = preview.querySelector('style').textContent;
@@ -252,7 +251,8 @@ test('Mermaid sanitizer strips active elements, foreignObject beacons, and exter
     assert.match(styleText, /url\(#mask-1\)/);
     const divStyle = preview.querySelector('foreignObject div').getAttribute('style') || '';
     assert.doesNotMatch(divStyle, /evil\.example/i);
-    assert.match(viewerSource, /VIEWER_FORBIDDEN_TAGS/);
+    assert.match(viewerSource, /sanitizeMermaidDomTree/);
+    assert.match(exportSource, /sanitizeMermaidDomTree/);
 });
 
 test('SVG sanitizer strips active payloads in ZIP and export pipelines while preserving valid static SVG', async () => {

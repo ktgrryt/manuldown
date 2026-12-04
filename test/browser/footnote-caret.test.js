@@ -5,10 +5,8 @@ const { openEditor } = require('../helpers/browser-editor');
 test('footnote caret correction preserves native lines, neighboring paragraphs and the viewport', { timeout: 30_000 }, async t => {
     const source = 'Body[^a] and second[^b] with another[^a].\n\n[^a]: aaa\n\n[^b]: test\n';
     const { evaluate, waitFor, key, settle, reset, select, requestedAssets, connection, sessionId } = await openEditor(t, source);
-    const editorAsset = requestedAssets.find(asset => asset.pathname === '/media/editor.js');
-    const footnoteAsset = requestedAssets.find(asset => asset.pathname === '/media/modules/FootnoteManager.js');
-    assert.ok(editorAsset?.search.includes('v='));
-    assert.equal(footnoteAsset?.search, editorAsset.search, 'Reopening the editor must load the updated footnote module');
+    const editorAsset = requestedAssets.find(asset => asset.pathname === '/media/vendor/editor.bundle.js');
+    assert.ok(editorAsset?.search.includes('v='), 'Reopening the editor must load the cache-busted editor bundle');
     const shortSource = 'Body[^a] and second[^b].\n\n[^a]: First note.\n\n[^b]: Last note.\n';
     await t.test('empty breaks and native DIV lines remain valid editing positions', async () => {
         for (const body of ['<br>', '<div><br></div>', '<div>Before</div><div><br></div><div>After</div>']) {

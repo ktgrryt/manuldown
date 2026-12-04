@@ -1,138 +1,7 @@
 // @ts-nocheck
+import { sanitizeMermaidDomTree } from './MermaidSanitizer.js';
 
 let viewerId = 0;
-
-const VIEWER_FORBIDDEN_TAGS = new Set([
-    'script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet',
-    'base', 'link', 'meta', 'form', 'input', 'button', 'select', 'textarea',
-    'audio', 'video', 'source', 'track', 'animate', 'animatemotion',
-    'animatetransform', 'set', 'handler', 'listener', 'portal', 'noscript',
-]);
-
-const VIEWER_FORBIDDEN_ATTRS = new Set([
-    'target', 'src', 'srcset', 'poster', 'action', 'formaction',
-    'ping', 'background', 'dynsrc', 'lowsrc', 'data', 'codebase',
-    'cite', 'archive',
-]);
-
-const VIEWER_CSS_PRESENTATION_ATTRS = new Set([
-    'fill', 'stroke', 'filter', 'clip-path', 'mask',
-    'marker', 'marker-start', 'marker-mid', 'marker-end',
-    'color', 'stop-color', 'flood-color', 'lighting-color',
-    'background-image',
-]);
-
-function replaceViewerCssFunctionCalls(cssText, pattern, replacement) {
-    let result = '';
-    let lastIndex = 0;
-    pattern.lastIndex = 0;
-    let match;
-    while ((match = pattern.exec(cssText)) !== null) {
-        result += cssText.slice(lastIndex, match.index);
-        let depth = 1;
-        let i = pattern.lastIndex;
-        const argStart = i;
-        let quote = '';
-        while (i < cssText.length && depth > 0) {
-            const ch = cssText[i];
-            if (quote) {
-                if (ch === '\\' && i + 1 < cssText.length) {
-                    i += 2;
-                    continue;
-                }
-                if (ch === quote) quote = '';
-            } else if (ch === '"' || ch === '\'') {
-                quote = ch;
-            } else if (ch === '(') {
-                depth++;
-            } else if (ch === ')') {
-                depth--;
-            }
-            i++;
-        }
-        const innerArg = depth === 0 ? cssText.slice(argStart, i - 1) : cssText.slice(argStart, i);
-        result += typeof replacement === 'function' ? replacement(innerArg) : replacement;
-        lastIndex = i;
-        pattern.lastIndex = i;
-    }
-    return lastIndex === 0 ? cssText : result + cssText.slice(lastIndex);
-}
-
-function normalizeViewerCss(cssText) {
-    return String(cssText || '').replace(/\r\n?|\f/g, '\n');
-}
-
-function decodeViewerCssEscapes(cssText) {
-    return normalizeViewerCss(cssText).replace(/\\([0-9a-f]{1,6})[\t\n ]?|\\([^\n])/gi, (_m, hex, lit) => {
-        if (hex) {
-            const cp = Number.parseInt(hex, 16);
-            return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
-        }
-        return lit || '';
-    });
-}
-
-function hasDisallowedViewerCssUrl(cssText) {
-    const urlPattern = /url\s*\(/gi;
-    let match;
-    while ((match = urlPattern.exec(cssText)) !== null) {
-        let depth = 1;
-        let i = urlPattern.lastIndex;
-        const argStart = i;
-        let quote = '';
-        while (i < cssText.length && depth > 0) {
-            const ch = cssText[i];
-            if (quote) {
-                if (ch === '\\' && i + 1 < cssText.length) {
-                    i += 2;
-                    continue;
-                }
-                if (ch === quote) quote = '';
-            } else if (ch === '"' || ch === '\'') {
-                quote = ch;
-            } else if (ch === '(') {
-                depth++;
-            } else if (ch === ')') {
-                depth--;
-            }
-            i++;
-        }
-        if (depth !== 0) return true;
-        const cleaned = cssText.slice(argStart, i - 1).trim().replace(/^['"]|['"]$/g, '').trim();
-        if (!/^#[A-Za-z0-9_.:-]+$/.test(cleaned)) return true;
-        urlPattern.lastIndex = i;
-    }
-    return false;
-}
-
-function sanitizeViewerCssText(cssText) {
-    let sanitized = normalizeViewerCss(cssText);
-    for (let pass = 0; pass < 8; pass++) {
-        const previous = sanitized;
-        sanitized = sanitized.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '');
-        if (sanitized.includes('\\')) {
-            const decoded = decodeViewerCssEscapes(sanitized);
-            if (/@import\b|url\s*\(|(?:(?:-webkit-)?image-set|image|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(decoded)) {
-                sanitized = decoded;
-            }
-        }
-        sanitized = sanitized.replace(/@import\b[\s\S]*?(?:;|$)/gi, ' ');
-        sanitized = replaceViewerCssFunctionCalls(sanitized, /url\s*\(/gi, rawArg => {
-            const cleaned = String(rawArg || '').trim().replace(/^['"]|['"]$/g, '').trim();
-            return /^#[A-Za-z0-9_.:-]+$/.test(cleaned) ? `url(${cleaned})` : 'none';
-        });
-        sanitized = replaceViewerCssFunctionCalls(sanitized, /(?:(?:-webkit-)?image-set|image|expression)\s*\(/gi, 'none');
-        sanitized = sanitized
-            .replace(/(?:-moz-binding|behavior)\s*:[^;{}]+/gi, ' ')
-            .replace(/javascript\s*:/gi, ' ');
-        if (sanitized === previous) break;
-    }
-    const finalDecoded = decodeViewerCssEscapes(sanitized.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, ''));
-    if (/@import\b|(?:(?:-webkit-)?image-set|image|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(finalDecoded) || hasDisallowedViewerCssUrl(finalDecoded)) {
-        return '';
-    }
-    return sanitized;
-}
 
 /** A modal canvas for inspecting a rendered Mermaid block without editing it. */
 export class MermaidViewer {
@@ -326,40 +195,11 @@ export class MermaidViewer {
             if (node.id) ids.set(node.id, `${this.id}-${node.id}`);
         });
         const replaceIds = text => text.replace(/#([\w-]+)/g, (match, id) => ids.has(id) ? `#${ids.get(id)}` : match);
-        [clone, ...Array.from(clone.querySelectorAll('*'))].forEach(node => {
-            const tagName = String(node.tagName || '').toLowerCase();
-            if (node !== clone && VIEWER_FORBIDDEN_TAGS.has(tagName)) {
-                node.remove();
-                return;
-            }
-            for (const attribute of Array.from(node.attributes)) {
-                const lowerName = attribute.name.toLowerCase();
-                if (lowerName.startsWith('on') || VIEWER_FORBIDDEN_ATTRS.has(lowerName)) {
-                    node.removeAttribute(attribute.name);
-                } else if ((lowerName === 'href' || lowerName === 'xlink:href') && !attribute.value.trim().startsWith('#')) {
-                    node.removeAttribute(attribute.name);
-                } else if (lowerName === 'style') {
-                    const cleaned = replaceIds(sanitizeViewerCssText(attribute.value));
-                    if (cleaned.trim()) node.setAttribute(attribute.name, cleaned);
-                    else node.removeAttribute(attribute.name);
-                } else if (
-                    VIEWER_CSS_PRESENTATION_ATTRS.has(lowerName) ||
-                    String(attribute.value || '').includes('\\') ||
-                    /url\s*\(|(?:(?:-webkit-)?image-set|image)\s*\(|javascript\s*:|expression\s*\(/i.test(String(attribute.value || ''))
-                ) {
-                    const cleaned = replaceIds(sanitizeViewerCssText(attribute.value));
-                    node.setAttribute(attribute.name, cleaned);
-                } else if (attribute.name === 'id') {
-                    const mapped = ids.get(attribute.value);
-                    if (mapped) node.id = mapped;
-                }
-                else if (attribute.value.includes('#')) node.setAttribute(attribute.name, replaceIds(attribute.value));
-                else if (attribute.name === 'aria-labelledby' || attribute.name === 'aria-describedby') {
-                    node.setAttribute(attribute.name, attribute.value.split(/\s+/).map(id => ids.get(id) || id).join(' '));
-                }
-            }
-            if (tagName === 'style') node.textContent = replaceIds(sanitizeViewerCssText(node.textContent));
-            if (node.hasAttribute('tabindex') || tagName === 'a') node.setAttribute('tabindex', '-1');
+        sanitizeMermaidDomTree(clone, {
+            includeRoot: true,
+            idMap: ids,
+            transformText: replaceIds,
+            disableFocus: true,
         });
         // Mermaid often sets width="100%". The viewBox supplies its real size.
         const viewBox = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);

@@ -53,6 +53,90 @@ const SAFE_XML_NAME = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
 const SAFE_FRAGMENT_REF = /^#[A-Za-z0-9_.:-]+$/;
 const SAFE_RASTER_DATA_URL = /^data:image\/(?:png|jpeg|jpg|gif|webp|bmp);base64,[A-Za-z0-9+/=\s]+$/i;
 const MAX_SVG_DEPTH = 128;
+const MAX_SVG_USE_DEPTH = 12;
+const MAX_SVG_EXPANDED_NODES = 20000;
+
+interface SvgUseNodeRecord {
+    staticCount: number;
+    useRefs: string[];
+}
+
+function validateSvgUseGraph(
+    totalStaticNodes: number,
+    rootUseRefs: readonly string[],
+    idMap: ReadonlyMap<string, SvgUseNodeRecord>
+): boolean {
+    if (totalStaticNodes > MAX_SVG_EXPANDED_NODES) {
+        return false;
+    }
+    if (rootUseRefs.length === 0) {
+        return true;
+    }
+
+    const memo = new Map<string, { nodes: number; depth: number }>();
+    const visiting = new Set<string>();
+
+    const measure = (id: string): { nodes: number; depth: number } | null => {
+        if (visiting.has(id)) {
+            return null;
+        }
+        const cached = memo.get(id);
+        if (cached) {
+            return cached;
+        }
+        const record = idMap.get(id);
+        if (!record) {
+            return { nodes: 0, depth: 0 };
+        }
+        visiting.add(id);
+        let nodes = record.staticCount;
+        if (nodes > MAX_SVG_EXPANDED_NODES) {
+            visiting.delete(id);
+            return null;
+        }
+        let maxChildDepth = 0;
+        for (const target of record.useRefs) {
+            const child = measure(target);
+            if (!child) {
+                visiting.delete(id);
+                return null;
+            }
+            const nextDepth = child.depth + 1;
+            if (nextDepth > MAX_SVG_USE_DEPTH) {
+                visiting.delete(id);
+                return null;
+            }
+            if (nextDepth > maxChildDepth) {
+                maxChildDepth = nextDepth;
+            }
+            nodes += child.nodes;
+            if (nodes > MAX_SVG_EXPANDED_NODES) {
+                visiting.delete(id);
+                return null;
+            }
+        }
+        visiting.delete(id);
+        const result = { nodes, depth: maxChildDepth };
+        memo.set(id, result);
+        return result;
+    };
+
+    let totalExpanded = totalStaticNodes;
+    for (const target of rootUseRefs) {
+        const result = measure(target);
+        if (!result) {
+            return false;
+        }
+        if (result.depth + 1 > MAX_SVG_USE_DEPTH) {
+            return false;
+        }
+        totalExpanded += result.nodes;
+        if (totalExpanded > MAX_SVG_EXPANDED_NODES) {
+            return false;
+        }
+    }
+    return true;
+}
 
 function decodeXmlEntities(value: string): string {
     return value.replace(/&(?:#x([0-9a-f]+)|#([0-9]+)|([a-z]+));/gi, (match, hex, dec, named) => {
@@ -365,7 +449,10 @@ export function sanitizeSvgMarkup(rawSource: string): string | null {
     const len = source.length;
     let i = 0;
     const output: string[] = [];
-    const openStack: Array<{ name: string; lower: string; allowed: boolean }> = [];
+    const openStack: Array<{ name: string; lower: string; allowed: boolean; idRecord?: SvgUseNodeRecord }> = [];
+    const idMap = new Map<string, SvgUseNodeRecord>();
+    const rootUseRefs: string[] = [];
+    let totalStaticNodes = 0;
     let styleBuffer: string[] | null = null;
     let skippedDepth = 0;
     let sawRootSvg = false;
@@ -519,6 +606,9 @@ export function sanitizeSvgMarkup(rawSource: string): string | null {
         const allowed = skippedDepth === 0 && ALLOWED_SVG_TAGS.has(tagLower) && !isInsideStyle();
         if (allowed) {
             const serializedAttrs: string[] = [];
+            let elementId: string | null = null;
+            let useHrefTarget: string | null = null;
+            let useXlinkTarget: string | null = null;
             for (const attr of parsed.attrs) {
                 const attrLower = attr.name.toLowerCase();
                 if (!isAllowedAttribute(attrLower)) {
@@ -528,7 +618,37 @@ export function sanitizeSvgMarkup(rawSource: string): string | null {
                 if (sanitizedValue === null) {
                     continue;
                 }
+                if (attrLower === 'id' && elementId === null && sanitizedValue.trim()) {
+                    elementId = sanitizedValue.trim();
+                } else if (tagLower === 'use' && attrLower === 'href' && sanitizedValue.startsWith('#')) {
+                    useHrefTarget = sanitizedValue.slice(1);
+                } else if (tagLower === 'use' && attrLower === 'xlink:href' && sanitizedValue.startsWith('#')) {
+                    useXlinkTarget = sanitizedValue.slice(1);
+                }
                 serializedAttrs.push(` ${attr.name}="${escapeXmlAttr(sanitizedValue)}"`);
+            }
+            totalStaticNodes++;
+            for (const frame of openStack) {
+                if (frame.idRecord) {
+                    frame.idRecord.staticCount++;
+                }
+            }
+            let currentIdRecord: SvgUseNodeRecord | undefined;
+            if (elementId && !idMap.has(elementId)) {
+                currentIdRecord = { staticCount: 1, useRefs: [] };
+                idMap.set(elementId, currentIdRecord);
+            }
+            const resolvedUseTarget = useHrefTarget ?? useXlinkTarget;
+            if (resolvedUseTarget) {
+                rootUseRefs.push(resolvedUseTarget);
+                for (const frame of openStack) {
+                    if (frame.idRecord) {
+                        frame.idRecord.useRefs.push(resolvedUseTarget);
+                    }
+                }
+                if (currentIdRecord) {
+                    currentIdRecord.useRefs.push(resolvedUseTarget);
+                }
             }
             output.push(`<${tagName}${serializedAttrs.join('')}${parsed.selfClosing ? '/>' : '>'}`);
             if (parsed.selfClosing) {
@@ -536,7 +656,7 @@ export function sanitizeSvgMarkup(rawSource: string): string | null {
                     rootClosed = true;
                 }
             } else {
-                openStack.push({ name: tagName, lower: tagLower, allowed: true });
+                openStack.push({ name: tagName, lower: tagLower, allowed: true, idRecord: currentIdRecord });
                 if (tagLower === 'style') {
                     styleBuffer = [];
                 }
@@ -548,6 +668,10 @@ export function sanitizeSvgMarkup(rawSource: string): string | null {
     }
 
     if (!sawRootSvg || !rootClosed || openStack.length !== 0) {
+        return null;
+    }
+
+    if (!validateSvgUseGraph(totalStaticNodes, rootUseRefs, idMap)) {
         return null;
     }
 

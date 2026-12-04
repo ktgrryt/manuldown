@@ -6,6 +6,7 @@ import { Readable, Writable } from 'stream';
 import { PdfBoundary, PdfLayout } from './PdfExportSession';
 import { escapePdfHtml } from './PdfHtmlBuilder';
 import { getNonce } from '../utils/getNonce';
+import { sanitizedNativeEnv } from '../utils/sanitizedEnv';
 
 type PendingCall = { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
 
@@ -84,6 +85,10 @@ export class ChromiumConnection {
             this.pending.set(id, { resolve, reject, timer });
             this.writer.write(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }) + '\0');
         });
+    }
+
+    get isUsable(): boolean {
+        return !this.closed && !this.failure && this.process.exitCode === null && this.process.signalCode === null;
     }
 
     close(): void {
@@ -168,7 +173,7 @@ export async function openPdfBrowser(executable: string): Promise<{ connection: 
             '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
             '--disable-component-update', '--disable-extensions', '--disable-sync', '--disable-crash-reporter',
             '--metrics-recording-only', '--disable-features=Translate,MediaRouter', 'about:blank',
-        ], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], windowsHide: true }));
+        ], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], windowsHide: true, env: sanitizedNativeEnv() }));
     } catch (error) {
         await fs.rm(directory, { recursive: true, force: true });
         throw error;
@@ -208,6 +213,8 @@ export async function openPdfBrowser(executable: string): Promise<{ connection: 
 
 const pdfFontFamily = '-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK JP", "Noto Sans JP", "Hiragino Sans", "Yu Gothic", Meiryo, sans-serif';
 const assetCache = new Map<string, Promise<string>>();
+const fontDataUrlCache = new Map<string, Promise<string>>();
+
 export function readExportAsset(root: string, relative: string): Promise<string> {
     const key = path.join(root, relative);
     if (!assetCache.has(key)) {
@@ -222,6 +229,140 @@ export function readExportAsset(root: string, relative: string): Promise<string>
     return assetCache.get(key)!;
 }
 
+function readExportFontDataUrl(root: string, relative: string): Promise<string> {
+    const key = path.join(root, relative);
+    if (!fontDataUrlCache.has(key)) {
+        const pending = fs.readFile(key)
+            .then(bytes => `data:font/woff2;base64,${bytes.toString('base64')}`)
+            .catch(error => {
+                if (fontDataUrlCache.get(key) === pending) {
+                    fontDataUrlCache.delete(key);
+                }
+                throw error;
+            });
+        fontDataUrlCache.set(key, pending);
+    }
+    return fontDataUrlCache.get(key)!;
+}
+
+type PooledBrowser = {
+    executable: string;
+    browser: { connection: ChromiumConnection; dispose: () => Promise<void> };
+    activeCount: number;
+    idleTimer?: NodeJS.Timeout;
+    disposing: boolean;
+};
+
+const PDF_BROWSER_IDLE_TIMEOUT_MS = 30_000;
+let pooledBrowser: PooledBrowser | null = null;
+let pendingBrowserOpen: { executable: string; promise: Promise<PooledBrowser> } | null = null;
+
+function disposePooledEntry(entry: PooledBrowser): Promise<void> {
+    if (entry.idleTimer) {
+        clearTimeout(entry.idleTimer);
+        entry.idleTimer = undefined;
+    }
+    entry.disposing = true;
+    if (pooledBrowser === entry) {
+        pooledBrowser = null;
+    }
+    return entry.browser.dispose().catch(() => {});
+}
+
+async function acquirePooledPdfBrowser(executable: string): Promise<PooledBrowser> {
+    if (
+        pooledBrowser &&
+        !pooledBrowser.disposing &&
+        pooledBrowser.executable === executable &&
+        pooledBrowser.browser.connection.isUsable
+    ) {
+        if (pooledBrowser.idleTimer) {
+            clearTimeout(pooledBrowser.idleTimer);
+            pooledBrowser.idleTimer = undefined;
+        }
+        pooledBrowser.activeCount++;
+        return pooledBrowser;
+    }
+
+    if (pooledBrowser) {
+        const stale = pooledBrowser;
+        pooledBrowser = null;
+        if (stale.activeCount === 0) {
+            void disposePooledEntry(stale);
+        } else {
+            stale.disposing = true;
+        }
+    }
+
+    if (pendingBrowserOpen && pendingBrowserOpen.executable === executable) {
+        const entry = await pendingBrowserOpen.promise;
+        if (!entry.disposing && entry.browser.connection.isUsable) {
+            if (entry.idleTimer) {
+                clearTimeout(entry.idleTimer);
+                entry.idleTimer = undefined;
+            }
+            entry.activeCount++;
+            return entry;
+        }
+    }
+
+    const openPromise = openPdfBrowser(executable).then(browser => {
+        const entry: PooledBrowser = {
+            executable,
+            browser,
+            activeCount: 0,
+            disposing: false,
+        };
+        pooledBrowser = entry;
+        return entry;
+    });
+    const pending = { executable, promise: openPromise };
+    pendingBrowserOpen = pending;
+    try {
+        const entry = await openPromise;
+        if (pendingBrowserOpen === pending) {
+            pendingBrowserOpen = null;
+        }
+        entry.activeCount++;
+        return entry;
+    } catch (error) {
+        if (pendingBrowserOpen === pending) {
+            pendingBrowserOpen = null;
+        }
+        throw error;
+    }
+}
+
+function releasePooledPdfBrowser(entry: PooledBrowser, failed: boolean): void {
+    entry.activeCount = Math.max(0, entry.activeCount - 1);
+    if (failed || entry.disposing || !entry.browser.connection.isUsable || pooledBrowser !== entry) {
+        if (entry.activeCount === 0) {
+            void disposePooledEntry(entry);
+        }
+        return;
+    }
+    if (entry.activeCount === 0) {
+        if (entry.idleTimer) {
+            clearTimeout(entry.idleTimer);
+        }
+        entry.idleTimer = setTimeout(() => {
+            entry.idleTimer = undefined;
+            if (entry.activeCount === 0) {
+                void disposePooledEntry(entry);
+            }
+        }, PDF_BROWSER_IDLE_TIMEOUT_MS);
+        entry.idleTimer.unref?.();
+    }
+}
+
+export async function disposePdfBrowserPool(): Promise<void> {
+    const current = pooledBrowser;
+    pooledBrowser = null;
+    if (current) {
+        await disposePooledEntry(current);
+    }
+}
+
 async function buildExportPage(
     mediaRoot: string, html: string, title: string, layout: PdfLayout, breaks: readonly string[], probePrefix = '', format: 'pdf' | 'html' = 'pdf',
 ): Promise<string> {
@@ -231,23 +372,24 @@ async function buildExportPage(
     const [width, height] = layout.landscape ? [paper[1], paper[0]] : paper;
     const hasMath = /data-mdw-math=|language-math/i.test(html);
     const hasMermaid = /language-mermaid/i.test(html);
-    const [css, script, prism, katex, mermaid] = await Promise.all([
+    const [css, script, prism, katex, mermaid, mermaidSanitizer] = await Promise.all([
         readExportAsset(mediaRoot, 'export.css'), readExportAsset(mediaRoot, 'export.js'),
         readExportAsset(mediaRoot, 'vendor/prism.bundle.js'),
         hasMath ? readExportAsset(mediaRoot, 'vendor/katex/katex.min.js') : '',
         hasMermaid ? readExportAsset(mediaRoot, 'vendor/mermaid.bundle.js') : '',
+        hasMermaid ? readExportAsset(mediaRoot, 'vendor/mermaid-sanitizer.bundle.js') : '',
     ]);
     let mathCss = hasMath ? await readExportAsset(mediaRoot, 'vendor/katex/katex.min.css') : '';
     const fontFiles = [...mathCss.matchAll(/url\((fonts\/[^)]+\.woff2)\)/g)];
     const fonts = await Promise.all([...new Set(fontFiles.map(match => match[1]))].map(async relative => {
-        const bytes = await fs.readFile(path.join(mediaRoot, 'vendor/katex', relative));
-        return [relative, `data:font/woff2;base64,${bytes.toString('base64')}`] as const;
+        const data = await readExportFontDataUrl(path.join(mediaRoot, 'vendor/katex'), relative);
+        return [relative, data] as const;
     }));
     for (const [relative, data] of fonts) { mathCss = mathCss.split(`url(${relative})`).join(`url(${data})`); }
     const nonce = getNonce();
     const config = JSON.stringify({ format, breaks, probePrefix, width: (width - margin * 2) * 96 / 25.4,
         height: (height - margin * 2) * 96 / 25.4 }).replace(/</g, '\\u003c');
-    const scripts = [prism, katex, mermaid, `window.manulPdfConfig=${config};\n${script}`]
+    const scripts = [prism, katex, mermaid, mermaidSanitizer, `window.manulPdfConfig=${config};\n${script}`]
         .filter(Boolean).map(source => `<script nonce="${nonce}">${source.replace(/<\/script/gi, '<\\/script')}</script>`).join('');
     return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -279,22 +421,27 @@ export async function buildHtmlPage(mediaRoot: string, html: string, title: stri
 }
 
 /** Load only the embedded resources and wait for the export's fonts and illustrations. */
-export async function loadPrintPage(cdp: ChromiumConnection, html: string): Promise<{ sessionId: string; warnings: string[] }> {
+export async function loadPrintPage(cdp: ChromiumConnection, html: string): Promise<{ sessionId: string; targetId: string; warnings: string[] }> {
     const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
-    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
-    await cdp.send('Emulation.setEmulatedMedia', { media: 'print' }, sessionId);
-    await cdp.send('Network.enable', {}, sessionId);
-    await cdp.send('Network.setBlockedURLs', { urls: ['http://*', 'https://*', 'file://*', 'ftp://*', 'ws://*', 'wss://*'] }, sessionId);
-    const { frameTree } = await cdp.send('Page.getFrameTree', {}, sessionId);
-    await cdp.send('Page.setDocumentContent', { frameId: frameTree.frame.id, html }, sessionId);
-    const result = await cdp.send('Runtime.evaluate', {
-        expression: 'window.manulPdfReady', awaitPromise: true, returnByValue: true,
-    }, sessionId);
-    if (result.exceptionDetails) {
-        throw new Error(result.exceptionDetails.exception?.description?.split('\n')[0] || 'Print layout failed.');
+    try {
+        const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+        await cdp.send('Emulation.setEmulatedMedia', { media: 'print' }, sessionId);
+        await cdp.send('Network.enable', {}, sessionId);
+        await cdp.send('Network.setBlockedURLs', { urls: ['http://*', 'https://*', 'file://*', 'ftp://*', 'ws://*', 'wss://*'] }, sessionId);
+        const { frameTree } = await cdp.send('Page.getFrameTree', {}, sessionId);
+        await cdp.send('Page.setDocumentContent', { frameId: frameTree.frame.id, html }, sessionId);
+        const result = await cdp.send('Runtime.evaluate', {
+            expression: 'window.manulPdfReady', awaitPromise: true, returnByValue: true,
+        }, sessionId);
+        if (result.exceptionDetails) {
+            throw new Error(result.exceptionDetails.exception?.description?.split('\n')[0] || 'Print layout failed.');
+        }
+        if (!Array.isArray(result.result?.value)) { throw new Error('Print content could not be prepared.'); }
+        return { sessionId, targetId, warnings: result.result.value };
+    } catch (error) {
+        await cdp.send('Target.closeTarget', { targetId }).catch(() => {});
+        throw error;
     }
-    if (!Array.isArray(result.result?.value)) { throw new Error('Print content could not be prepared.'); }
-    return { sessionId, warnings: result.result.value };
 }
 
 export async function renderPdf(options: {
@@ -306,27 +453,53 @@ export async function renderPdf(options: {
     const probePrefix = `https://manuldown.invalid/pdf-boundary/${getNonce()}/`;
     const html = await buildPdfPage(options.mediaRoot, options.html, options.title, options.layout, options.breaks, probePrefix);
     if (options.signal.aborted) { throw new Error('PDF generation cancelled.'); }
-    const browser = await openPdfBrowser(executable);
-    const abort = () => browser.connection.close();
+    const pooled = await acquirePooledPdfBrowser(executable);
+    let targetId: string | undefined;
+    let browserFailed = false;
+    const closeTarget = () => {
+        if (!targetId) { return; }
+        const id = targetId;
+        targetId = undefined;
+        void pooled.browser.connection.send('Target.closeTarget', { targetId: id }).catch(() => {});
+    };
+    const abort = () => {
+        if (targetId) {
+            closeTarget();
+        }
+    };
     options.signal.addEventListener('abort', abort, { once: true });
     try {
         if (options.signal.aborted) { throw new Error('PDF generation cancelled.'); }
-        const cdp = browser.connection;
-        const { sessionId, warnings } = await loadPrintPage(cdp, html);
+        const cdp = pooled.browser.connection;
+        const loaded = await loadPrintPage(cdp, html);
+        targetId = loaded.targetId;
+        if (options.signal.aborted) { throw new Error('PDF generation cancelled.'); }
         const { data } = await cdp.send('Page.printToPDF', {
             printBackground: true, preferCSSPageSize: true,
             displayHeaderFooter: options.layout.pageNumbers,
             headerTemplate: '<div></div>',
             footerTemplate: `<div style="font-family:${escapePdfHtml(pdfFontFamily)};font-size:11px;font-weight:400;font-style:normal;color:#666;text-align:center;width:100%"><span class="pageNumber"></span> / <span class="totalPages"></span></div>`,
-        }, sessionId);
+        }, loaded.sessionId);
         const bytes = Buffer.from(data, 'base64');
         if (bytes.subarray(0, 5).toString() !== '%PDF-') { throw new Error('The browser did not produce a PDF.'); }
         const { extractPdfBoundaries } = await import('./PdfBoundaryMap');
         const mapped = await extractPdfBoundaries(bytes, probePrefix);
         if (options.signal.aborted) { throw new Error('PDF generation cancelled.'); }
-        return { ...mapped, warnings };
+        return { ...mapped, warnings: loaded.warnings };
+    } catch (error) {
+        if (!options.signal.aborted && !pooled.browser.connection.isUsable) {
+            browserFailed = true;
+        }
+        throw error;
     } finally {
         options.signal.removeEventListener('abort', abort);
-        await browser.dispose();
+        if (targetId) {
+            const id = targetId;
+            targetId = undefined;
+            await pooled.browser.connection.send('Target.closeTarget', { targetId: id }).catch(() => {
+                browserFailed = true;
+            });
+        }
+        releasePooledPdfBrowser(pooled, browserFailed);
     }
 }

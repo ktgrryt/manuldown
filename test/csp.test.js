@@ -135,14 +135,14 @@ test('Webview CSP no longer grants the legacy vscode-resource scheme', () => {
     assert.doesNotMatch(cspMatch[1], /vscode-resource:/);
 });
 
-test('Webview CSP refuses remote images unless the user allows them', () => {
+test('Webview CSP always keeps img-src restricted to local resources and data URLs', () => {
     const blockedHtml = renderWebviewHtml(loadProviderWithConfiguration({}));
     assert.equal(getImageSources(blockedHtml), 'https://*.vscode-cdn.net data:');
 
     const allowedHtml = renderWebviewHtml(loadProviderWithConfiguration({
         'security.allowRemoteImages': true,
     }));
-    assert.equal(getImageSources(allowedHtml), 'https://*.vscode-cdn.net https: data:');
+    assert.equal(getImageSources(allowedHtml), 'https://*.vscode-cdn.net data:');
 });
 
 test('non-boolean settings fall back to their defaults', () => {
@@ -243,31 +243,23 @@ test('security settings can only be configured in user settings', () => {
     }
 });
 
-test('remote images enabled after load stay blocked until the editor is reopened', () => {
+test('remote images are routed through host-side resolution when allowed and blocked otherwise', () => {
     const src = 'https://example.com/p.png';
     assert.equal(
         loadClassifyImageSource({ allowRemoteImages: true }, true)(src).kind,
-        'direct'
+        'resolve-remote'
     );
     assert.equal(
         loadClassifyImageSource({ allowRemoteImages: true }, true)('HTTPS://example.com/p.png').kind,
-        'direct'
+        'resolve-remote'
     );
     assert.equal(
         loadClassifyImageSource({ allowRemoteImages: true }, true)('http://example.com/p.png').kind,
         'blocked-remote'
     );
     assert.equal(
-        loadClassifyImageSource({ allowRemoteImages: true }, false)(src).kind,
-        'blocked-remote'
-    );
-    assert.equal(
         loadClassifyImageSource({ allowRemoteImages: false }, true)(src).kind,
         'blocked-remote'
-    );
-    assert.match(
-        editorSource,
-        /const remoteImagesPermittedByCsp = settingsState\.allowRemoteImages;/
     );
 });
 

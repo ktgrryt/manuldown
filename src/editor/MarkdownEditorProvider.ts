@@ -106,6 +106,11 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     private static readonly maxCustomSlashTemplateBytes = 128 * 1024;
     private static readonly customSlashCommandCacheTtlMs = 2000;
     private static readonly maxImportedImageBytes = 20 * 1024 * 1024;
+    private static readonly maxLocalImageCacheEntries = 64;
+    private static readonly maxLocalImageCacheBytes = 32 * 1024 * 1024;
+    private static readonly maxRemoteImageCacheEntries = 32;
+    private static readonly maxRemoteImageCacheBytes = 16 * 1024 * 1024;
+    private static readonly remoteImageCacheTtlMs = 5 * 60 * 1000;
     private static readonly imageInsertionRequestIdPattern = /^image-insert-\d{1,16}-\d{1,10}$/;
     private static readonly remoteImageTimeoutMs = 15_000;
     private static readonly maxInternalHeadingMarkerLength = 1024;
@@ -113,11 +118,22 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     private static readonly defaultTocPanelWidthPx = 150;
     private static readonly minTocPanelWidthPx = 0;
     private static readonly maxTocPanelWidthPx = 480;
-    private turndownService: TurndownService;
+    private _turndownService?: TurndownService;
+    private get turndownService(): TurndownService {
+        if (!this._turndownService) {
+            this.initializeTurndownService();
+        }
+        return this._turndownService!;
+    }
     private currentListIndent = '  ';
     private webviewPanels = new Map<string, vscode.WebviewPanel>();
     private initializedPanels = new WeakSet<vscode.WebviewPanel>();
     private pendingSourceSelections = new Map<string, EditorTextSelection>();
+    private localImageCache = new Map<string, { mtime: number; size: number; dataUrl: string; approxBytes: number }>();
+    private localImageCacheBytes = 0;
+    private remoteImageCache = new Map<string, { expiresAt: number; dataUrl: string; approxBytes: number }>();
+    private remoteImageCacheBytes = 0;
+    private inFlightRemoteImages = new Map<string, Promise<string | null>>();
     private sourceSelectionOrigins = new Map<string, { text: string; source: EditorTextSelection; rendered: EditorTextSelection }>();
     private editorSwitchHandlers = new Map<string, () => Promise<{ selection: EditorTextSelection | null } | null>>();
     private exportSources = new Map<string, {
@@ -138,6 +154,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     private customSlashCommandCache: { loadedAt: number; items: CustomSlashCommandTemplate[] } | null = null;
     private tocPanelWidthPx = MarkdownEditorProvider.defaultTocPanelWidthPx;
     private lastCalloutService?: CalloutService;
+    private nestedConverter?: MarkdownEditorProvider;
     private currentEmptyListItemMarker: string | null = null;
     private currentMathBlockFenceInfo: string | null = null;
     private currentFrontMatterFenceInfo: string | null = null;
@@ -180,9 +197,11 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         return this.transcription;
     }
 
-    constructor(private readonly context: vscode.ExtensionContext) {
+    constructor(private readonly context: vscode.ExtensionContext) {}
+
+    private initializeTurndownService(): void {
         // Initialize Turndown service with proper settings for nested lists
-        this.turndownService = new TurndownService({
+        this._turndownService = new TurndownService({
             headingStyle: 'atx',
             hr: '---',
             bulletListMarker: this.getDefaultUnorderedListMarker(),
@@ -4072,16 +4091,20 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         }
     }
 
-    private restorePreservedLinkTargets(html: string): string {
-        if (!html.includes('data-mdw-preserved-href')) { return html; }
-        const root = createWindow(`<div id="link-target-root">${html}</div>`).document.getElementById('link-target-root');
+    private getNestedConverter(): MarkdownEditorProvider {
+        return this.nestedConverter ??= new MarkdownEditorProvider(this.context);
+    }
+
+    private restorePreservedLinkTargetsInRoot(root: any): boolean {
+        let changed = false;
         for (const link of Array.from<any>(root.querySelectorAll('a[data-mdw-preserved-href]'))) {
             if (!link.hasAttribute('href')) {
                 link.setAttribute('href', link.getAttribute('data-mdw-preserved-href'));
             }
             link.removeAttribute('data-mdw-preserved-href');
+            changed = true;
         }
-        return root.innerHTML;
+        return changed;
     }
 
     /** Keep adjacent literal text from joining generated inline Markdown. */
@@ -4368,7 +4391,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             return Buffer.from(decoded, 'utf8').toString('base64') === value ? decoded : null;
         };
         const documentText = document.getText().replace(/\r\n?/g, '\n');
-        const converter = new MarkdownEditorProvider(this.context);
+        const converter = this.getNestedConverter();
         let originalRenderer: MarkdownDocument | undefined;
         for (const node of Array.from<any>(root.querySelectorAll('div[data-mdw-callout="true"]'))) {
             // The recursive body conversion handles nested callouts with the
@@ -4483,7 +4506,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             if (!label || !content) {
                 continue;
             }
-            converter ??= new MarkdownEditorProvider(this.context);
+            converter ??= this.getNestedConverter();
             const encoded = node.getAttribute('data-mdw-footnote-source');
             const decoded = encoded && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)
                 ? Buffer.from(encoded, 'base64').toString('utf8') : null;
@@ -4579,14 +4602,30 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     }
 
     private htmlToMarkdown(html: string, document: vscode.TextDocument, footnoteContext: MarkdownConversionContext = { depth: 0 }): string {
-        if (/<blockquote\b|data-mdw-callout=/i.test(html)) {
-            const root = createWindow(html).document;
-            if (root.querySelector('blockquote blockquote, [data-mdw-callout="true"] [data-mdw-callout="true"]')) {
+        html = deduplicateFootnotes(html);
+        const needsNestingCheck = /<blockquote\b|data-mdw-callout=/i.test(html);
+        const needsTableNormalization = /<table\b/i.test(html);
+        const needsLinkTargetRestore = html.includes('data-mdw-preserved-href');
+        const needsImagePathConvert = /<img\b/i.test(html);
+        if (needsNestingCheck || needsTableNormalization || needsLinkTargetRestore || needsImagePathConvert) {
+            const root = createWindow(`<div id="mdw-preprocess-root">${html}</div>`).document.getElementById('mdw-preprocess-root');
+            if (needsNestingCheck && root.querySelector('blockquote blockquote, [data-mdw-callout="true"] [data-mdw-callout="true"]')) {
                 throw new Error('Callouts cannot nest, and quotations support at most one level');
             }
+            let changed = false;
+            if (needsTableNormalization && this.normalizeTableGridInRoot(root)) {
+                changed = true;
+            }
+            if (needsLinkTargetRestore && this.restorePreservedLinkTargetsInRoot(root)) {
+                changed = true;
+            }
+            if (needsImagePathConvert && this.convertWebviewUrisToRelativePathsInRoot(root, document)) {
+                changed = true;
+            }
+            if (changed) {
+                html = root.innerHTML;
+            }
         }
-        html = deduplicateFootnotes(html);
-        html = this.normalizeTableGrid(html);
         // Use Turndown for reliable HTML to Markdown conversion
         const placeholderNamespace = this.createPlaceholderNamespace(html, 'CONVERSION');
         const emptyLineMarker = `${placeholderNamespace}EMPTYLINE`;
@@ -4637,9 +4676,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             (this.turndownService as any).options.bulletListMarker = unorderedListMarker;
             (this.turndownService as any).options.indent = listIndent;
 
-            // Pre-process HTML to convert webview URIs back to relative paths
-            html = this.restorePreservedLinkTargets(html);
-            html = this.convertWebviewUrisToRelativePaths(html, document);
+            // Pre-process HTML to restore document-spelled link targets
             html = this.restoreDocumentSpelledLinkTargets(html, documentText);
             let preservedSource = { html, restore: (value: string) => value };
             if (footnoteContext.depth === 0 && footnoteContext.preserveSource !== false) {
@@ -5575,25 +5612,131 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         return vscode.Uri.joinPath(this.getDocumentDirectoryUri(document), normalized);
     }
 
+    private getCachedLocalImage(key: string, mtime: number, size: number): string | null {
+        const entry = this.localImageCache.get(key);
+        if (!entry) {
+            return null;
+        }
+        if (entry.mtime !== mtime || entry.size !== size) {
+            this.localImageCache.delete(key);
+            this.localImageCacheBytes = Math.max(0, this.localImageCacheBytes - entry.approxBytes);
+            return null;
+        }
+        this.localImageCache.delete(key);
+        this.localImageCache.set(key, entry);
+        return entry.dataUrl;
+    }
+
+    private setCachedLocalImage(key: string, mtime: number, size: number, dataUrl: string): void {
+        const approxBytes = dataUrl.length;
+        if (approxBytes > MarkdownEditorProvider.maxLocalImageCacheBytes) {
+            return;
+        }
+        const existing = this.localImageCache.get(key);
+        if (existing) {
+            this.localImageCache.delete(key);
+            this.localImageCacheBytes = Math.max(0, this.localImageCacheBytes - existing.approxBytes);
+        }
+        while (
+            this.localImageCache.size >= MarkdownEditorProvider.maxLocalImageCacheEntries ||
+            (this.localImageCacheBytes + approxBytes > MarkdownEditorProvider.maxLocalImageCacheBytes && this.localImageCache.size > 0)
+        ) {
+            const oldest = this.localImageCache.keys().next().value;
+            if (oldest === undefined) { break; }
+            const removed = this.localImageCache.get(oldest);
+            this.localImageCache.delete(oldest);
+            if (removed) {
+                this.localImageCacheBytes = Math.max(0, this.localImageCacheBytes - removed.approxBytes);
+            }
+        }
+        this.localImageCache.set(key, { mtime, size, dataUrl, approxBytes });
+        this.localImageCacheBytes += approxBytes;
+    }
+
+    private getCachedRemoteImage(key: string): string | null {
+        const entry = this.remoteImageCache.get(key);
+        if (!entry) {
+            return null;
+        }
+        if (Date.now() > entry.expiresAt) {
+            this.remoteImageCache.delete(key);
+            this.remoteImageCacheBytes = Math.max(0, this.remoteImageCacheBytes - entry.approxBytes);
+            return null;
+        }
+        this.remoteImageCache.delete(key);
+        this.remoteImageCache.set(key, entry);
+        return entry.dataUrl;
+    }
+
+    private setCachedRemoteImage(key: string, dataUrl: string): void {
+        const approxBytes = dataUrl.length;
+        if (approxBytes > MarkdownEditorProvider.maxRemoteImageCacheBytes) {
+            return;
+        }
+        const existing = this.remoteImageCache.get(key);
+        if (existing) {
+            this.remoteImageCache.delete(key);
+            this.remoteImageCacheBytes = Math.max(0, this.remoteImageCacheBytes - existing.approxBytes);
+        }
+        while (
+            this.remoteImageCache.size >= MarkdownEditorProvider.maxRemoteImageCacheEntries ||
+            (this.remoteImageCacheBytes + approxBytes > MarkdownEditorProvider.maxRemoteImageCacheBytes && this.remoteImageCache.size > 0)
+        ) {
+            const oldest = this.remoteImageCache.keys().next().value;
+            if (oldest === undefined) { break; }
+            const removed = this.remoteImageCache.get(oldest);
+            this.remoteImageCache.delete(oldest);
+            if (removed) {
+                this.remoteImageCacheBytes = Math.max(0, this.remoteImageCacheBytes - removed.approxBytes);
+            }
+        }
+        this.remoteImageCache.set(key, {
+            expiresAt: Date.now() + MarkdownEditorProvider.remoteImageCacheTtlMs,
+            dataUrl,
+            approxBytes,
+        });
+        this.remoteImageCacheBytes += approxBytes;
+    }
+
     private async resolveRemoteExportImage(source: string): Promise<string | null> {
         if (!this.getBooleanSetting('security.allowRemoteImages', false) || !/^https:\/\//i.test(source)) {
             return null;
         }
-        const fetched = await this.fetchRemoteImage(source, true);
-        const rawMime = fetched.mimeType || this.getImageMimeTypeFromPath(source);
-        const normalizedMime = normalizeImageMimeType(rawMime);
-        if (!normalizedMime || !imageMatchesMimeType(fetched.bytes, normalizedMime)) {
-            return null;
+        const cached = this.getCachedRemoteImage(source);
+        if (cached) {
+            return cached;
         }
-        let payloadBytes: Uint8Array = fetched.bytes;
-        if (normalizedMime === 'image/svg+xml') {
-            const sanitized = sanitizeSvgBytes(fetched.bytes);
-            if (!sanitized) {
+        const pending = this.inFlightRemoteImages.get(source);
+        if (pending) {
+            return pending;
+        }
+        const task = (async (): Promise<string | null> => {
+            const fetched = await this.fetchRemoteImage(source, true);
+            const rawMime = fetched.mimeType || this.getImageMimeTypeFromPath(source);
+            const normalizedMime = normalizeImageMimeType(rawMime);
+            if (!normalizedMime || !imageMatchesMimeType(fetched.bytes, normalizedMime)) {
                 return null;
             }
-            payloadBytes = sanitized;
+            let payloadBytes: Uint8Array = fetched.bytes;
+            if (normalizedMime === 'image/svg+xml') {
+                const sanitized = sanitizeSvgBytes(fetched.bytes);
+                if (!sanitized) {
+                    return null;
+                }
+                payloadBytes = sanitized;
+            }
+            const dataUrl = `data:${normalizedMime};base64,${Buffer.from(payloadBytes).toString('base64')}`;
+            this.setCachedRemoteImage(source, dataUrl);
+            return dataUrl;
+        })();
+        this.inFlightRemoteImages.set(source, task);
+        try {
+            return await task;
+        } finally {
+            if (this.inFlightRemoteImages.get(source) === task) {
+                this.inFlightRemoteImages.delete(source);
+            }
         }
-        return `data:${normalizedMime};base64,${Buffer.from(payloadBytes).toString('base64')}`;
     }
 
     private resolveRemoteHostAddresses(hostname: string): Promise<string[]> {
@@ -6132,9 +6275,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         }
     }
 
-    private normalizeTableGrid(html: string): string {
-        if (!/<table\b/i.test(html)) {return html;}
-        const root = createWindow(`<div id="table-grid-root">${html}</div>`).document.getElementById('table-grid-root');
+    private normalizeTableGridInRoot(root: any): boolean {
         let changed = false;
         for (const table of Array.from<any>(root.querySelectorAll('table'))) {
             const rows = Array.from<any>(table.rows);
@@ -6183,7 +6324,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             });
             changed = true;
         }
-        return changed ? root.innerHTML : html;
+        return changed;
     }
 
     private async resolveImageSrcForWebview(
@@ -6227,7 +6368,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 }
                 try {
                     validateRemoteImageUrl(rawSrc, { httpsOnly: true });
-                    return rawSrc;
+                    return await this.resolveRemoteExportImage(rawSrc);
                 } catch {
                     return null;
                 }
@@ -6270,6 +6411,11 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             const stat = await vscode.workspace.fs.stat(sourceUri);
             if ((stat.type & vscode.FileType.Directory) !== 0) {return null;}
             this.assertImportedImageSize(stat.size);
+            const cacheKey = sourceUri.toString();
+            const cachedDataUrl = this.getCachedLocalImage(cacheKey, stat.mtime, stat.size);
+            if (cachedDataUrl) {
+                return cachedDataUrl;
+            }
             const bytes = await vscode.workspace.fs.readFile(sourceUri);
             this.assertImportedImageSize(bytes.byteLength);
             if (!imageMatchesMimeType(bytes, mime)) {return null;}
@@ -6279,16 +6425,16 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 if (!sanitized) {return null;}
                 payloadBytes = sanitized;
             }
-            return `data:${mime};base64,${Buffer.from(payloadBytes).toString('base64')}`;
+            const dataUrl = `data:${mime};base64,${Buffer.from(payloadBytes).toString('base64')}`;
+            this.setCachedLocalImage(cacheKey, stat.mtime, stat.size, dataUrl);
+            return dataUrl;
         } catch (error) {
             console.error('[resolveImageSrcForWebview] Error resolving image src:', error);
             return null;
         }
     }
 
-    private convertWebviewUrisToRelativePaths(html: string, document: vscode.TextDocument): string {
-        if (!/<img\b/i.test(html)) { return html; }
-        const root = createWindow(`<div id="image-path-root">${html}</div>`).document.getElementById('image-path-root');
+    private convertWebviewUrisToRelativePathsInRoot(root: any, document: vscode.TextDocument): boolean {
         let changed = false;
         for (const image of Array.from<any>(root.querySelectorAll('img'))) {
             const markdownPath = (image.getAttribute('data-md-path') || '').trim();
@@ -6309,7 +6455,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             image.setAttribute('src', relative);
             changed = true;
         }
-        return changed ? root.innerHTML : html;
+        return changed;
     }
 
     // config.get<boolean> does not check the stored type. A non-boolean value
@@ -6367,12 +6513,11 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         // JSON.stringify leaves "</script>" intact. Escape "<" so no setting value
         // can close the inline script and inject markup into the page.
         const settingsJson = JSON.stringify(settings).replace(/</g, '\\u003c');
-        // The JS image policy is not the only guard: unless remote images are
-        // enabled, the CSP itself refuses every http(s) image request, including
-        // ones from Mermaid SVG, CSS url() and detached DOM clones.
-        const imageSources = settings.allowRemoteImages
-            ? `${webview.cspSource} https: data:`
-            : `${webview.cspSource} data:`;
+        // Keep Webview CSP img-src restricted to local webview resources and data:
+        // URLs even when remote images are enabled. Allowed https:// images are
+        // fetched by the extension host with DNS/private-IP/redirect validation
+        // and SVG sanitization, then returned as data: URLs.
+        const imageSources = `${webview.cspSource} data:`;
         const transcription = transcriptionHtml();
         const backlinks = backlinksHtml();
         const toolbarVisibleAttr = hasVisibleToolbarItems(settings.toolbarItems) ? 'true' : 'false';
@@ -6391,7 +6536,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 : versionCacheKey
         );
         const scriptUri = webview.asWebviewUri(
-            vscode.Uri.joinPath(this.context.extensionUri, 'media', 'editor.js')
+            vscode.Uri.joinPath(this.context.extensionUri, 'media', 'vendor', 'editor.bundle.js')
         ).toString() + `?v=${assetVersion}`;
         const styleUri = webview.asWebviewUri(
             vscode.Uri.joinPath(this.context.extensionUri, 'media', 'editor.css')

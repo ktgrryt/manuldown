@@ -13,7 +13,7 @@ function readRepositoryFile(...segments) {
 const providerSource = readRepositoryFile('src', 'editor', 'MarkdownEditorProvider.ts');
 const codeBlockManagerSource = readRepositoryFile('media', 'modules', 'CodeBlockManager.js');
 const codeBlockManagerModulePromise = import(
-    `data:text/javascript;base64,${Buffer.from(codeBlockManagerSource).toString('base64')}`
+    require('node:url').pathToFileURL(path.join(repositoryRoot, 'media', 'modules', 'CodeBlockManager.js')).href
 );
 
 test('the bundled extension host needs nothing from node_modules', () => {

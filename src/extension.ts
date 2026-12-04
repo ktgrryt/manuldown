@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { MarkdownEditorProvider } from './editor/MarkdownEditorProvider';
 import { registerMarkdownImageMover } from './editor/MarkdownImageMover';
+import { disposePdfBrowserPool } from './export/BrowserPdfRenderer';
 import { runUnusedImageCleanup } from './editor/MarkdownImageCleanup';
 import { migrateTranscriptionModel } from './transcription/Controller';
 
@@ -317,10 +318,13 @@ export function activate(context: vscode.ExtensionContext) {
     return migrateTranscriptionModel(context).catch(error => console.warn('ManulDown: could not migrate transcription model', error));
 }
 
-export function deactivate() {
+export async function deactivate() {
     const provider = activeProvider;
     activeProvider = undefined;
-    return provider?.finishTranscription();
+    await Promise.all([
+        provider?.finishTranscription(),
+        disposePdfBrowserPool(),
+    ]);
 }
 
 type DefaultAssociationPromptResult = 'accepted' | 'declined' | 'dismissed' | 'skipped';

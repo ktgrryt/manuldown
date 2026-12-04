@@ -1287,12 +1287,8 @@ test('history restore dismisses transient overlays/popovers, intercepts beforein
 });
 
 test('CodeBlockManager.updateCodeBlockLanguage invokes beforeChange only when language changes', async () => {
-    const codeBlockSource = fs.readFileSync(
-        path.join(__dirname, '..', 'media', 'modules', 'CodeBlockManager.js'),
-        'utf8'
-    );
     const { CodeBlockManager } = await import(
-        `data:text/javascript;base64,${Buffer.from(codeBlockSource).toString('base64')}`
+        require('node:url').pathToFileURL(path.join(__dirname, '..', 'media', 'modules', 'CodeBlockManager.js')).href
     );
     const domWindow = domino.createWindow('<div id="editor"><pre><code class="language-javascript">const x = 1;</code></pre></div>');
     const previousDocument = global.document;

@@ -45,35 +45,32 @@ import {
     isUsableCaretRect
 } from './modules/CaretScroll.js';
 
-// The entry module carries the Webview asset cache key. Propagate it to the
-// changed editor modules so a development Webview cannot pair new entry points
-// with stale module implementations.
-const {
+import {
     CursorManager,
     shouldRouteHorizontalArrowAfterComposition
-} = await import(`./modules/CursorManager.js${new URL(import.meta.url).search}`);
-const {
+} from './modules/CursorManager.js';
+import {
     assignStableHeadingIds,
     getMarkdownHeadingLinkSuggestions
-} = await import(`./modules/MarkdownHeadingSlug.js${new URL(import.meta.url).search}`);
-const { InlineTocManager } = await import(`./modules/InlineTocManager.js${new URL(import.meta.url).search}`);
-const { OpaqueSourceManager } = await import(`./modules/OpaqueSourceManager.js${new URL(import.meta.url).search}`);
-const { FootnoteManager } = await import(`./modules/FootnoteManager.js${new URL(import.meta.url).search}`);
-const { CalloutManager, resolveCalloutService } = await import(`./vendor/callout-manager.bundle.js${new URL(import.meta.url).search}`);
-const { MathManager } = await import(`./modules/MathManager.js${new URL(import.meta.url).search}`);
-const { DragSelectionScroll } = await import(`./modules/DragSelectionScroll.js${new URL(import.meta.url).search}`);
-const { TableOfContentsManager } = await import(`./modules/TableOfContentsManager.js${new URL(import.meta.url).search}`);
-const { DOMUtils } = await import(`./modules/DOMUtils.js${new URL(import.meta.url).search}`);
-const { TableManager } = await import(`./modules/TableManager.js${new URL(import.meta.url).search}`);
-const { CodeBlockManager } = await import(`./modules/CodeBlockManager.js${new URL(import.meta.url).search}`);
-const { BlockObjectSelection } = await import(`./modules/BlockObjectSelection.js${new URL(import.meta.url).search}`);
-const {
+} from './modules/MarkdownHeadingSlug.js';
+import { InlineTocManager } from './modules/InlineTocManager.js';
+import { OpaqueSourceManager } from './modules/OpaqueSourceManager.js';
+import { FootnoteManager } from './modules/FootnoteManager.js';
+import { CalloutManager, resolveCalloutService } from './vendor/callout-manager.bundle.js';
+import { MathManager } from './modules/MathManager.js';
+import { DragSelectionScroll } from './modules/DragSelectionScroll.js';
+import { TableOfContentsManager } from './modules/TableOfContentsManager.js';
+import { DOMUtils } from './modules/DOMUtils.js';
+import { TableManager } from './modules/TableManager.js';
+import { CodeBlockManager } from './modules/CodeBlockManager.js';
+import { BlockObjectSelection } from './modules/BlockObjectSelection.js';
+import {
     createImageClipboardSnapshot,
     decodeImageSignatureFromFile,
     imagesMatchSignature,
     writeImageClipboard
-} = await import(`./modules/ImageClipboard.js${new URL(import.meta.url).search}`);
-const { captureEditorSelection, restoreEditorSelection } = await import(`./vendor/editor-selection.bundle.js${new URL(import.meta.url).search}`);
+} from './modules/ImageClipboard.js';
+import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-selection.bundle.js';
 
 (function () {
     // @ts-ignore
@@ -169,10 +166,6 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         allowFileLinks: initialSettings.allowFileLinks === true,
         dateFormat: resolveDateFormat(initialSettings.dateFormat)
     };
-    // The host adds https: to the page CSP only when remote images were allowed
-    // at load time. Enabling the setting later takes effect after reopening;
-    // until then keep showing the blocked placeholder instead of a broken image.
-    const remoteImagesPermittedByCsp = settingsState.allowRemoteImages;
     let imageResolveRequestSeq = 0;
     let imageInsertionRequestSeq = 0;
     const pendingImageInsertionRanges = new Map();
@@ -795,7 +788,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             return { kind: 'direct', src, original: src };
         }
         if (/^https?:\/\//i.test(src)) {
-            if (/^https:\/\//i.test(src) && settingsState.allowRemoteImages && remoteImagesPermittedByCsp) {
+            if (/^https:\/\//i.test(src) && settingsState.allowRemoteImages) {
                 try {
                     const parsed = new URL(src);
                     const host = parsed.hostname
@@ -836,7 +829,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                         isPrivateIpv6
                     );
                     if (!isLocalOrPrivateHost) {
-                        return { kind: 'direct', src, original: src };
+                        return { kind: 'resolve-remote', original: src };
                     }
                 } catch (_error) {
                     // Fall through to blocked-remote for malformed URLs.
@@ -857,7 +850,8 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
         if (!trimmed) return;
 
         if (
-            /^(?:data:|https?:\/\/)/i.test(trimmed) ||
+            /^data:/i.test(trimmed) ||
+            /^http:\/\//i.test(trimmed) ||
             isWebviewResourceUrl(trimmed)
         ) {
             return;
@@ -898,7 +892,7 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
             return;
         }
 
-        if (classification.kind === 'resolve-local') {
+        if (classification.kind === 'resolve-local' || classification.kind === 'resolve-remote') {
             setMarkdownPath(markdownPath || classification.original);
             image.removeAttribute('src');
             requestImageSrcResolution(image, classification.original);
@@ -26316,7 +26310,15 @@ const { captureEditorSelection, restoreEditorSelection } = await import(`./vendo
                     );
                     if (!targetImage) break;
                     targetImage.removeAttribute('data-image-resolve-id');
-                    if (!resolvedSrc) break;
+                    if (!resolvedSrc) {
+                        const originalPath = (targetImage.getAttribute('data-md-path') || '').trim();
+                        if (/^https:\/\//i.test(originalPath)) {
+                            targetImage.src = BLOCKED_REMOTE_IMAGE_PLACEHOLDER_DATA_URL;
+                            targetImage.setAttribute('data-remote-image-blocked', 'true');
+                        }
+                        break;
+                    }
+                    targetImage.removeAttribute('data-remote-image-blocked');
                     targetImage.src = resolvedSrc;
                     applyImageRenderSizeFromAlt(targetImage);
                 }

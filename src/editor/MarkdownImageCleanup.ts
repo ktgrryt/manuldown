@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { collectMarkdownFilePaths } from '../utils/markdownImagePaths';
+import { runWithConcurrency } from '../utils/concurrency';
 import {
     isUriLexicallyWithinDirectory,
     relativeUriPath,
@@ -530,51 +531,71 @@ async function findReferencedCandidates(
         }
 
         let scannedBytes = 0;
-        for (const [docKey, docUri] of documentUris) {
-            if (token.isCancellationRequested) {
-                return { incompleteReason: 'cancelled' };
-            }
-            const root = vscode.workspace.getWorkspaceFolder(docUri)?.uri;
-            if (!root) {
-                continue;
-            }
-            let text = openDocuments.get(docKey)?.getText();
-            if (text === undefined) {
-                if (!await safePath(docUri, root, false)) {
-                    return {
-                        incompleteReason: `Could not safely inspect Markdown file "${path.posix.basename(docUri.path)}".`,
-                    };
+        let incompleteReason: string | undefined;
+        await runWithConcurrency(
+            [...documentUris.entries()],
+            16,
+            async ([docKey, docUri]) => {
+                if (token.isCancellationRequested) {
+                    incompleteReason ??= 'cancelled';
+                    return;
                 }
-                const stat = await vscode.workspace.fs.stat(docUri);
-                if (stat.size > options.maxMarkdownDocumentBytes) {
-                    return {
-                        incompleteReason: `Markdown file "${path.posix.basename(docUri.path)}" exceeds the safe scan size limit.`,
-                    };
+                if (incompleteReason) {
+                    return;
                 }
-                const bytes = await vscode.workspace.fs.readFile(docUri);
-                if (bytes.includes(0)) {
-                    return {
-                        incompleteReason: `Markdown file "${path.posix.basename(docUri.path)}" is not UTF-8 text and could not be scanned reliably.`,
-                    };
+                const root = vscode.workspace.getWorkspaceFolder(docUri)?.uri;
+                if (!root) {
+                    return;
                 }
-                scannedBytes += bytes.byteLength;
-                text = Buffer.from(bytes).toString('utf8');
-            } else {
-                scannedBytes += Buffer.byteLength(text, 'utf8');
-            }
-            if (scannedBytes > options.maxMarkdownScanBytes) {
-                return {
-                    incompleteReason: 'Total Markdown content in the workspace exceeds the safe scan size limit.',
-                };
-            }
-            for (const reference of collectMarkdownFilePaths(text)) {
-                for (const resolved of resolveReaderPaths(docUri, reference.path)) {
-                    const matched = await findCandidate(resolved);
-                    if (matched) {
-                        referenced.add(matched);
+                let text = openDocuments.get(docKey)?.getText();
+                if (text === undefined) {
+                    if (!await safePath(docUri, root, false)) {
+                        incompleteReason ??= `Could not safely inspect Markdown file "${path.posix.basename(docUri.path)}".`;
+                        return;
+                    }
+                    const stat = await vscode.workspace.fs.stat(docUri);
+                    if (stat.size > options.maxMarkdownDocumentBytes) {
+                        incompleteReason ??= `Markdown file "${path.posix.basename(docUri.path)}" exceeds the safe scan size limit.`;
+                        return;
+                    }
+                    if (scannedBytes + stat.size > options.maxMarkdownScanBytes) {
+                        incompleteReason ??= 'Total Markdown content in the workspace exceeds the safe scan size limit.';
+                        return;
+                    }
+                    scannedBytes += stat.size;
+                    const bytes = await vscode.workspace.fs.readFile(docUri);
+                    if (bytes.includes(0)) {
+                        incompleteReason ??= `Markdown file "${path.posix.basename(docUri.path)}" is not UTF-8 text and could not be scanned reliably.`;
+                        return;
+                    }
+                    scannedBytes += Math.max(0, bytes.byteLength - stat.size);
+                    text = Buffer.from(bytes).toString('utf8');
+                } else {
+                    scannedBytes += Buffer.byteLength(text, 'utf8');
+                }
+                if (scannedBytes > options.maxMarkdownScanBytes) {
+                    incompleteReason ??= 'Total Markdown content in the workspace exceeds the safe scan size limit.';
+                    return;
+                }
+                for (const reference of collectMarkdownFilePaths(text)) {
+                    if (token.isCancellationRequested || incompleteReason) {
+                        return;
+                    }
+                    for (const resolved of resolveReaderPaths(docUri, reference.path)) {
+                        const matched = await findCandidate(resolved);
+                        if (matched) {
+                            referenced.add(matched);
+                        }
                     }
                 }
-            }
+            },
+            () => Boolean(token.isCancellationRequested) || Boolean(incompleteReason)
+        );
+        if (incompleteReason) {
+            return { incompleteReason };
+        }
+        if (token.isCancellationRequested) {
+            return { incompleteReason: 'cancelled' };
         }
 
         if (versions.some(entry => entry.doc.version !== entry.version)) {

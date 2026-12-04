@@ -488,10 +488,10 @@ test('clicks beside inline code are corrected on mouseup for table cells and gap
     assert.ok(mouseUp < applyClick);
 });
 
-test('the editor propagates its Webview cache key to CursorManager', () => {
+test('the editor statically imports CursorManager so it is bundled with the cache-busted entry', () => {
     assert.match(
         editorSource,
-        /await import\(`\.\/modules\/CursorManager\.js\$\{new URL\(import\.meta\.url\)\.search\}`\)/
+        /import\s*\{[\s\S]*?CursorManager[\s\S]*?\}\s*from\s*'\.\/modules\/CursorManager\.js';/
     );
 });
 

@@ -5,8 +5,7 @@ const test = require('node:test');
 const domino = require('@mixmark-io/domino');
 
 const modules = Promise.all(['MermaidViewer.js', 'CodeBlockManager.js', 'DOMUtils.js', 'StateManager.js'].map(name => {
-    const source = fs.readFileSync(path.join(__dirname, '..', 'media/modules', name), 'utf8') + `\n//# sourceURL=${name}`;
-    return import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+    return import(require('node:url').pathToFileURL(path.join(__dirname, '..', 'media/modules', name)).href);
 }));
 const diagram = '<svg id="diagram-1" width="100%" viewBox="-10 -20 2000 1000">' +
     '<style>#diagram-1 .node { fill: #fff; }</style><defs><marker id="arrow-1"/></defs>' +
@@ -299,7 +298,7 @@ test('Mermaid previews and modal sanitize external links and inline event handle
     assert.equal(clickEvent.defaultPrevented, true);
 });
 
-test('HTML code block preview CSP never allows http: and follows allowRemoteImages', async t => {
+test('HTML code block preview CSP always restricts img-src to data: even when allowRemoteImages is enabled', async t => {
     const f = await fixture(t);
     const htmlPre = f.document.createElement('pre');
     const htmlCode = f.document.createElement('code');
@@ -317,6 +316,6 @@ test('HTML code block preview CSP never allows http: and follows allowRemoteImag
 
     global.window.__manulDownSettings = { allowRemoteImages: true };
     f.manager._renderHtmlPreview(htmlPre, htmlCode);
-    assert.match(frame.getAttribute('srcdoc'), /img-src data: https:;/);
-    assert.doesNotMatch(frame.getAttribute('srcdoc'), /http:/);
+    assert.match(frame.getAttribute('srcdoc'), /img-src data:;/);
+    assert.doesNotMatch(frame.getAttribute('srcdoc'), /https?:/);
 });

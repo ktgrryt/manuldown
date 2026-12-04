@@ -6,9 +6,7 @@ const domino = require('@mixmark-io/domino');
 const prism = require('prismjs');
 
 function importModule(name) {
-    const source = fs.readFileSync(path.join(__dirname, '..', 'media/modules', name), 'utf8') +
-        `\n//# sourceURL=${name}`;
-    return import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+    return import(require('node:url').pathToFileURL(path.join(__dirname, '..', 'media/modules', name)).href);
 }
 const modules = Promise.all([
     importModule('CodeBlockManager.js'), importModule('DOMUtils.js'), importModule('StateManager.js'),
