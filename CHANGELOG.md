@@ -6,6 +6,14 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [2.6.5] - 2026-12-04
+
+### Fixed
+- Bundle the PDF preview script and its modules into `media/vendor/pdf-preview.bundle.js` so PDF export preview no longer hangs on "Preparing PDF…" in packaged VSIX builds.
+
+### Security
+- Update `dompurify` to address GHSA-qm7q-q8h9-jg8q and rebuild the Mermaid bundle.
+
 ## [2.6.4] - 2026-12-04
 
 ### Security
