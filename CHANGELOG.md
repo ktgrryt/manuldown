@@ -6,6 +6,21 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [2.6.4] - 2026-12-04
+
+### Security
+- Keep Webview and HTML code-block preview CSP `img-src` restricted to `data:` (and local webview resources) even when `allowRemoteImages` is enabled, proxying allowed `https://` images through the host's DNS/private-IP/redirect validation and SVG sanitization.
+- Verify the local transcription runtime manifest digest against `ExtensionContext.secrets` so simultaneous binary and manifest tampering in the runtime directory is detected.
+- Sanitize environment variables when spawning the headless browser for PDF export.
+- Bound `<use>` reference depth, cycles, and total expanded node count in the SVG sanitizer.
+- Consolidate Mermaid DOM/CSS sanitization across the editor, modal viewer, and export pipeline into a shared allowlist-based sanitizer.
+
+### Changed
+- Reuse a pooled headless browser with idle timeout and cache embedded KaTeX WOFF2 fonts during PDF preview and export.
+- Bundle and minify the Webview editor script and modules into `media/vendor/editor.bundle.js`, eliminating serial dynamic module imports.
+- Consolidate DOM preprocessing passes and reuse nested converters during `htmlToMarkdown` conversion.
+- Cache validated local and remote Webview image resolutions with size/TTL bounds, parallelize workspace `.md` scanning for backlinks and image maintenance, switch startup activation to `workspaceContains:**/*.md`, and lazily initialize `TurndownService`.
+
 ## [2.6.3] - 2026-12-04
 
 ### Fixed
