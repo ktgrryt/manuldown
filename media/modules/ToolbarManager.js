@@ -21,7 +21,12 @@ export class ToolbarManager {
     constructor(editor, stateManager, options = {}) {
         this.editor = editor;
         this.stateManager = stateManager;
+        this.isMacOption = typeof options.isMac === 'boolean' ? options.isMac : null;
         this.shortcutModifier = options.isMac ? 'Cmd' : 'Ctrl';
+        this.shouldSuppressKeydownNav = typeof options.shouldSuppressKeydownNav === 'function'
+            ? options.shouldSuppressKeydownNav : null;
+        this.recordCtrlNavHandled = typeof options.recordCtrlNavHandled === 'function'
+            ? options.recordCtrlNavHandled : null;
         this.onInsertTable = options.onInsertTable || null;
         this.onInsertQuote = options.onInsertQuote || null;
         this.onInsertCodeBlock = options.onInsertCodeBlock || null;
@@ -195,15 +200,19 @@ export class ToolbarManager {
                     }, 150);
                 };
                 item.addEventListener('keydown', (event) => {
-                    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+                    const nav = this.getMenuNavDirection(event);
+                    if (!nav || (nav.direction !== 'down' && nav.direction !== 'up')) return;
                     if (item.hidden || item.disabled) return;
                     event.preventDefault();
+                    event.stopPropagation();
+                    if (nav.isCtrlNav && this.shouldSuppressKeydownNav?.(nav.direction)) return;
                     this.closeOverflowMenu();
                     this.setExportMenuOpen(true);
                     this.focusOverflowItem(
-                        event.key === 'ArrowUp' ? -1 : 0,
+                        nav.direction === 'up' ? -1 : 0,
                         this.getEnabledOverflowItems(this.exportMenu)
                     );
+                    if (nav.isCtrlNav) this.recordCtrlNavHandled?.(nav.direction, false);
                 });
                 menuItem.addEventListener('pointerenter', (event) => {
                     if (event.pointerType !== 'touch' && !menuItem.disabled) this.setExportMenuOpen(true);
@@ -213,20 +222,27 @@ export class ToolbarManager {
                 this.exportMenu.addEventListener('pointerleave', scheduleClose);
                 this.exportMenu.addEventListener('keydown', (event) => {
                     if (!this.isExportOnToolbarBar()) return;
+                    const nav = this.getMenuNavDirection(event);
                     if (event.key === 'Escape') {
                         event.preventDefault();
                         event.stopPropagation();
                         this.setExportMenuOpen(false, { focus: true });
                     } else if (event.key === 'Tab') {
                         this.setExportMenuOpen(false, { focus: true });
-                    } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+                    } else if ((nav && (nav.direction === 'down' || nav.direction === 'up')) || event.key === 'Home' || event.key === 'End') {
                         event.preventDefault();
                         event.stopPropagation();
+                        if (nav?.isCtrlNav && this.shouldSuppressKeydownNav?.(nav.direction)) return;
                         const items = this.getEnabledOverflowItems(this.exportMenu);
                         const current = items.indexOf(document.activeElement);
                         const index = event.key === 'Home' ? 0 : event.key === 'End' ? -1 :
-                            (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+                            (current + (nav.direction === 'down' ? 1 : -1) + items.length) % items.length;
                         this.focusOverflowItem(index, items);
+                        if (nav?.isCtrlNav) this.recordCtrlNavHandled?.(nav.direction, false);
+                    } else if (nav?.isCtrlNav) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        this.recordCtrlNavHandled?.(nav.direction, false);
                     }
                 });
             }
@@ -239,33 +255,50 @@ export class ToolbarManager {
             else this.closeOverflowMenu();
         });
         this.overflowToggle.addEventListener('keydown', (event) => {
-            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+            const nav = this.getMenuNavDirection(event);
+            if (!nav || (nav.direction !== 'down' && nav.direction !== 'up')) return;
             event.preventDefault();
+            event.stopPropagation();
+            if (nav.isCtrlNav && this.shouldSuppressKeydownNav?.(nav.direction)) return;
             this.openOverflowMenu(false);
-            this.focusOverflowItem(event.key === 'ArrowUp' ? -1 : 0);
+            this.focusOverflowItem(nav.direction === 'up' ? -1 : 0);
+            if (nav.isCtrlNav) this.recordCtrlNavHandled?.(nav.direction, false);
         });
         this.overflowMenu.addEventListener('keydown', (event) => {
             const inExportMenu = this.exportMenu?.contains(event.target);
-            if (event.key === 'ArrowRight' && event.target === this.overflowButtons.get('export')) {
-                event.preventDefault();
-                this.setExportMenuOpen(true, { focus: true });
-            } else if (inExportMenu && (event.key === 'ArrowLeft' || event.key === 'Escape')) {
+            const nav = this.getMenuNavDirection(event);
+            if (nav?.direction === 'right' && event.target === this.overflowButtons.get('export')) {
                 event.preventDefault();
                 event.stopPropagation();
+                if (nav.isCtrlNav && this.shouldSuppressKeydownNav?.('right')) return;
+                this.setExportMenuOpen(true, { focus: true });
+                if (nav.isCtrlNav) this.recordCtrlNavHandled?.('right', false);
+            } else if (inExportMenu && (nav?.direction === 'left' || event.key === 'Escape')) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (nav?.isCtrlNav && this.shouldSuppressKeydownNav?.('left')) return;
                 this.setExportMenuOpen(false, { focus: true });
+                if (nav?.isCtrlNav) this.recordCtrlNavHandled?.('left', false);
             } else if (event.key === 'Escape') {
                 event.preventDefault();
                 event.stopPropagation();
                 this.closeOverflowMenu({ restoreSelection: true, focusToggle: true });
             } else if (event.key === 'Tab') {
                 this.closeOverflowMenu({ focusToggle: true });
-            } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+            } else if ((nav && (nav.direction === 'down' || nav.direction === 'up')) || event.key === 'Home' || event.key === 'End') {
                 event.preventDefault();
+                event.stopPropagation();
+                if (nav?.isCtrlNav && this.shouldSuppressKeydownNav?.(nav.direction)) return;
                 const items = this.getEnabledOverflowItems(inExportMenu ? this.exportMenu : this.overflowMenu);
                 const current = items.indexOf(document.activeElement);
                 const index = event.key === 'Home' ? 0 : event.key === 'End' ? -1 :
-                    (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+                    (current + (nav.direction === 'down' ? 1 : -1) + items.length) % items.length;
                 this.focusOverflowItem(index, items);
+                if (nav?.isCtrlNav) this.recordCtrlNavHandled?.(nav.direction, false);
+            } else if (nav?.isCtrlNav) {
+                event.preventDefault();
+                event.stopPropagation();
+                this.recordCtrlNavHandled?.(nav.direction, false);
             }
         });
         this.overflowMenu.addEventListener('scroll', () => this.positionExportMenu());
@@ -305,6 +338,82 @@ export class ToolbarManager {
         }
         window.addEventListener('resize', scheduleLayout);
         this.updateOverflowLayout();
+    }
+
+    isMacPlatform() {
+        if (this.isMacOption !== null) return this.isMacOption;
+        return typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || '');
+    }
+
+    getMenuNavDirection(event) {
+        if (!event || event.isComposing || event.shiftKey || event.metaKey || event.altKey) return null;
+        if (!event.ctrlKey) {
+            if (event.key === 'ArrowDown') return { direction: 'down', isCtrlNav: false };
+            if (event.key === 'ArrowUp') return { direction: 'up', isCtrlNav: false };
+            if (event.key === 'ArrowLeft') return { direction: 'left', isCtrlNav: false };
+            if (event.key === 'ArrowRight') return { direction: 'right', isCtrlNav: false };
+            return null;
+        }
+        if (!this.isMacPlatform()) return null;
+        const key = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+        const code = typeof event.code === 'string' ? event.code.toLowerCase() : '';
+        const keyCode = typeof event.keyCode === 'number' ? event.keyCode
+            : (typeof event.which === 'number' ? event.which : null);
+        if (key === 'p' || code === 'keyp' || keyCode === 80) return { direction: 'up', isCtrlNav: true };
+        if (key === 'n' || code === 'keyn' || keyCode === 78) return { direction: 'down', isCtrlNav: true };
+        if (key === 'b' || code === 'keyb' || keyCode === 66) return { direction: 'left', isCtrlNav: true };
+        if (key === 'f' || code === 'keyf' || keyCode === 70) return { direction: 'right', isCtrlNav: true };
+        return null;
+    }
+
+    handleCursorMove(direction) {
+        const active = typeof document !== 'undefined' ? document.activeElement : null;
+        if (this.overflowMenu && !this.overflowMenu.hidden) {
+            const inExportMenu = !!(this.exportMenu && !this.exportMenu.hidden && this.exportMenu.contains(active));
+            if (direction === 'right' && active === this.overflowButtons.get('export')) {
+                this.setExportMenuOpen(true, { focus: true });
+                return true;
+            }
+            if (direction === 'left' && inExportMenu) {
+                this.setExportMenuOpen(false, { focus: true });
+                return true;
+            }
+            if (direction === 'up' || direction === 'down') {
+                const items = this.getEnabledOverflowItems(inExportMenu ? this.exportMenu : this.overflowMenu);
+                const current = items.indexOf(active);
+                const index = current < 0
+                    ? (direction === 'up' ? -1 : 0)
+                    : (current + (direction === 'down' ? 1 : -1) + items.length) % items.length;
+                this.focusOverflowItem(index, items);
+            }
+            return true;
+        }
+        if (this.exportMenu && !this.exportMenu.hidden && this.isExportOnToolbarBar()) {
+            if (direction === 'up' || direction === 'down') {
+                const items = this.getEnabledOverflowItems(this.exportMenu);
+                const current = items.indexOf(active);
+                const index = current < 0
+                    ? (direction === 'up' ? -1 : 0)
+                    : (current + (direction === 'down' ? 1 : -1) + items.length) % items.length;
+                this.focusOverflowItem(index, items);
+            }
+            return true;
+        }
+        if ((direction === 'up' || direction === 'down') && active) {
+            if (active === this.overflowToggle && !this.overflowToggle.hidden) {
+                this.openOverflowMenu(false);
+                this.focusOverflowItem(direction === 'up' ? -1 : 0);
+                return true;
+            }
+            const exportButton = this.commandButtons.get('export');
+            if (exportButton && active === exportButton && !exportButton.hidden && !exportButton.disabled && this.exportMenu) {
+                this.closeOverflowMenu();
+                this.setExportMenuOpen(true);
+                this.focusOverflowItem(direction === 'up' ? -1 : 0, this.getEnabledOverflowItems(this.exportMenu));
+                return true;
+            }
+        }
+        return false;
     }
 
     createOverflowItem(command, label = '') {

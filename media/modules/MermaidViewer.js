@@ -5,8 +5,13 @@ let viewerId = 0;
 
 /** A modal canvas for inspecting a rendered Mermaid block without editing it. */
 export class MermaidViewer {
-    constructor(editor) {
+    constructor(editor, options = {}) {
         this.editor = editor;
+        this.isMacOption = typeof options.isMac === 'boolean' ? options.isMac : null;
+        this.shouldSuppressKeydownNav = typeof options.shouldSuppressKeydownNav === 'function'
+            ? options.shouldSuppressKeydownNav : null;
+        this.recordCtrlNavHandled = typeof options.recordCtrlNavHandled === 'function'
+            ? options.recordCtrlNavHandled : null;
         this.dialog = null;
         this.id = `mermaid-viewer-${++viewerId}`;
         editor.addEventListener('click', (event) => {
@@ -16,6 +21,46 @@ export class MermaidViewer {
             event.stopPropagation();
             this.open(button.closest('pre'));
         });
+    }
+
+    _isMacPlatform() {
+        if (this.isMacOption !== null) return this.isMacOption;
+        return typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || '');
+    }
+
+    _getPanDirection(event) {
+        if (!event || event.shiftKey || event.metaKey || event.altKey) return null;
+        if (!event.ctrlKey) {
+            const arrow = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }[event.key];
+            return arrow ? { direction: arrow, isCtrlNav: false } : null;
+        }
+        if (!this._isMacPlatform()) return null;
+        const key = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+        const code = typeof event.code === 'string' ? event.code.toLowerCase() : '';
+        const keyCode = typeof event.keyCode === 'number' ? event.keyCode
+            : (typeof event.which === 'number' ? event.which : null);
+        if (key === 'p' || code === 'keyp' || keyCode === 80) return { direction: 'up', isCtrlNav: true };
+        if (key === 'n' || code === 'keyn' || keyCode === 78) return { direction: 'down', isCtrlNav: true };
+        if (key === 'b' || code === 'keyb' || keyCode === 66) return { direction: 'left', isCtrlNav: true };
+        if (key === 'f' || code === 'keyf' || keyCode === 70) return { direction: 'right', isCtrlNav: true };
+        return null;
+    }
+
+    _pan(direction) {
+        if (!this.width) return false;
+        this.x += direction === 'left' ? 40 : direction === 'right' ? -40 : 0;
+        this.y += direction === 'up' ? 40 : direction === 'down' ? -40 : 0;
+        this.fitted = false;
+        this._applyTransform();
+        return true;
+    }
+
+    handleCursorMove(direction) {
+        if (!this.dialog) return false;
+        if (['up', 'down', 'left', 'right'].includes(direction)) {
+            this._pan(direction);
+        }
+        return true;
     }
 
     open(pre) {
@@ -98,18 +143,21 @@ export class MermaidViewer {
                 this.close();
                 return;
             }
+            const pan = this._getPanDirection(event);
+            if (pan) {
+                event.preventDefault();
+                if (pan.isCtrlNav && this.shouldSuppressKeydownNav?.(pan.direction)) return;
+                this._pan(pan.direction);
+                if (pan.isCtrlNav) this.recordCtrlNavHandled?.(pan.direction, false);
+                return;
+            }
             if (event.ctrlKey || event.metaKey || event.altKey) return;
             const key = event.key.toLowerCase();
             if (key === '+' || key === '=') this.zoomTo(this.scale * 1.25);
             else if (key === '-') this.zoomTo(this.scale / 1.25);
             else if (key === '0') this.zoomTo(1);
             else if (key === 'f') this.fit();
-            else if (key.startsWith('arrow') && this.width) {
-                this.x += key === 'arrowleft' ? 40 : key === 'arrowright' ? -40 : 0;
-                this.y += key === 'arrowup' ? 40 : key === 'arrowdown' ? -40 : 0;
-                this.fitted = false;
-                this._applyTransform();
-            } else return;
+            else return;
             event.preventDefault();
         });
         this.viewport.addEventListener('wheel', (event) => {

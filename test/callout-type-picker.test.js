@@ -1247,3 +1247,66 @@ for (const source of ['> :::note warn\n> Body\n> :::\n', '- > [!NOTE]\n  > Body\
         });
     }
 }
+
+test('callout type picker, format picker, and format button support Mac Ctrl+P/N/B/F and cursorMove', async () => {
+    const f = await fixture(':::note info\nBody\n:::\n', { surround: true });
+    try {
+        f.manager.isMacOption = true;
+        const recorded = [];
+        let suppress = null;
+        f.manager.shouldSuppressKeydownNav = dir => suppress === dir;
+        f.manager.recordCtrlNavHandled = (dir, fromCommand) => recorded.push({ dir, fromCommand });
+
+        // Open type picker on info -> move to warn with Ctrl+N, alert with Ctrl+N, back to warn with Ctrl+P and cursorMove.
+        assert.equal(f.manager.openTypePicker(f.title), true);
+        assert.equal(f.document.activeElement.getAttribute('data-callout-type'), 'info');
+        popupKey(f, 'n', { ctrlKey: true });
+        assert.equal(f.document.activeElement.getAttribute('data-callout-type'), 'warn');
+        assert.equal(f.manager.handleCursorMove('down'), true);
+        assert.equal(f.document.activeElement.getAttribute('data-callout-type'), 'alert');
+        assert.equal(f.manager.handleCursorMove('up'), true);
+        assert.equal(f.document.activeElement.getAttribute('data-callout-type'), 'warn');
+        popupKey(f, 'p', { ctrlKey: true });
+        assert.equal(f.document.activeElement.getAttribute('data-callout-type'), 'info');
+
+        // Suppressed keydown does not double-step after a host cursorMove.
+        suppress = 'up';
+        popupKey(f, 'p', { ctrlKey: true });
+        assert.equal(f.document.activeElement.getAttribute('data-callout-type'), 'info');
+        suppress = null;
+
+        // Non-Mac Ctrl+N does not move picker selection.
+        f.manager.isMacOption = false;
+        popupKey(f, 'n', { ctrlKey: true });
+        assert.equal(f.document.activeElement.getAttribute('data-callout-type'), 'info');
+        f.manager.isMacOption = true;
+
+        // Confirm warn via Enter and verify format picker navigation too.
+        popupKey(f, 'n', { ctrlKey: true });
+        popupKey(f, 'Enter');
+        assert.equal(f.block.getAttribute('data-mdw-callout-type'), 'warn');
+        const formatButton = f.block.querySelector('.mdw-callout-format-toggle');
+        assert.equal(f.manager.openFormatPicker(formatButton), true);
+        const firstDialect = f.document.activeElement.getAttribute('data-callout-dialect');
+        popupKey(f, 'n', { ctrlKey: true });
+        const secondDialect = f.document.activeElement.getAttribute('data-callout-dialect');
+        assert.notEqual(secondDialect, firstDialect);
+        assert.equal(f.manager.handleCursorMove('up'), true);
+        assert.equal(f.document.activeElement.getAttribute('data-callout-dialect'), firstDialect);
+        f.manager.closeTypePicker(true);
+
+        // Focused format button navigates with Ctrl+B/F/P/N and cursorMove.
+        assert.equal(f.document.activeElement, formatButton);
+        const ctrlB = new f.window.Event('keydown', { bubbles: true, cancelable: true });
+        Object.assign(ctrlB, { key: 'b', ctrlKey: true });
+        formatButton.dispatchEvent(ctrlB);
+        assert.equal(ctrlB.defaultPrevented, true);
+        assert.equal(f.manager.getSelectedTypeLabel(), f.title);
+
+        f.manager.focusFormatButton(f.block);
+        assert.equal(f.manager.handleCursorMove('down'), true);
+        assert.ok(f.block.querySelector('.mdw-callout-content').contains(f.range().startContainer));
+        assert.ok(recorded.some(entry => entry.dir === 'down' && entry.fromCommand === false));
+        assert.ok(recorded.some(entry => entry.dir === 'left' && entry.fromCommand === false));
+    } finally { f.restore(); }
+});

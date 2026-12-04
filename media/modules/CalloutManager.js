@@ -195,7 +195,13 @@ export class CalloutManager {
         this.cursorManager = options.cursorManager || null;
         this.moveToBlockGap = options.moveToBlockGap || null;
         this.deleteBlock = options.deleteBlock || null;
+        this.isMacOption = typeof options.isMac === 'boolean' ? options.isMac : null;
+        this.shouldSuppressKeydownNav = typeof options.shouldSuppressKeydownNav === 'function'
+            ? options.shouldSuppressKeydownNav : null;
+        this.recordCtrlNavHandled = typeof options.recordCtrlNavHandled === 'function'
+            ? options.recordCtrlNavHandled : null;
         this.typePicker = null;
+        this.pickerMoveOption = null;
         // Delegate handlers so controls restored by Undo/Redo remain usable.
         this.editor.addEventListener('mousedown', event => {
             if (elementOf(event.target)?.closest('.mdw-callout-format-toggle')) event.preventDefault();
@@ -203,11 +209,25 @@ export class CalloutManager {
         this.editor.addEventListener('keydown', event => {
             const button = elementOf(event.target)?.closest('.mdw-callout-format-toggle');
             if (!button || event.isComposing || event.keyCode === 229 || this.isComposing() ||
-                event.ctrlKey || event.metaKey || event.altKey) return;
-            const direction = { ArrowLeft: 'backward', ArrowRight: 'forward', ArrowUp: 'up', ArrowDown: 'down' }[event.key];
+                event.metaKey || event.altKey) return;
+            const nav = this.getNavDirection(event);
+            if (nav) {
+                if (nav.isCtrlNav && this.shouldSuppressKeydownNav?.(nav.navDirection)) {
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                    return;
+                }
+                if (this.handleTypeNavigation(this.selection, nav.direction)) {
+                    event.preventDefault();
+                    this.onNavigate();
+                    if (nav.isCtrlNav) this.recordCtrlNavHandled?.(nav.navDirection, false);
+                }
+                event.stopImmediatePropagation();
+                return;
+            }
+            if (event.ctrlKey) return;
             if (!event.shiftKey) {
-                if (direction && this.handleTypeNavigation(this.selection, direction)) event.preventDefault();
-                else if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.openFormatPicker(button); }
+                if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.openFormatPicker(button); }
                 else if (event.key === 'Escape') { event.preventDefault(); this.moveToBody(button.parentElement, this.selection); }
             }
             if (event.key === 'Tab') {
@@ -255,6 +275,53 @@ export class CalloutManager {
     get document() { return this.editor.ownerDocument; }
     get selection() { return this.document.defaultView.getSelection?.(); }
     getRange() { return this.selection?.rangeCount ? this.selection.getRangeAt(0) : null; }
+
+    isMacPlatform() {
+        if (this.isMacOption !== null) return this.isMacOption;
+        const nav = this.document.defaultView?.navigator || (typeof navigator !== 'undefined' ? navigator : null);
+        return /mac/i.test(nav?.platform || '');
+    }
+
+    getNavDirection(event) {
+        if (!event || event.shiftKey || event.metaKey || event.altKey) return null;
+        if (!event.ctrlKey) {
+            const arrow = {
+                ArrowUp: { direction: 'up', navDirection: 'up', isCtrlNav: false },
+                ArrowDown: { direction: 'down', navDirection: 'down', isCtrlNav: false },
+                ArrowLeft: { direction: 'backward', navDirection: 'left', isCtrlNav: false },
+                ArrowRight: { direction: 'forward', navDirection: 'right', isCtrlNav: false },
+            }[event.key];
+            return arrow || null;
+        }
+        if (!this.isMacPlatform()) return null;
+        const key = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+        const code = typeof event.code === 'string' ? event.code.toLowerCase() : '';
+        const keyCode = typeof event.keyCode === 'number' ? event.keyCode
+            : (typeof event.which === 'number' ? event.which : null);
+        if (key === 'p' || code === 'keyp' || keyCode === 80) return { direction: 'up', navDirection: 'up', isCtrlNav: true };
+        if (key === 'n' || code === 'keyn' || keyCode === 78) return { direction: 'down', navDirection: 'down', isCtrlNav: true };
+        if (key === 'b' || code === 'keyb' || keyCode === 66) return { direction: 'backward', navDirection: 'left', isCtrlNav: true };
+        if (key === 'f' || code === 'keyf' || keyCode === 70) return { direction: 'forward', navDirection: 'right', isCtrlNav: true };
+        return null;
+    }
+
+    handleCursorMove(direction) {
+        if (this.typePicker) {
+            if (direction === 'up' || direction === 'down') {
+                this.pickerMoveOption?.(direction === 'down' ? 1 : -1);
+            }
+            return true;
+        }
+        const button = this.getFocusedFormatButton();
+        if (button) {
+            const mapped = { up: 'up', down: 'down', left: 'backward', right: 'forward' }[direction];
+            if (mapped && this.handleTypeNavigation(this.selection, mapped)) {
+                this.onNavigate();
+            }
+            return true;
+        }
+        return false;
+    }
 
     getTypeBlock(node) {
         const block = elementOf(node)?.closest('[data-mdw-callout="true"]');
@@ -422,16 +489,32 @@ export class CalloutManager {
             option.addEventListener('mousemove', () => { if (!disabled) activateOption(index, true); });
             picker.appendChild(option);
         });
+        this.pickerMoveOption = (delta) => {
+            const options = Array.from(picker.children).filter(option => !option.disabled);
+            if (!options.length) return;
+            const focused = options.indexOf(this.document.activeElement);
+            const current = focused < 0 ? options.indexOf(picker.children[this.pickerIndex]) : focused;
+            const index = (Math.max(0, current) + delta + options.length) % options.length;
+            activateOption(Array.from(picker.children).indexOf(options[index]), true);
+        };
         this.pickerKeydown = event => {
             if (event.isComposing || event.keyCode === 229) return;
             const options = Array.from(picker.children).filter(option => !option.disabled);
             const focused = options.indexOf(this.document.activeElement), current = focused < 0 ? options.indexOf(picker.children[this.pickerIndex]) : focused;
+            const nav = this.getNavDirection(event);
             if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); this.closeTypePicker(true); }
-            else if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+            else if (nav && (nav.navDirection === 'up' || nav.navDirection === 'down')) {
                 event.preventDefault(); event.stopPropagation();
-                const index = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
-                    : (Math.max(0, current) + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
-                activateOption(Array.from(picker.children).indexOf(options[index]), true);
+                if (nav.isCtrlNav && this.shouldSuppressKeydownNav?.(nav.navDirection)) return;
+                this.pickerMoveOption(nav.navDirection === 'down' ? 1 : -1);
+                if (nav.isCtrlNav) this.recordCtrlNavHandled?.(nav.navDirection, false);
+            } else if (nav && nav.isCtrlNav) {
+                event.preventDefault(); event.stopPropagation();
+                this.recordCtrlNavHandled?.(nav.navDirection, false);
+            } else if (event.key === 'Home' || event.key === 'End') {
+                event.preventDefault(); event.stopPropagation();
+                const index = event.key === 'Home' ? 0 : options.length - 1;
+                if (options[index]) activateOption(Array.from(picker.children).indexOf(options[index]), true);
             } else if (event.key === 'Enter' || event.key === ' ') {
                 event.preventDefault(); event.stopPropagation();
                 const option = options[Math.max(0, current)];
@@ -468,7 +551,7 @@ export class CalloutManager {
         if (!this.typePicker) return false;
         const title = this.pickerTitle;
         const kind = this.pickerKind;
-        this.typePicker.remove(); this.typePicker = null; this.pickerTitle = null; this.pickerKeydown = null; this.pickerKind = null;
+        this.typePicker.remove(); this.typePicker = null; this.pickerTitle = null; this.pickerKeydown = null; this.pickerMoveOption = null; this.pickerKind = null;
         if (restoreSelection && this.editor.contains(title)) {
             if (kind === 'format') this.focusFormatButton(title); else this.selectTypeLabel(title);
         }

@@ -17,6 +17,7 @@ h2 { font-size: 1.5em; border-bottom: 1px solid #e5e7eb; padding-bottom: .2em; }
 h3 { font-size: 1.25em; } h4 { font-size: 1.1em; }
 main > :first-child { margin-top: 0; }
 p, ul, ol, blockquote, pre, table, .mdw-callout { margin: 0 0 .9em; }
+p[data-mdw-blankline] { margin: 0; }
 p, li { widows: 3; orphans: 3; }
 ul, ol { padding-left: 1.8em; } li > p { margin-bottom: .35em; } li > ul, li > ol { margin-bottom: .25em; }
 input[type=checkbox] { width: .9em; height: .9em; vertical-align: -.05em; accent-color: #57606a; }

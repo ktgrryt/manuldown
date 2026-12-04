@@ -471,3 +471,38 @@ test('saving edited callouts beside deeply indented code finishes in a bounded p
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, 'saved');
 });
+
+test('blank lines after callouts match ordinary blocks without multiplying on reopen or edit', () => {
+    for (const block of [
+        '> [!NOTE]\n> Original.',
+        ':::message\nOriginal.\n:::',
+        '!!! note\n    Original.',
+    ]) {
+        for (const [separator, expectedBlanks] of [
+            ['\n\n', 0],
+            ['\n\n\n', 1],
+            ['\n\n\n\n', 2],
+            ['\n \n', 0],
+            ['\n \n\n', 1],
+        ]) {
+            const source = `${block}${separator}Following.\n`;
+            const editor = dom(render(source));
+            assert.equal(
+                editor.querySelectorAll('p[data-mdw-blankline="true"]').length,
+                expectedBlanks,
+                `${JSON.stringify(source)}\n${editor.innerHTML}`
+            );
+            assert.equal(save(editor.innerHTML, source), source);
+        }
+
+        const crlfSource = `${block.replace(/\n/g, '\r\n')}\r\n\r\n\r\nFollowing.\r\n`;
+        assert.equal(dom(render(crlfSource)).querySelectorAll('p[data-mdw-blankline="true"]').length, 1);
+
+        const twoBlankSource = `${block}\n\n\nFollowing.\n`;
+        const editor = dom(render(twoBlankSource));
+        editor.querySelector('.mdw-callout-content p').textContent = 'Edited.';
+        const saved = save(editor.innerHTML, twoBlankSource);
+        assert.equal(saved, twoBlankSource.replace('Original.', 'Edited.'));
+        assert.equal(dom(render(saved)).querySelectorAll('p[data-mdw-blankline="true"]').length, 1);
+    }
+});

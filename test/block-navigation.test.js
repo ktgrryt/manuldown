@@ -456,12 +456,14 @@ function loadCheckboxNavigation(fixture, nativeTopLine = true) {
     return new Function('editor', 'domUtils', 'cursorManager', 'footnoteManager', 'codeBlockGapManager', 'nativeTopLine', `
         const isMac = true;
         const inlineTocManager = { handleKeyDown: () => false };
+        const mathManager = { handleKeydown: () => false, normalizeCaret: () => false };
         const searchCloseSelection = null;
         let lastCaretIntentSource = 'pointer';
         const lastPointerCaretIntentTs = Date.now();
         const pointerAdjustWindowMs = 450;
         const recordedDirections = [];
         const tableManager = {
+            handleKeydown: () => false,
             handleArrowKeydown: () => false,
             handleCtrlNavKeydown: () => true,
             handleLineBoundaryKeydown: () => false,
@@ -490,6 +492,11 @@ function loadCheckboxNavigation(fixture, nativeTopLine = true) {
             const sidePanelSwitcher = { handleCursorMove: () => false };
             const transcriptPanel = { handleCursorMove: () => false };
             const backlinksPanel = { handleCursorMove: () => false };
+            const mermaidViewer = { handleCursorMove: () => false };
+            const calloutManager = { handleCursorMove: () => false };
+            const toolbarManager = { handleCursorMove: () => false };
+            const handleLinkPopoverCursorMove = () => false;
+            const handleTocResizerCursorMove = () => false;
             const codeBlockManager = { handleCursorMove: () => false };
             const shouldSuppressCommandNav = () => false;
             const moveSlashCommandSelection = () => false;

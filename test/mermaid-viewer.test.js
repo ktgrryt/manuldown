@@ -249,6 +249,26 @@ test('reopening resets the view and only one modal remains; removed blocks close
     assert.equal(f.focused, f.editor);
 });
 
+test('Mermaid viewer pans with macOS Emacs Ctrl+P/N/B/F and host cursorMove', async t => {
+    const f = await fixture(t);
+    f.viewer.isMacOption = true;
+    f.open();
+    f.key('0');
+    const { x, y } = f.viewer;
+    f.dispatch(f.viewer.dialog, 'keydown', { key: 'b', ctrlKey: true });
+    assert.equal(f.viewer.x, x + 40);
+    f.dispatch(f.viewer.dialog, 'keydown', { key: 'f', ctrlKey: true });
+    assert.equal(f.viewer.x, x);
+    f.dispatch(f.viewer.dialog, 'keydown', { key: 'p', ctrlKey: true });
+    assert.equal(f.viewer.y, y + 40);
+    f.dispatch(f.viewer.dialog, 'keydown', { key: 'n', ctrlKey: true });
+    assert.equal(f.viewer.y, y);
+    assert.equal(f.viewer.handleCursorMove('up'), true);
+    assert.equal(f.viewer.y, y + 40);
+    assert.equal(f.viewer.handleCursorMove('right'), true);
+    assert.equal(f.viewer.x, x - 40);
+});
+
 test('source view and mixed-case Mermaid language open the same diagram; changing language closes it', async t => {
     const f = await fixture(t);
     f.pre.querySelector('code').className = 'language-Mermaid';
@@ -318,4 +338,27 @@ test('HTML code block preview CSP always restricts img-src to data: even when al
     f.manager._renderHtmlPreview(htmlPre, htmlCode);
     assert.match(frame.getAttribute('srcdoc'), /img-src data:;/);
     assert.doesNotMatch(frame.getAttribute('srcdoc'), /https?:/);
+});
+
+test('Mermaid viewer supports Mac Ctrl+P/N/B/F and host cursorMove panning', async t => {
+    const f = await fixture(t);
+    f.viewer.isMacOption = true;
+    f.open();
+    f.key('0');
+    const startX = f.viewer.x;
+    const startY = f.viewer.y;
+
+    const ctrlB = f.dispatch(f.viewer.dialog, 'keydown', { key: 'b', ctrlKey: true });
+    assert.equal(ctrlB.defaultPrevented, true);
+    assert.equal(f.viewer.x, startX + 40);
+
+    assert.equal(f.viewer.handleCursorMove('right'), true);
+    assert.equal(f.viewer.x, startX);
+
+    const ctrlN = f.dispatch(f.viewer.dialog, 'keydown', { key: 'n', ctrlKey: true });
+    assert.equal(ctrlN.defaultPrevented, true);
+    assert.equal(f.viewer.y, startY - 40);
+
+    assert.equal(f.viewer.handleCursorMove('up'), true);
+    assert.equal(f.viewer.y, startY);
 });

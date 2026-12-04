@@ -213,3 +213,63 @@ test('PDF capture fails instead of exporting an unfinished composition', async (
         createSnapshot: () => assert.fail('Do not serialize composing text'), timeoutMs: 1,
     }), /Finish the current edit/);
 });
+
+test('PDF export preserves exact blank lines after callouts and TOC without extra blank-line margins', async () => {
+    const twoBlankContent = await prepare('> [!NOTE]\n> Callout body.\n\n\nFollowing.\n');
+    const twoBlankRoot = createWindow(`<main>${twoBlankContent.html}</main>`).document.querySelector('main');
+    assert.equal(twoBlankRoot.querySelectorAll('p[data-mdw-blankline="true"]').length, 1);
+
+    const spacedBlankContent = await prepare(
+        ':::message\nCallout body.\n:::\n \nFollowing.\n\n<!-- manuldown:toc -->\n- [A](#a)\n<!-- /manuldown:toc -->\n \nAfter TOC.\n'
+    );
+    const spacedBlankRoot = createWindow(`<main>${spacedBlankContent.html}</main>`).document.querySelector('main');
+    assert.equal(spacedBlankRoot.querySelectorAll('p[data-mdw-blankline="true"]').length, 0);
+
+    const page = await buildPdfPage(path.join(__dirname, '..', 'media'), twoBlankContent.html, 'Callout spacing',
+        normalizePdfLayout({}), []);
+    assert.match(page, /p\[data-mdw-blankline\]\s*\{\s*margin:\s*0;\s*\}/);
+});
+
+const thumbnailsModule = import(`data:text/javascript;base64,${Buffer.from(fs.readFileSync(
+    path.join(__dirname, '../media/modules/PdfThumbnails.js'), 'utf8')).toString('base64')}`);
+
+test('PDF thumbnails navigate pages with macOS Emacs Ctrl+N / Ctrl+P as well as arrows', async () => {
+    const { PdfThumbnails } = await thumbnailsModule;
+    const win = createWindow('<div id="thumbs"></div>');
+    const container = win.document.getElementById('thumbs');
+    const navigated = [];
+    const focused = [];
+    const thumbs = new PdfThumbnails(container, { navigate: page => navigated.push(page), pageCanvas: () => null });
+    thumbs.buttons = [1, 2, 3].map(page => {
+        const button = win.document.createElement('button');
+        button.className = 'pdf-thumbnail';
+        button.dataset = { page: String(page) };
+        Object.defineProperty(button, 'focus', { value: () => focused.push(page) });
+        container.appendChild(button);
+        return button;
+    });
+
+    const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { platform: 'MacIntel' } });
+    try {
+        const send = (button, props) => {
+            const event = win.document.createEvent('Event');
+            event.initEvent('keydown', true, true);
+            Object.assign(event, props);
+            button.dispatchEvent(event);
+            return event;
+        };
+        const ctrlN = send(thumbs.buttons[0], { key: 'n', ctrlKey: true });
+        assert.equal(ctrlN.defaultPrevented, true);
+        assert.deepEqual(navigated, [2]);
+        assert.deepEqual(focused, [2]);
+
+        const ctrlP = send(thumbs.buttons[1], { key: 'p', ctrlKey: true });
+        assert.equal(ctrlP.defaultPrevented, true);
+        assert.deepEqual(navigated, [2, 1]);
+        assert.deepEqual(focused, [2, 1]);
+    } finally {
+        if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+        else delete globalThis.navigator;
+    }
+});

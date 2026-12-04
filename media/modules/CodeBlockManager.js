@@ -1707,6 +1707,9 @@ export class CodeBlockManager {
         }
 
         const langLabel = active.closest?.('.code-block-language');
+        if (langLabel && langLabel.classList.contains('editing')) {
+            return langLabel.__handleCursorMove?.(direction) || 'handled';
+        }
         if (langLabel && !langLabel.classList.contains('editing') && !pre.hasAttribute('data-mdw-front-matter')) {
             if (direction === 'right') {
                 if (this.focusCodeBlockAction(pre)) return 'handled';
@@ -1997,6 +2000,7 @@ export class CodeBlockManager {
                 }
 
                 editingInput = null;
+                delete langLabel.__handleCursorMove;
                 langLabel.classList.remove('editing');
                 hideSuggestions();
                 langLabel.textContent = newLang;
@@ -2010,41 +2014,72 @@ export class CodeBlockManager {
                 }
             };
 
+            const moveLanguageSuggestion = (delta) => {
+                const suggestions = suggestionBox.querySelectorAll('.language-suggestion-item');
+                if (!suggestions.length) return;
+                setLanguageSuggestionKeyboardNavigationActive(true);
+                selectedIndex = (selectedIndex + delta + suggestions.length) % suggestions.length;
+                suggestions.forEach((item, idx) => {
+                    item.classList.toggle('selected', idx === selectedIndex);
+                });
+                suggestions[selectedIndex].scrollIntoView?.({ block: 'nearest' });
+            };
+
+            const moveEditingInputCaret = (delta) => {
+                if (!editingInput || typeof editingInput.setSelectionRange !== 'function') return;
+                const valueLength = editingInput.value.length;
+                const start = editingInput.selectionStart ?? 0;
+                const end = editingInput.selectionEnd ?? start;
+                const next = delta > 0
+                    ? Math.min(valueLength, (start !== end ? end : end + 1))
+                    : Math.max(0, (start !== end ? start : start - 1));
+                editingInput.setSelectionRange(next, next);
+            };
+
+            langLabel.__handleCursorMove = (direction) => {
+                if (direction === 'up' || direction === 'down') {
+                    moveLanguageSuggestion(direction === 'down' ? 1 : -1);
+                } else if (direction === 'right') {
+                    moveEditingInputCaret(1);
+                } else if (direction === 'left') {
+                    moveEditingInputCaret(-1);
+                }
+                return 'handled';
+            };
+
             // EnterとEscapeキーを処理
             handleKeydown = (e) => {
                 const suggestions = suggestionBox.querySelectorAll('.language-suggestion-item');
-                const hasSuggestions = suggestions.length > 0;
-                const moveSelection = (delta) => {
-                    if (!hasSuggestions) return;
-                    setLanguageSuggestionKeyboardNavigationActive(true);
-                    selectedIndex = (selectedIndex + delta + suggestions.length) % suggestions.length;
-                    suggestions.forEach((item, idx) => {
-                        item.classList.toggle('selected', idx === selectedIndex);
-                    });
-                    suggestions[selectedIndex].scrollIntoView({ block: 'nearest' });
-                };
-                
+                const key = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+                const isMacCtrlNav = this._isMacPlatform() && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+
                 if (e.key === 'ArrowDown') {
                     e.preventDefault();
                     e.stopPropagation();
-                    moveSelection(1);
+                    moveLanguageSuggestion(1);
                 } else if (e.key === 'ArrowUp') {
                     e.preventDefault();
                     e.stopPropagation();
-                    moveSelection(-1);
+                    moveLanguageSuggestion(-1);
                 } else if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
                     e.preventDefault();
                     e.stopPropagation();
                     const delta = e.shiftKey ? -1 : 1;
-                    moveSelection(delta);
-                } else if (this._isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'n') {
+                    moveLanguageSuggestion(delta);
+                } else if (isMacCtrlNav && (key === 'n' || key === 'p')) {
+                    const dir = key === 'n' ? 'down' : 'up';
                     e.preventDefault();
                     e.stopPropagation();
-                    moveSelection(1);
-                } else if (this._isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p') {
+                    if (this.shouldSuppressKeydownNav?.(dir)) return;
+                    moveLanguageSuggestion(dir === 'down' ? 1 : -1);
+                    this.recordCtrlNavHandled?.(dir, false);
+                } else if (isMacCtrlNav && (key === 'f' || key === 'b')) {
+                    const dir = key === 'f' ? 'right' : 'left';
                     e.preventDefault();
                     e.stopPropagation();
-                    moveSelection(-1);
+                    if (this.shouldSuppressKeydownNav?.(dir)) return;
+                    moveEditingInputCaret(dir === 'right' ? 1 : -1);
+                    this.recordCtrlNavHandled?.(dir, false);
                 } else if (
                     isPlainTextEditKey(e) ||
                     e.key === 'Backspace' ||
@@ -2055,7 +2090,7 @@ export class CodeBlockManager {
                     e.key === 'End'
                 ) {
                     e.stopPropagation();
-                } else if (this._isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'h') {
+                } else if (isMacCtrlNav && key === 'h') {
                     e.preventDefault();
                     e.stopPropagation();
                     if (editingInput) {

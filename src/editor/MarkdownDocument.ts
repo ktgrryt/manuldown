@@ -1223,13 +1223,15 @@ export class MarkdownDocument {
         // Extract only lexer-confirmed blocks before whitespace/list markers
         // are inserted. Their original delimiters and body remain trustworthy
         // source, and body rendering uses the ordinary document pipeline.
+        const markerAfterSeparator = (after: string): string =>
+            /^[ \t]*\r?\n/.test(after) ? '\n' : '\n\n';
         for (const range of calloutRanges(protectedMarkdown).reverse()) {
             const source = protectedMarkdown.slice(range.start, range.end);
             const marker = addProtectedBlock(source, (this.footnoteContext?.calloutDepth ?? 0) >= MAX_CALLOUT_DEPTH
                 ? 'callout-source' : 'callout');
             const before = protectedMarkdown.slice(0, range.start);
             const after = protectedMarkdown.slice(range.end);
-            protectedMarkdown = before + (endsWithBlankLine(before) ? '' : '\n') + marker + '\n\n' + after;
+            protectedMarkdown = before + (endsWithBlankLine(before) ? '' : '\n') + marker + markerAfterSeparator(after) + after;
         }
 
         // Comment-delimited live TOCs remain one source block. The lexer-based
@@ -1239,8 +1241,7 @@ export class MarkdownDocument {
             const marker = addProtectedBlock(source, 'toc');
             const before = protectedMarkdown.slice(0, range.start);
             const after = protectedMarkdown.slice(range.end);
-            const separator = after.startsWith('\n') || after.startsWith('\r\n') ? '\n' : '\n\n';
-            protectedMarkdown = before + (endsWithBlankLine(before) ? '' : '\n') + marker + separator + after;
+            protectedMarkdown = before + (endsWithBlankLine(before) ? '' : '\n') + marker + markerAfterSeparator(after) + after;
         }
 
         // Extract definitions before Marked parses reference-style links. Their

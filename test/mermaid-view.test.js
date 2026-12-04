@@ -750,3 +750,32 @@ test('Front Matter copy button exits into code without selecting the non-editabl
     assert.equal(f.pre.querySelector('code').contains(f.range.startContainer), true);
     assert.equal(label.getAttribute('data-front-matter-label'), 'true');
 });
+
+test('editing a code block language label handles host cursorMove for suggestion navigation and caret stepping', async t => {
+    const f = await fixture(t, '<pre><code class="language-javascript">const x = 1;\n</code></pre>');
+    const label = f.pre.querySelector('.code-block-language');
+    const input = label.__startEditing();
+    assert.ok(input);
+    let caret = [0, 0];
+    input.setSelectionRange = (start, end) => {
+        caret = [start, end];
+        input.selectionStart = start;
+        input.selectionEnd = end;
+    };
+    input.setSelectionRange(0, 0);
+    input.value = 'ja';
+    f.dispatch(input, 'input');
+
+    const items = Array.from(f.document.querySelectorAll('.language-suggestion-item'));
+    assert.ok(items.length >= 2);
+    assert.equal(items[0].classList.contains('selected'), true);
+    assert.equal(f.manager.handleCursorMove('down'), 'handled');
+    assert.equal(items[1].classList.contains('selected'), true);
+    assert.equal(f.manager.handleCursorMove('up'), 'handled');
+    assert.equal(items[0].classList.contains('selected'), true);
+
+    assert.equal(f.manager.handleCursorMove('right'), 'handled');
+    assert.deepEqual(caret, [1, 1]);
+    assert.equal(f.manager.handleCursorMove('left'), 'handled');
+    assert.deepEqual(caret, [0, 0]);
+});

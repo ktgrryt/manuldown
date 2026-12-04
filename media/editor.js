@@ -1808,7 +1808,11 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         recordCtrlNavHandled: (direction, fromCommand) => recordCtrlNavHandled(direction, fromCommand),
         beforeChange: () => { typingUndoGroup.break(); stateManager.saveState(); }
     });
-    new MermaidViewer(editor);
+    const mermaidViewer = new MermaidViewer(editor, {
+        isMac,
+        shouldSuppressKeydownNav: (direction) => shouldSuppressKeydownNav(direction),
+        recordCtrlNavHandled: (direction, fromCommand) => recordCtrlNavHandled(direction, fromCommand),
+    });
     const tocManager = new TableOfContentsManager(editor, tocContainer, tocContent, tocEmpty, {
         enabled: settingsState.tocEnabled,
         scrollDuration: TOC_SCROLL_DURATION_MS
@@ -2043,6 +2047,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
     const footnoteManager = new FootnoteManager(editor, stateManager, { onChange: () => notifyChange() });
     const calloutManager = new CalloutManager(editor, {
         cursorManager,
+        isMac,
+        shouldSuppressKeydownNav: (direction) => shouldSuppressKeydownNav(direction),
+        recordCtrlNavHandled: (direction, fromCommand) => recordCtrlNavHandled(direction, fromCommand),
         moveToBlockGap: (block, direction, selection, allowLabelSelection) =>
             codeBlockGapManager.moveToGap(block, direction, selection, allowLabelSelection),
         deleteBlock: (block, selection) => deleteCodeBlock(block, selection),
@@ -2095,6 +2102,8 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
     });
     const toolbarManager = new ToolbarManager(editor, stateManager, {
         isMac,
+        shouldSuppressKeydownNav: (direction) => shouldSuppressKeydownNav(direction),
+        recordCtrlNavHandled: (direction, fromCommand) => recordCtrlNavHandled(direction, fromCommand),
         toolbarItems: settingsState.toolbarItems,
         onFormatSelectedCells: (command) => tableManager.formatSelectedCells(command),
         getSelectedCellFormatState: (command) => tableManager.getSelectedCellFormatState(command),
@@ -17873,7 +17882,13 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
 
         if (navDirection && (inlineTocManager.handleKeyDown(e) ||
             (typeof opaqueSourceManager !== 'undefined' && opaqueSourceManager.handleKeyDown(e)) ||
-            footnoteManager.handleKeydown(e, isMac))) {
+            footnoteManager.handleKeydown(e, isMac) ||
+            (typeof mathManager !== 'undefined' && mathManager.handleKeydown(e, isMac)))) {
+            recordCtrlNavHandled(navDirection, fromCommand);
+            return true;
+        }
+
+        if (fromCommand && navDirection && typeof tableManager !== 'undefined' && tableManager.handleKeydown?.(e)) {
             recordCtrlNavHandled(navDirection, fromCommand);
             return true;
         }
@@ -19139,6 +19154,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         handleLineBoundaryKeydown(e);
     }
 
+    let handleLinkPopoverCursorMove = () => false;
+    let handleTocResizerCursorMove = () => false;
+
     // エディタのセットアップ
     function setupEditor() {
         setupImageRemovalSyncObserver();
@@ -19439,32 +19457,51 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             });
             window.addEventListener('blur', () => stopTocResize(true));
 
+            const stepTocResizer = (direction, step = 12) => {
+                if (!isTocVisible()) return false;
+                const delta = direction === 'left' ? step : direction === 'right' ? -step : 0;
+                if (!delta) return false;
+                hideImageResizeOverlay();
+                clearImageSelectionForLayoutResize();
+                // Step from the rendered width, which a narrow editor shrinks.
+                if (setTocPanelWidthFromUser(getRenderedTocPanelWidth() + delta)) {
+                    savePanelLayout(true);
+                }
+                return true;
+            };
+
+            handleTocResizerCursorMove = (direction) => {
+                if (document.activeElement !== tocResizer) return false;
+                if (direction === 'left' || direction === 'right') {
+                    stepTocResizer(direction, 12);
+                    return true;
+                }
+                return false;
+            };
+
             tocResizer.addEventListener('keydown', (e) => {
                 if (!isTocVisible()) return;
                 const step = e.shiftKey ? 24 : 12;
-                const key = e.key;
-                let delta = 0;
+                const key = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+                const isMacCtrlHorizontal = isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
+                    (key === 'b' || key === 'f');
+                let direction = null;
 
-                if (key === 'ArrowLeft') {
-                    delta = step;
-                } else if (key === 'ArrowRight') {
-                    delta = -step;
+                if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'ArrowLeft') {
+                    direction = 'left';
+                } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'ArrowRight') {
+                    direction = 'right';
+                } else if (isMacCtrlHorizontal) {
+                    direction = key === 'b' ? 'left' : 'right';
                 } else {
                     return;
                 }
 
-                hideImageResizeOverlay();
-                clearImageSelectionForLayoutResize();
-                // Step from the rendered width, which a narrow editor shrinks.
-                if (!setTocPanelWidthFromUser(getRenderedTocPanelWidth() + delta)) {
-                    e.preventDefault();
-                    return;
-                }
-
-                savePanelLayout(true);
-
                 e.preventDefault();
                 e.stopPropagation();
+                if (isMacCtrlHorizontal && shouldSuppressKeydownNav(direction)) return;
+                stepTocResizer(direction, step);
+                if (isMacCtrlHorizontal) recordCtrlNavHandled(direction, false);
             });
         }
 
@@ -24066,10 +24103,17 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             input.addEventListener('keydown', (event) => {
                 if (isLinkInputImeInteraction(event, input)) return;
                 if (!areLinkSuggestionsVisible()) return;
-                if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                const key = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+                const isMacCtrlVertical = isMac && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
+                    (key === 'n' || key === 'p');
+                if ((!event.ctrlKey && !event.metaKey && !event.altKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) ||
+                    isMacCtrlVertical) {
+                    const direction = (event.key === 'ArrowDown' || (isMacCtrlVertical && key === 'n')) ? 'down' : 'up';
                     event.preventDefault();
                     event.stopPropagation();
-                    moveActiveLinkSuggestion(event.key === 'ArrowDown' ? 1 : -1);
+                    if (isMacCtrlVertical && shouldSuppressKeydownNav(direction)) return;
+                    moveActiveLinkSuggestion(direction === 'down' ? 1 : -1);
+                    if (isMacCtrlVertical) recordCtrlNavHandled(direction, false);
                 } else if (event.key === 'Enter' && !event.isComposing) {
                     event.preventDefault();
                     event.stopPropagation();
@@ -25746,11 +25790,12 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 } else if (e.key === 'Escape') {
                     e.preventDefault();
                     hideLinkPopover();
-                } else if (isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key === 'f') {
+                } else if (isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
                     // Ctrl+F: カーソルを1文字前に進める（macOS Emacsスタイル）
                     if (input && document.activeElement === input) {
                         e.preventDefault();
                         e.stopPropagation();
+                        if (shouldSuppressKeydownNav('right')) return;
                         recordCtrlNavHandled('right', false);
                         const pos = input.selectionStart;
                         if (pos < input.value.length) {
@@ -25760,6 +25805,29 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 }
             }
         });
+
+        handleLinkPopoverCursorMove = (direction) => {
+            if (!linkPopover || linkPopover.style.display === 'none') return false;
+            const input = linkPopover.querySelector('.link-popover-input');
+            if (!input || document.activeElement !== input) return false;
+            if ((direction === 'up' || direction === 'down') && areLinkSuggestionsVisible()) {
+                moveActiveLinkSuggestion(direction === 'down' ? 1 : -1);
+                return true;
+            }
+            if (direction === 'right') {
+                const end = input.selectionEnd ?? input.value.length;
+                const next = Math.min(input.value.length, (input.selectionStart !== end ? end : end + 1));
+                input.setSelectionRange(next, next);
+                return true;
+            }
+            if (direction === 'left') {
+                const start = input.selectionStart ?? 0;
+                const next = Math.max(0, (start !== input.selectionEnd ? start : start - 1));
+                input.setSelectionRange(next, next);
+                return true;
+            }
+            return true;
+        };
 
         // 水平線の選択状態を視覚的に反映 & チェックボックス付近のカーソル補正
         let isCorrectingCheckboxCursor = false;
@@ -26593,6 +26661,19 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 if (sidePanelSwitcher.handleCursorMove(message.direction)) break;
                 if (transcriptPanel.handleCursorMove(message.direction)) break;
                 if (backlinksPanel.handleCursorMove(message.direction)) break;
+                if (shouldSuppressCommandNav(message.direction)) {
+                    break;
+                }
+                if (
+                    mermaidViewer.handleCursorMove(message.direction) ||
+                    calloutManager.handleCursorMove(message.direction) ||
+                    toolbarManager.handleCursorMove(message.direction) ||
+                    handleLinkPopoverCursorMove(message.direction) ||
+                    handleTocResizerCursorMove(message.direction)
+                ) {
+                    recordCtrlNavHandled(message.direction, true);
+                    break;
+                }
                 if (
                     document.activeElement &&
                     !editor.contains(document.activeElement) &&
@@ -26601,9 +26682,6 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                     break;
                 }
                 lastCaretIntentSource = 'keyboard';
-                if (shouldSuppressCommandNav(message.direction)) {
-                    break;
-                }
                 if (codeBlockManager.handleCursorMove?.(message.direction) === 'handled') {
                     recordCtrlNavHandled(message.direction, true);
                     break;

@@ -88,9 +88,15 @@ export class PdfThumbnails {
 
     onKeyDown(event) {
         const button = event.target.closest('.pdf-thumbnail');
-        if (!button || event.altKey || event.ctrlKey || event.metaKey) return;
+        if (!button || event.altKey || event.metaKey) return;
         const number = Number(button.dataset.page);
-        const next = { ArrowUp: number - 1, ArrowDown: number + 1, Home: 1, End: this.buttons.length }[event.key];
+        const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || '');
+        const key = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+        const isCtrlVertical = isMac && event.ctrlKey && !event.shiftKey && (key === 'p' || key === 'n');
+        if (event.ctrlKey && !isCtrlVertical) return;
+        const next = isCtrlVertical
+            ? (key === 'p' ? number - 1 : number + 1)
+            : { ArrowUp: number - 1, ArrowDown: number + 1, Home: 1, End: this.buttons.length }[event.key];
         if (next === undefined) return;
         event.preventDefault();
         const target = Math.max(1, Math.min(this.buttons.length, next));

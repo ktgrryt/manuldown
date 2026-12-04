@@ -498,3 +498,83 @@ test('Backlinks defaults to the ellipsis menu, supports toolbar and hidden place
     assert.ok(!f.visible().includes('backlinks'));
     assert.deepEqual(f.overflow(), []);
 });
+
+test('overflow and export menus support Mac Ctrl+P/N/B/F and host cursorMove navigation', async t => {
+    const f = await fixture(t, 2000, { withExport: true, withBacklinks: true, toolbarItems: toolbarItemDefaults });
+    f.manager.isMacOption = true;
+    const keydown = (target, key, extra = {}) => {
+        const e = f.editor.ownerDocument.createEvent('Event');
+        e.initEvent('keydown', true, true);
+        Object.assign(e, { key, ...extra });
+        target.dispatchEvent(e);
+        return e;
+    };
+
+    f.focus(f.manager.overflowToggle);
+    assert.equal(keydown(f.manager.overflowToggle, 'n', { ctrlKey: true }).defaultPrevented, true);
+    assert.equal(f.manager.overflowMenu.hidden, false);
+    const firstItem = f.focused;
+    assert.equal(keydown(firstItem, 'n', { ctrlKey: true }).defaultPrevented, true);
+    const secondItem = f.focused;
+    assert.notEqual(secondItem, firstItem);
+    assert.equal(f.manager.handleCursorMove('up'), true);
+    assert.equal(f.focused, firstItem);
+
+    // Move to Export item and open/close submenu via Ctrl+F / Ctrl+B and cursorMove.
+    const exportItem = f.manager.overflowButtons.get('export');
+    f.focus(exportItem);
+    assert.equal(f.manager.handleCursorMove('right'), true);
+    assert.equal(f.manager.exportMenu.hidden, false);
+    const firstExport = f.focused;
+    assert.equal(keydown(firstExport, 'n', { ctrlKey: true }).defaultPrevented, true);
+    assert.notEqual(f.focused, firstExport);
+    assert.equal(f.manager.handleCursorMove('up'), true);
+    assert.equal(f.focused, firstExport);
+    assert.equal(keydown(firstExport, 'b', { ctrlKey: true }).defaultPrevented, true);
+    assert.equal(f.manager.exportMenu.hidden, true);
+    assert.equal(f.focused, exportItem);
+});
+
+test('toolbar overflow and export menus support macOS Emacs Ctrl+P/N/B/F and host cursorMove', async t => {
+    const f = await fixture(t, 2000, { withExport: true, withCleanupImages: true, withBacklinks: true, toolbarItems: toolbarItemDefaults });
+    f.manager.isMacOption = true;
+    const ctrlKeyEvent = (target, key) => {
+        const e = f.manager.editor.ownerDocument.createEvent('Event');
+        e.initEvent('keydown', true, true);
+        e.key = key;
+        e.ctrlKey = true;
+        target.dispatchEvent(e);
+        return e;
+    };
+
+    // Open overflow menu from toggle with Ctrl+N and navigate with Ctrl+N / Ctrl+P / cursorMove.
+    f.focus(f.manager.overflowToggle);
+    ctrlKeyEvent(f.manager.overflowToggle, 'n');
+    assert.equal(f.manager.overflowMenu.hidden, false);
+    const items = f.manager.getEnabledOverflowItems(f.manager.overflowMenu);
+    assert.equal(f.focused, items[0]);
+    ctrlKeyEvent(f.focused, 'n');
+    assert.equal(f.focused, items[1]);
+    assert.equal(f.manager.handleCursorMove('up'), true);
+    assert.equal(f.focused, items[0]);
+
+    // Open Export submenu with Ctrl+F and close it with Ctrl+B / cursorMove('left').
+    const exportItem = f.manager.overflowButtons.get('export');
+    f.focus(exportItem);
+    ctrlKeyEvent(exportItem, 'f');
+    assert.equal(f.manager.exportMenu.hidden, false);
+    const exportItems = f.manager.getEnabledOverflowItems(f.manager.exportMenu);
+    assert.equal(f.focused, exportItems[0]);
+    ctrlKeyEvent(f.focused, 'n');
+    assert.equal(f.focused, exportItems[1]);
+    assert.equal(f.manager.handleCursorMove('up'), true);
+    assert.equal(f.focused, exportItems[0]);
+    ctrlKeyEvent(f.focused, 'b');
+    assert.equal(f.manager.exportMenu.hidden, true);
+    assert.equal(f.focused, exportItem);
+
+    assert.equal(f.manager.handleCursorMove('right'), true);
+    assert.equal(f.manager.exportMenu.hidden, false);
+    assert.equal(f.manager.handleCursorMove('left'), true);
+    assert.equal(f.manager.exportMenu.hidden, true);
+});
