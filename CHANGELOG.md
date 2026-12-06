@@ -6,6 +6,27 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [2.6.8] - 2026-12-06
+
+### Added
+- Add configurable table row and column headers.
+- Add an Undo action to unused image cleanup notifications.
+- Animate the toolbar microphone icon with live recording level.
+
+### Changed
+- Restyle callouts with a minimal tinted look and unify styles across editor, PDF, and Word exports.
+- Improve blockquote visibility and contrast across themes, refine toolbar icons/placement, and hide unused image cleanup from the default toolbar menu.
+- Replace `fflate` and `turndown-plugin-gfm` with built-in implementations.
+
+### Fixed
+- Fix select-all (`Cmd+A` / `Ctrl+A`) copy, cut, paste, Enter, IME composition, footnote, table, and front matter clipboard edge cases so headings, code blocks, tables, images, and other formatting are preserved.
+- Fix Undo/Redo immediately after Search & Replace (`Replace` / `Replace All`) while focus stays in the replace input, and immediately refresh open search highlights and match counts on Undo/Redo.
+- Preserve pre-conversion Markdown syntax as its own Undo step when inline or block Markdown auto-conversion runs (`**bold**`, `` `code` ``, `# heading`, etc.).
+- Prevent scroll jump when focusing the editor from table handles.
+
+### Security
+- Update nested `minimatch` to address GHSA-3924-r96c-gp9w and harden GitHub Actions workflows with job isolation and SHA pinning.
+
 ## [2.6.7] - 2026-12-04
 
 ### Fixed
