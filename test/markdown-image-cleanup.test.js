@@ -176,6 +176,12 @@ const vscodeMock = {
                     throw missing(error);
                 }
             },
+            createDirectory: async selected => {
+                await fs.mkdir(selected.fsPath, { recursive: true });
+            },
+            writeFile: async (selected, content) => {
+                await fs.writeFile(selected.fsPath, content);
+            },
             delete: async (selected, options) => {
                 state.deleteCalls.push({ uri: selected, options });
                 if (state.failedDeletes.has(selected.fsPath)) {
@@ -192,8 +198,15 @@ const vscodeMock = {
         },
     },
     window: {
-        showInformationMessage: message => {
+        showInformationMessage: (message, ...rest) => {
             state.infoMessages.push(message);
+            const hasOptions = rest[0] && typeof rest[0] === 'object';
+            const options = hasOptions ? rest[0] : undefined;
+            const actions = hasOptions ? rest.slice(1) : rest;
+            state.infoCalls.push({ message, options, actions });
+            if (state.onInfoMessage) {
+                return Promise.resolve(state.onInfoMessage(message, options, actions));
+            }
             return Promise.resolve(undefined);
         },
         showWarningMessage: (message, ...rest) => {
@@ -254,11 +267,12 @@ const originalLoad = Module._load;
 Module._load = function (name, ...args) {
     return name === 'vscode' ? vscodeMock : originalLoad.call(this, name, ...args);
 };
-let findUnusedImages, deleteUnusedImages, runUnusedImageCleanup, formatByteSize, isSupportedImagePath;
+let findUnusedImages, deleteUnusedImages, restoreDeletedImages, runUnusedImageCleanup, formatByteSize, isSupportedImagePath;
 try {
     ({
         findUnusedImages,
         deleteUnusedImages,
+        restoreDeletedImages,
         runUnusedImageCleanup,
         formatByteSize,
         isSupportedImagePath,
@@ -288,12 +302,14 @@ async function fixture(t, workspaceNames = ['workspace']) {
         failedDeletes: new Set(),
         deleteCalls: [],
         infoMessages: [],
+        infoCalls: [],
         warningMessages: [],
         warningCalls: [],
         errorMessages: [],
         executedCommands: [],
         lastQuickPick: null,
         onQuickPickShow: null,
+        onInfoMessage: null,
         onWarningMessage: null,
         onReadFile: null,
         findFilesError: null,
@@ -688,4 +704,128 @@ test('ImageCleanupDialog renders thumbnails without a text input, toggles select
     document.dispatchEvent(esc);
     assert.equal(dialog.isOpen, false);
     assert.deepEqual(cancelled, ['req-2']);
+});
+
+test('runUnusedImageCleanup offers Undo on completion notification and restores deleted files and folders', async t => {
+    const f = await fixture(t);
+    const doc = await f.write('docs/guide.md', '');
+    const bytesA = Buffer.from([1, 2, 3, 4, 5]);
+    const bytesB = Buffer.from([9, 8, 7, 6]);
+    await f.write('docs/images/guide/a.png', bytesA);
+    await f.write('docs/images/guide/sub/b.png', bytesB);
+
+    let resolveNotification;
+    let resolveRestored;
+    const undoPromise = new Promise(resolve => { resolveNotification = resolve; });
+    const restoredDone = new Promise(resolve => { resolveRestored = resolve; });
+    state.onInfoMessage = (message, _options, actions) => {
+        if (message.startsWith('Moved ')) {
+            assert.deepEqual(actions, ['Undo']);
+            return undoPromise;
+        }
+        if (message.startsWith('Restored ')) {
+            resolveRestored(message);
+        }
+        return undefined;
+    };
+
+    await runUnusedImageCleanup(
+        { kind: 'document', uri: doc },
+        { confirmSelection: async candidates => [...candidates] }
+    );
+
+    assert.equal(await f.exists('docs/images/guide/a.png'), false);
+    assert.equal(await f.exists('docs/images/guide/sub/b.png'), false);
+    assert.equal(await f.exists('docs/images'), false);
+    assert.equal(state.infoCalls.length, 1);
+    assert.deepEqual(state.infoCalls[0].actions, ['Undo']);
+
+    resolveNotification('Undo');
+    const restoredMessage = await restoredDone;
+
+    assert.equal(await f.exists('docs/images/guide/a.png'), true);
+    assert.equal(await f.exists('docs/images/guide/sub/b.png'), true);
+    assert.deepEqual(await fs.readFile(f.uriAt('docs/images/guide/a.png').fsPath), bytesA);
+    assert.deepEqual(await fs.readFile(f.uriAt('docs/images/guide/sub/b.png').fsPath), bytesB);
+    assert.equal(restoredMessage, 'Restored 2 images.');
+});
+
+test('Undo skips newly created files instead of overwriting them and omits Undo when size exceeds limit', async t => {
+    const f = await fixture(t);
+    const doc = await f.write('docs/guide.md', '');
+    await f.write('docs/images/guide/a.png', 'old-a');
+    await f.write('docs/images/guide/b.png', 'old-b');
+
+    let resolveNotification;
+    let resolveWarning;
+    const warningDone = new Promise(resolve => { resolveWarning = resolve; });
+    state.onInfoMessage = (message, _options, actions) => {
+        if (message.startsWith('Moved ')) {
+            assert.deepEqual(actions, ['Undo']);
+            return new Promise(resolve => { resolveNotification = resolve; });
+        }
+        return undefined;
+    };
+    state.onWarningMessage = message => {
+        if (message.startsWith('Restored ')) {
+            resolveWarning(message);
+        }
+        return undefined;
+    };
+
+    await runUnusedImageCleanup(
+        { kind: 'document', uri: doc },
+        { confirmSelection: async candidates => [...candidates] }
+    );
+
+    // Recreate a.png with different content before pressing Undo.
+    await f.write('docs/images/guide/a.png', 'new-a');
+    resolveNotification('Undo');
+    const warningMessage = await warningDone;
+
+    assert.equal(await fs.readFile(f.uriAt('docs/images/guide/a.png').fsPath, 'utf8'), 'new-a');
+    assert.equal(await fs.readFile(f.uriAt('docs/images/guide/b.png').fsPath, 'utf8'), 'old-b');
+    assert.equal(warningMessage, 'Restored 1 of 2 images. Skipped 1 existing file.');
+
+    // When deleted bytes exceed maxUndoBytes, no Undo button is offered.
+    state.infoCalls.length = 0;
+    state.onInfoMessage = null;
+    await runUnusedImageCleanup(
+        { kind: 'document', uri: doc },
+        {
+            confirmSelection: async candidates => [...candidates],
+            deleteOptions: { maxUndoBytes: 4 },
+        }
+    );
+    assert.equal(state.infoCalls.length, 1);
+    assert.deepEqual(state.infoCalls[0].actions, []);
+    assert.equal(await f.exists('docs/images/guide/a.png'), false);
+    assert.equal(await f.exists('docs/images/guide/b.png'), false);
+});
+
+test('restoreDeletedImages rejects untrusted workspaces and symlinked parent paths', async t => {
+    const f = await fixture(t);
+    const doc = await f.write('docs/guide.md', '');
+    await f.write('docs/images/guide/a.png', 'aaa');
+
+    const scan = await findUnusedImages({ kind: 'document', uri: doc }, uncancelled);
+    const deletion = await deleteUnusedImages(scan.candidates);
+    assert.equal(deletion.canUndo, true);
+    assert.equal(deletion.backups.length, 1);
+
+    state.trusted = false;
+    const untrustedRestore = await restoreDeletedImages(deletion.backups);
+    assert.equal(untrustedRestore.restored.length, 0);
+    assert.equal(untrustedRestore.failed.length, 1);
+    assert.equal(await f.exists('docs/images/guide/a.png'), false);
+
+    state.trusted = true;
+    const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'manuldown-undo-escape-'));
+    t.after(() => fs.rm(outsideDir, { recursive: true, force: true }));
+    await fs.symlink(outsideDir, f.uriAt('docs/images').fsPath);
+
+    const symlinkRestore = await restoreDeletedImages(deletion.backups);
+    assert.equal(symlinkRestore.restored.length, 0);
+    assert.equal(symlinkRestore.failed.length, 1);
+    assert.deepEqual(await fs.readdir(outsideDir), []);
 });

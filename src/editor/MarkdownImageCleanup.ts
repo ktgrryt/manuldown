@@ -44,10 +44,27 @@ export type ImageCleanupScanResult =
     | { readonly status: 'no-workspace' }
     | { readonly status: 'incomplete'; readonly reason: string };
 
+export interface DeletedImageBackup {
+    readonly candidate: UnusedImageCandidate;
+    readonly content: Uint8Array;
+}
+
+export interface ImageCleanupDeleteOptions {
+    readonly maxUndoBytes?: number;
+}
+
 export interface ImageCleanupDeleteResult {
     readonly deleted: UnusedImageCandidate[];
     readonly failed: Array<{ readonly candidate: UnusedImageCandidate; readonly error: unknown }>;
     readonly removedDirectories: vscode.Uri[];
+    readonly backups: DeletedImageBackup[];
+    readonly canUndo: boolean;
+}
+
+export interface ImageCleanupRestoreResult {
+    readonly restored: UnusedImageCandidate[];
+    readonly skipped: UnusedImageCandidate[];
+    readonly failed: Array<{ readonly candidate: UnusedImageCandidate; readonly error: unknown }>;
 }
 
 export interface ImageCleanupScanOptions {
@@ -74,6 +91,7 @@ const defaultMaxMarkdownDocuments = 5000;
 const defaultMaxMarkdownDocumentBytes = 2 * 1024 * 1024;
 const defaultMaxMarkdownScanBytes = 64 * 1024 * 1024;
 const defaultMaxCandidateImages = 10000;
+const defaultMaxUndoBytes = 50 * 1024 * 1024;
 
 const markdownExtensions = [
     'md', 'mkd', 'mkdn', 'mdwn', 'mdown', 'markdown', 'markdn',
@@ -772,7 +790,8 @@ export async function findUnusedImages(
 }
 
 export async function deleteUnusedImages(
-    candidates: readonly UnusedImageCandidate[]
+    candidates: readonly UnusedImageCandidate[],
+    options: ImageCleanupDeleteOptions = {}
 ): Promise<ImageCleanupDeleteResult> {
     if (vscode.workspace.isTrusted === false) {
         return {
@@ -782,19 +801,51 @@ export async function deleteUnusedImages(
                 error: new Error('ManulDown requires a trusted workspace to clean up unused images.'),
             })),
             removedDirectories: [],
+            backups: [],
+            canUndo: false,
         };
     }
+    const maxUndoBytes = typeof options.maxUndoBytes === 'number' && options.maxUndoBytes >= 0
+        ? options.maxUndoBytes
+        : defaultMaxUndoBytes;
     const deleted: UnusedImageCandidate[] = [];
     const failed: Array<{ readonly candidate: UnusedImageCandidate; readonly error: unknown }> = [];
+    const backups: DeletedImageBackup[] = [];
     const cleanupDirectories = new Map<string, { uri: vscode.Uri; root: vscode.Uri }>();
+    let canCaptureUndo = maxUndoBytes > 0;
+    let undoBytes = 0;
 
     for (const candidate of candidates) {
         try {
             if (!await safePath(candidate.uri, candidate.workspaceRoot, false)) {
                 throw new Error('The image path is outside the workspace or contains a symbolic link.');
             }
+            let backupContent: Uint8Array | undefined;
+            if (canCaptureUndo) {
+                if (Number.isFinite(candidate.size) && undoBytes + Math.max(0, candidate.size) > maxUndoBytes) {
+                    canCaptureUndo = false;
+                    backups.length = 0;
+                } else {
+                    try {
+                        const bytes = await vscode.workspace.fs.readFile(candidate.uri);
+                        if (undoBytes + bytes.byteLength > maxUndoBytes) {
+                            canCaptureUndo = false;
+                            backups.length = 0;
+                        } else {
+                            backupContent = bytes;
+                        }
+                    } catch {
+                        canCaptureUndo = false;
+                        backups.length = 0;
+                    }
+                }
+            }
             await vscode.workspace.fs.delete(candidate.uri, { recursive: false, useTrash: true });
             deleted.push(candidate);
+            if (canCaptureUndo && backupContent) {
+                backups.push({ candidate, content: backupContent });
+                undoBytes += backupContent.byteLength;
+            }
 
             if (candidate.cleanupBoundary && key(candidate.cleanupBoundary) !== key(candidate.workspaceRoot)) {
                 let current = candidate.uri.with({ path: path.posix.dirname(candidate.uri.path) });
@@ -835,7 +886,88 @@ export async function deleteUnusedImages(
         }
     }
 
-    return { deleted, failed, removedDirectories };
+    const canUndo = deleted.length > 0 && canCaptureUndo && backups.length === deleted.length;
+    if (!canUndo) {
+        backups.length = 0;
+    }
+
+    return { deleted, failed, removedDirectories, backups, canUndo };
+}
+
+function isExistsError(error: unknown): boolean {
+    const code = (error as { code?: string } | undefined)?.code;
+    return code === 'EEXIST' || code === 'FileExists';
+}
+
+export async function restoreDeletedImages(
+    backups: readonly DeletedImageBackup[]
+): Promise<ImageCleanupRestoreResult> {
+    if (vscode.workspace.isTrusted === false) {
+        return {
+            restored: [],
+            skipped: [],
+            failed: backups.map(({ candidate }) => ({
+                candidate,
+                error: new Error('ManulDown requires a trusted workspace to restore deleted images.'),
+            })),
+        };
+    }
+
+    const restored: UnusedImageCandidate[] = [];
+    const skipped: UnusedImageCandidate[] = [];
+    const failed: Array<{ readonly candidate: UnusedImageCandidate; readonly error: unknown }> = [];
+
+    for (const { candidate, content } of backups) {
+        try {
+            if (!await safePath(candidate.uri, candidate.workspaceRoot, true)) {
+                throw new Error('The image path is outside the workspace or contains a symbolic link.');
+            }
+            let exists = false;
+            try {
+                if (candidate.uri.scheme === 'file') {
+                    await fs.lstat(candidate.uri.fsPath);
+                } else {
+                    await vscode.workspace.fs.stat(candidate.uri);
+                }
+                exists = true;
+            } catch (error) {
+                if (!isMissingError(error)) {
+                    throw error;
+                }
+            }
+            if (exists) {
+                skipped.push(candidate);
+                continue;
+            }
+
+            const parentDir = candidate.uri.with({ path: path.posix.dirname(candidate.uri.path) });
+            if (key(parentDir) !== key(candidate.workspaceRoot)) {
+                await vscode.workspace.fs.createDirectory(parentDir);
+                if (!await safePath(parentDir, candidate.workspaceRoot, false, true)) {
+                    throw new Error('The image folder is outside the workspace or contains a symbolic link.');
+                }
+            }
+
+            if (candidate.uri.scheme === 'file') {
+                try {
+                    await fs.writeFile(candidate.uri.fsPath, content, { flag: 'wx' });
+                } catch (error) {
+                    if (isExistsError(error)) {
+                        skipped.push(candidate);
+                        continue;
+                    }
+                    throw error;
+                }
+            } else {
+                await vscode.workspace.fs.writeFile(candidate.uri, content);
+            }
+            restored.push(candidate);
+        } catch (error) {
+            failed.push({ candidate, error });
+        }
+    }
+
+    return { restored, skipped, failed };
 }
 
 function buildQuickPickTitle(
@@ -963,6 +1095,7 @@ export async function runUnusedImageCleanup(
             scopeLabel: string
         ) => Promise<UnusedImageCandidate[] | undefined>;
         readonly scanOptions?: ImageCleanupScanOptions;
+        readonly deleteOptions?: ImageCleanupDeleteOptions;
     } = {}
 ): Promise<void> {
     if (!vscode.workspace.isTrusted) {
@@ -1053,16 +1186,65 @@ export async function runUnusedImageCleanup(
         return;
     }
 
-    const result = await deleteUnusedImages(verifiedSelected);
+    const result = await deleteUnusedImages(verifiedSelected, options.deleteOptions);
     const deletedCount = result.deleted.length;
     const failedCount = result.failed.length;
     const freedBytes = result.deleted.reduce((sum, item) => sum + item.size, 0);
+    const undoAction = 'Undo';
+    const handleUndoAction = (notification: Thenable<string | undefined>): void => {
+        if (!result.canUndo) {
+            return;
+        }
+        const pendingBackups = result.backups;
+        void Promise.resolve(notification).then(async choice => {
+            try {
+                if (choice !== undoAction) {
+                    return;
+                }
+                const restored = await restoreDeletedImages(pendingBackups);
+                const restoredCount = restored.restored.length;
+                const skippedCount = restored.skipped.length;
+                const restoreFailedCount = restored.failed.length;
+                const total = pendingBackups.length;
+                if (skippedCount === 0 && restoreFailedCount === 0) {
+                    const noun = restoredCount === 1 ? 'image' : 'images';
+                    void vscode.window.showInformationMessage(`Restored ${restoredCount} ${noun}.`);
+                } else if (restoredCount === 0 && restoreFailedCount === 0) {
+                    const fileNoun = skippedCount === 1 ? 'file' : 'files';
+                    const verb = skippedCount === 1 ? 'it already exists' : 'they already exist';
+                    void vscode.window.showWarningMessage(
+                        `Could not restore ${skippedCount} ${fileNoun} because ${verb}.`
+                    );
+                } else if (restoreFailedCount === 0) {
+                    const fileNoun = skippedCount === 1 ? 'file' : 'files';
+                    void vscode.window.showWarningMessage(
+                        `Restored ${restoredCount} of ${total} images. Skipped ${skippedCount} existing ${fileNoun}.`
+                    );
+                } else if (restoredCount === 0) {
+                    const fileNoun = restoreFailedCount === 1 ? 'file' : 'files';
+                    void vscode.window.showErrorMessage(`Could not restore ${restoreFailedCount} ${fileNoun}.`);
+                } else {
+                    const notRestored = restoreFailedCount + skippedCount;
+                    const fileNoun = notRestored === 1 ? 'file' : 'files';
+                    void vscode.window.showWarningMessage(
+                        `Restored ${restoredCount} of ${total} images. Could not restore ${notRestored} ${fileNoun}.`
+                    );
+                }
+            } finally {
+                pendingBackups.length = 0;
+            }
+        }, () => {
+            pendingBackups.length = 0;
+        });
+    };
 
     if (failedCount === 0) {
         const noun = deletedCount === 1 ? 'image' : 'images';
-        void vscode.window.showInformationMessage(
-            `Moved ${deletedCount} unused ${noun} (${formatByteSize(freedBytes)}) to the Trash.`
-        );
+        const message = `Moved ${deletedCount} unused ${noun} (${formatByteSize(freedBytes)}) to the Trash.`;
+        const notification = result.canUndo
+            ? vscode.window.showInformationMessage(message, undoAction)
+            : vscode.window.showInformationMessage(message);
+        handleUndoAction(notification);
     } else if (deletedCount === 0) {
         const noun = failedCount === 1 ? 'file' : 'files';
         void vscode.window.showErrorMessage(
@@ -1070,8 +1252,10 @@ export async function runUnusedImageCleanup(
         );
     } else {
         const failedNoun = failedCount === 1 ? 'file' : 'files';
-        void vscode.window.showWarningMessage(
-            `Moved ${deletedCount} of ${selected.length} unused images (${formatByteSize(freedBytes)}) to the Trash. Could not delete ${failedCount} ${failedNoun}.`
-        );
+        const message = `Moved ${deletedCount} of ${verifiedSelected.length} unused images (${formatByteSize(freedBytes)}) to the Trash. Could not delete ${failedCount} ${failedNoun}.`;
+        const notification = result.canUndo
+            ? vscode.window.showWarningMessage(message, undoAction)
+            : vscode.window.showWarningMessage(message);
+        handleUndoAction(notification);
     }
 }
