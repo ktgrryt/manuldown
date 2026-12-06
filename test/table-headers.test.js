@@ -589,3 +589,41 @@ test('HTML, PDF, and Word exports reflect table header row and header column set
     assert.ok(docxTables[1].includes('F0F3F6'), 'header-column table should shade header cells');
     assert.ok(!docxTables[1].includes('<w:tblHeader'), 'header-row="false" table should not emit tblHeader');
 });
+
+test('clicking a column or row structure handle focuses the editor without scrolling to top', async () => {
+    await withTableManagerDom(
+        '<table><thead><tr><th>H1</th><th>H2</th></tr></thead><tbody><tr><td>A1</td><td>A2</td></tr></tbody></table>',
+        async ({ editor, manager }) => {
+            const table = editor.querySelector('table');
+            const colHandle = table.querySelector('.md-table-col-handle');
+            assert.ok(colHandle);
+
+            editor.scrollTop = 640;
+            editor.scrollLeft = 0;
+            const focusCalls = [];
+            Object.defineProperty(editor, 'focus', {
+                value: (options) => {
+                    focusCalls.push(options);
+                    // Simulate browser jumping to top if preventScroll is missing or ignored.
+                    editor.scrollTop = 0;
+                },
+                configurable: true,
+            });
+
+            const handled = manager.handleMouseDown({
+                button: 0,
+                target: colHandle,
+                clientX: 60,
+                clientY: 80,
+                preventDefault() {},
+            });
+            assert.equal(handled, true);
+            manager._handleStructureDragMouseUp({ clientX: 60, clientY: 80 });
+
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            assert.equal(focusCalls.length, 1);
+            assert.deepEqual(focusCalls[0], { preventScroll: true });
+            assert.equal(editor.scrollTop, 640);
+        }
+    );
+});

@@ -241,7 +241,7 @@ export class TableManager {
                 this.dialog.remove();
                 this.dialog = null;
             }
-            setTimeout(() => this.editor.focus(), 0);
+            setTimeout(() => this._focusEditorWithoutScroll(), 0);
         };
 
         cancelBtn.addEventListener('click', closeDialog);
@@ -257,7 +257,7 @@ export class TableManager {
             closeDialog();
             // Restore the saved selection before inserting
             if (savedRange) {
-                this.editor.focus();
+                this._focusEditorWithoutScroll();
                 const sel = window.getSelection();
                 if (sel) {
                     sel.removeAllRanges();
@@ -717,7 +717,7 @@ export class TableManager {
         this._ensureStructureHandles(table);
         this._setStructureSelection(type, table, result);
         if (this.notifyChange) this.notifyChange();
-        setTimeout(() => this.editor.focus(), 0);
+        setTimeout(() => this._focusEditorWithoutScroll(), 0);
         return true;
     }
 
@@ -774,7 +774,7 @@ export class TableManager {
             this.clearCellSelection();
             this.clearStructureSelection();
             this._setStructureSelection(type, table, index);
-            setTimeout(() => this.editor.focus(), 0);
+            setTimeout(() => this._focusEditorWithoutScroll(), 0);
             return true;
         }
 
@@ -1963,7 +1963,7 @@ export class TableManager {
                     this._setCursorToCellStart(targetCell);
                 }
             }
-            setTimeout(() => this.editor.focus(), 0);
+            setTimeout(() => this._focusEditorWithoutScroll(), 0);
         }
         this._syncHeaderTogglePopover();
     }
@@ -2476,7 +2476,7 @@ export class TableManager {
 
         if (!drag.isDragging) {
             this._setStructureSelection(drag.type, drag.table, drag.sourceIndex);
-            setTimeout(() => this.editor.focus(), 0);
+            setTimeout(() => this._focusEditorWithoutScroll(), 0);
             return;
         }
 
@@ -2515,7 +2515,26 @@ export class TableManager {
             this._syncHandleVisibility();
         }
         if (moved && this.notifyChange) this.notifyChange();
-        setTimeout(() => this.editor.focus(), 0);
+        setTimeout(() => this._focusEditorWithoutScroll(), 0);
+    }
+
+    _focusEditorWithoutScroll() {
+        if (!this.editor || typeof this.editor.focus !== 'function') return;
+        const doc = this.editor.ownerDocument || (typeof document !== 'undefined' ? document : null);
+        if (doc && doc.activeElement === this.editor) return;
+        const prevScrollTop = this.editor.scrollTop;
+        const prevScrollLeft = this.editor.scrollLeft;
+        try {
+            this.editor.focus({ preventScroll: true });
+        } catch (_error) {
+            this.editor.focus();
+        }
+        if (typeof prevScrollTop === 'number' && this.editor.scrollTop !== prevScrollTop) {
+            this.editor.scrollTop = prevScrollTop;
+        }
+        if (typeof prevScrollLeft === 'number' && this.editor.scrollLeft !== prevScrollLeft) {
+            this.editor.scrollLeft = prevScrollLeft;
+        }
     }
 
     _getRowDropInsertIndex(table, y) {
