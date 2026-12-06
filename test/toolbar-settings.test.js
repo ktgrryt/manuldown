@@ -26,11 +26,11 @@ test('the toolbar setting exposes placement options for every button and removes
         assert.equal(property.default, toolbarItemDefaults[key], key);
         assert.ok(property.description, key);
     }
-    for (const key of ['link', 'image', 'footnote', 'math', 'mathblock', 'h4', 'h5', 'h6']) {
+    for (const key of ['link', 'image', 'footnote', 'math', 'mathblock', 'h4', 'h5', 'h6', 'cleanupImages']) {
         assert.equal(setting.default[key], 'hidden', key);
     }
     assert.equal(setting.default.transcribe, 'toolbar', 'transcribe');
-    for (const key of ['backlinks', 'export', 'cleanupImages', 'settings']) {
+    for (const key of ['backlinks', 'export', 'settings']) {
         assert.equal(setting.default[key], 'menu', key);
     }
 });
@@ -44,7 +44,7 @@ test('toolbar preferences resolve placement values, support legacy booleans, and
         transcribe: false,
         backlinks: 'toolbar',
         export: 'toolbar',
-        cleanupImages: 'hidden',
+        cleanupImages: 'menu',
         settings: 'hidden',
         h1: 'false',
         math: 1,
@@ -57,7 +57,7 @@ test('toolbar preferences resolve placement values, support legacy booleans, and
     assert.equal(items.transcribe, 'hidden');
     assert.equal(items.backlinks, 'toolbar');
     assert.equal(items.export, 'toolbar');
-    assert.equal(items.cleanupImages, 'hidden');
+    assert.equal(items.cleanupImages, 'menu');
     assert.equal(items.settings, 'hidden');
     assert.equal(items.h1, 'toolbar');
     assert.equal(items.math, 'hidden');
@@ -113,7 +113,7 @@ test('toolbar markup separates side-panel buttons from export/cleanup and uses i
     );
     assert.match(
         providerSource,
-        /data-command="cleanupImages" data-overflow-only[^>]*aria-label="Unused Images…"[\s\S]*?md-icon--clean/
+        /data-command="cleanupImages"[^>]*aria-label="Unused Images…"[\s\S]*?md-icon--clean/
     );
     assert.match(
         providerSource,

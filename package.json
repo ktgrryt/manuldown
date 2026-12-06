@@ -465,7 +465,7 @@
             "transcribe": "toolbar",
             "backlinks": "menu",
             "export": "menu",
-            "cleanupImages": "menu",
+            "cleanupImages": "hidden",
             "settings": "menu"
           },
           "properties": {
@@ -741,7 +741,7 @@
                 "Always place in the … menu",
                 "Hide from the toolbar and … menu"
               ],
-              "default": "menu",
+              "default": "hidden",
               "description": "Clean Up Unused Images"
             },
             "settings": {

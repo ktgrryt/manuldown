@@ -27,7 +27,7 @@ export const toolbarItemDefaults = {
     transcribe: 'toolbar' as ToolbarItemPlacement,
     backlinks: 'menu' as ToolbarItemPlacement,
     export: 'menu' as ToolbarItemPlacement,
-    cleanupImages: 'menu' as ToolbarItemPlacement,
+    cleanupImages: 'hidden' as ToolbarItemPlacement,
     settings: 'menu' as ToolbarItemPlacement,
 };
 

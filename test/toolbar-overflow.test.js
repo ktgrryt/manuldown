@@ -596,7 +596,7 @@ test('icon-only Export and Settings buttons keep accessible menu labels and grou
             <button class="toolbar-btn" data-command="backlinks" data-overflow-only title="Backlinks" aria-label="Backlinks" hidden><span class="md-icon md-icon--text-link"></span></button>
             <div class="toolbar-separator" data-test-sep="after-panels"></div>
             <button class="toolbar-btn toolbar-btn-icon toolbar-btn-dropdown" data-command="export" data-overflow-only title="Export" aria-label="Export" hidden><span class="md-icon md-icon--export"></span><span class="md-icon md-icon--chevron--down toolbar-btn-caret"></span></button>
-            <button class="toolbar-btn toolbar-btn-icon" data-command="cleanupImages" data-overflow-only title="Clean Up Unused Images…" aria-label="Unused Images…" hidden><span class="md-icon md-icon--clean"></span></button>
+            <button class="toolbar-btn toolbar-btn-icon" data-command="cleanupImages" title="Clean Up Unused Images…" aria-label="Unused Images…" hidden><span class="md-icon md-icon--clean"></span></button>
             <div class="toolbar-separator" data-test-sep="before-settings"></div>
             <button class="toolbar-btn toolbar-btn-icon" data-command="settings" data-overflow-only title="Settings" aria-label="Settings" hidden><span class="md-icon md-icon--settings"></span></button>
             <button class="toolbar-btn toolbar-overflow-toggle" hidden><span class="md-icon md-icon--overflow-menu--horizontal"></span></button>
@@ -645,11 +645,12 @@ test('icon-only Export and Settings buttons keep accessible menu labels and grou
     assert.equal(beforeSettingsSep.hidden, true);
     assert.equal(manager.overflowButtons.get('export').textContent, 'Export');
     assert.equal(manager.overflowButtons.get('settings').textContent, 'Settings');
+    assert.equal(manager.overflowButtons.get('cleanupImages').hidden, true);
     assert.equal(manager.overflowSeparators.get(afterPanelsSep).hidden, false);
     assert.equal(manager.overflowSeparators.get(beforeSettingsSep).hidden, false);
 
     // Placing Export and Settings on the bar shows separators between side panels, export, and settings.
-    manager.setToolbarItems({ ...toolbarItemDefaults, math: 'menu', mathblock: 'menu', link: 'menu', image: 'menu', export: 'toolbar', settings: 'toolbar' });
+    manager.setToolbarItems({ ...toolbarItemDefaults, math: 'menu', mathblock: 'menu', link: 'menu', image: 'menu', cleanupImages: 'menu', export: 'toolbar', settings: 'toolbar' });
     assert.equal(afterPanelsSep.hidden, false);
     assert.equal(beforeSettingsSep.hidden, false);
     assert.equal(manager.commandButtons.get('export').hidden, false);

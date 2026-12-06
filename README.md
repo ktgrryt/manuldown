@@ -36,7 +36,7 @@ Switch between ManulDown and the Markdown source with the button in the editor t
 
 ### Images, Links, Footnotes & Backlinks
 
-- **Images**: Paste or drag and drop images into the editor; moving or renaming a `.md` file in VSCode moves its referenced images along with it. Select an image with `Left` / `Right` from its edge and press `Shift+Up` / `Shift+Down` to resize it. Clean up unreferenced images via **… → Unused Images…** or Explorer right-click.
+- **Images**: Paste or drag and drop images into the editor; moving or renaming a `.md` file in VSCode moves its referenced images along with it. Select an image with `Left` / `Right` from its edge and press `Shift+Up` / `Shift+Down` to resize it. Clean up unreferenced images via the Command Palette or Explorer right-click (or enable it in `manulDown.toolbar.items`).
 - **Links**: Use `Cmd+K` / `Ctrl+K` or `/link` to insert URL or workspace file links. Open links with `Cmd+Click` / `Ctrl+Click` or `Cmd+Enter` / `Ctrl+Enter`.
 - **Backlinks**: Open the backlinks panel with `Cmd+Option+K` / `Ctrl+Alt+K` or `/backlinks` to see files referencing the current document.
 - **Footnotes**: Insert with `/footnote` and click reference numbers to jump between the body and notes.
