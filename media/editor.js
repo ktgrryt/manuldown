@@ -10165,6 +10165,69 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         vscode.postMessage({ type: 'markdownCopyFocus', focused });
     }
 
+    function selectAllEditorContent() {
+        if (!editor) return false;
+        const selection = window.getSelection();
+        if (!selection) return false;
+        tableManager.clearCellSelection?.();
+        tableManager.clearStructureSelection?.();
+        hideImageResizeOverlaySafely();
+        focusEditorWithoutScroll();
+        const childNodes = Array.from(editor.childNodes || []);
+        let firstIndex = -1;
+        let lastIndex = -1;
+        for (let i = 0; i < childNodes.length; i++) {
+            const node = childNodes[i];
+            if (node.nodeType === Node.ELEMENT_NODE && node.classList?.contains('md-table-insert-line')) {
+                continue;
+            }
+            if (firstIndex === -1) firstIndex = i;
+            lastIndex = i;
+        }
+        if (firstIndex === -1) return false;
+        const range = document.createRange();
+        range.setStart(editor, firstIndex);
+        range.setEnd(editor, lastIndex + 1);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        tableManager.updateWholeTableSelection?.();
+        blockObjectSelection?.update?.();
+        return true;
+    }
+
+    function handleSelectAllShortcutKeydown(e) {
+        if (isUpdating || editorLoadFailed || !e || e.defaultPrevented) return false;
+        if (isImeInteractionKeydown(e) || e.isComposing || isComposing || compositionUpdateGate.composing) {
+            return false;
+        }
+        const primaryModifier = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+        if (!primaryModifier || e.altKey || e.shiftKey || String(e.key || '').toLowerCase() !== 'a') {
+            return false;
+        }
+        const targetElement = e.target && e.target.nodeType === Node.ELEMENT_NODE
+            ? e.target
+            : e.target?.parentElement;
+        if (targetElement?.closest?.('input:not([type="checkbox"]), textarea, select, [role="dialog"], dialog, #toc-container, .search-bar, .link-popover')) {
+            return false;
+        }
+        const activeElement = document.activeElement;
+        if (activeElement && activeElement !== document.body) {
+            if (!editor.contains(activeElement)) return false;
+            if (activeElement.closest?.('input:not([type="checkbox"]), textarea, select, button')) {
+                return false;
+            }
+        } else if (
+            (targetElement && targetElement !== document.body && targetElement !== document.documentElement && !editor.contains(targetElement)) ||
+            document.querySelector('[role="dialog"]:not([hidden]), dialog[open]')
+        ) {
+            return false;
+        }
+        if (!selectAllEditorContent()) return false;
+        e.preventDefault();
+        e.stopPropagation();
+        return true;
+    }
+
     function handleMarkdownCopyShortcutKeydown(e) {
         const primaryModifier = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
         if (!primaryModifier || !e.shiftKey || e.altKey || String(e.key || '').toLowerCase() !== 'c' ||
@@ -19677,6 +19740,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         window.addEventListener('focus', () => syncMarkdownCopyFocus());
         window.addEventListener('blur', () => syncMarkdownCopyFocus(false));
         syncMarkdownCopyFocus();
+        document.addEventListener('keydown', handleSelectAllShortcutKeydown, true);
         document.addEventListener('keydown', handleMarkdownCopyShortcutKeydown, true);
         document.addEventListener('keydown', handleInsertMenuShortcutKeydown, true);
 
@@ -20283,6 +20347,28 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                     collapsed: selectionIsCaret
                 })) {
                     stateManager.saveState();
+                }
+            }
+
+            if (e.inputType === 'insertText' && typeof e.data === 'string' && e.data !== '') {
+                const selection = window.getSelection();
+                const range = selection && selection.rangeCount ? selection.getRangeAt(0) : null;
+                if (range && !range.collapsed && isRangeCoveringEntireEditor(range)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    stateManager.saveState();
+                    clearEditorContentAndPlaceCaret(selection);
+                    const p = document.createElement('p');
+                    const textNode = document.createTextNode(e.data);
+                    p.appendChild(textNode);
+                    editor.appendChild(p);
+                    placeCollapsedCaret(selection, textNode, textNode.textContent.length);
+                    pendingDeleteListItem = null;
+                    pendingListStructureRestore = null;
+                    pendingStrikeCleanup = false;
+                    pendingCtrlKDeleteSync = false;
+                    notifyChange();
+                    return;
                 }
             }
 
@@ -21223,6 +21309,19 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             return image;
         };
 
+        const PORTABLE_CLIPBOARD_DATA_IMAGE_PATTERN = /^data:image\/(?:png|jpe?g|gif|webp|bmp|ico|x-icon|avif);base64,[a-z0-9+/=\s]+$/i;
+        const isPortableClipboardDataImage = (image) => {
+            if (!image || image.tagName !== 'IMG') return false;
+            if (image.hasAttribute('data-md-path') || image.hasAttribute('srcset')) return false;
+            const src = (image.getAttribute('src') || '').trim();
+            return PORTABLE_CLIPBOARD_DATA_IMAGE_PATTERN.test(src);
+        };
+        const hasOnlyPortableClipboardDataImages = (rawHtml) => {
+            const template = document.createElement('template');
+            template.innerHTML = rawHtml;
+            return Array.from(template.content.querySelectorAll('img')).every(isPortableClipboardDataImage);
+        };
+
         const restoreInternalClipboardImagePaths = (
             container,
             trustedImages,
@@ -21234,7 +21333,10 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             if (!requireTrustedPaths) {
                 return true;
             }
-            if (!Array.isArray(trustedImages) || trustedImages.length !== images.length) {
+            if (!Array.isArray(trustedImages)) {
+                return images.every(isPortableClipboardDataImage);
+            }
+            if (trustedImages.length !== images.length) {
                 return false;
             }
             for (let index = 0; index < images.length; index++) {
@@ -21837,10 +21939,12 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             if (
                 requireTrustedImagePaths &&
                 !Array.isArray(trustedImages) &&
-                /<img\b/i.test(rawHtml)
+                /<img\b/i.test(rawHtml) &&
+                !hasOnlyPortableClipboardDataImages(rawHtml)
             ) {
                 // Reject forged internal image HTML before sanitization can apply
-                // a source policy or initiate any image request.
+                // a source policy or initiate any image request. Portable copies
+                // from another ManulDown document embed raster data URLs only.
                 return false;
             }
 
@@ -22162,6 +22266,19 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             }
             if (hasTopLevelBlock) {
                 const insertedQuotes = nodes.filter(node => node.nodeType === Node.ELEMENT_NODE && node.tagName === 'BLOCKQUOTE');
+                if (
+                    !range.collapsed &&
+                    typeof isRangeCoveringEntireEditor === 'function' &&
+                    isRangeCoveringEntireEditor(range)
+                ) {
+                    Array.from(editor.childNodes || []).forEach((child) => {
+                        if (!(child.nodeType === Node.ELEMENT_NODE && child.classList?.contains('md-table-insert-line'))) {
+                            child.remove();
+                        }
+                    });
+                    range.setStart(editor, 0);
+                    range.collapse(true);
+                }
                 tableManager._insertNodeAsBlock(range, fragment);
                 if (lastInsertedNode && lastInsertedNode.isConnected) {
                     setCaretToEndOfInsertedNode(selection, lastInsertedNode);
@@ -22203,7 +22320,8 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             if (
                 requireTrustedImagePaths &&
                 !Array.isArray(trustedImages) &&
-                /<img\b/i.test(rawHtml)
+                /<img\b/i.test(rawHtml) &&
+                !hasOnlyPortableClipboardDataImages(rawHtml)
             ) {
                 // Keep forged internal image HTML away from the sanitizer here
                 // as well: sanitizing an allowed remote src can start a request.
@@ -23645,8 +23763,18 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 const richPastedHtml = internalPastedHtml ||
                     (nativeImageFiles.length ? extractHtmlClipboardFragment(pastedHtml) : officePastedHtml) ||
                     ((pastedHtmlContainsImage || !rawExternalPastedText) ? extractHtmlClipboardFragment(pastedHtml) : '');
-                const richHtmlHasStructure = nativeImageFiles.length > 0 ||
-                    (!!richPastedHtml && !internalHtmlIsListlessPlainText(richPastedHtml));
+                const hasUntrustedInternalImages = !!(
+                    internalPastedHtml &&
+                    !Array.isArray(trustedInternalImages) &&
+                    /<img\b/i.test(internalPastedHtml) &&
+                    !hasOnlyPortableClipboardDataImages(internalPastedHtml)
+                );
+                const richHtmlHasStructure = nativeImageFiles.length > 0 || (
+                    hasListLikeText &&
+                    !!richPastedHtml &&
+                    !hasUntrustedInternalImages &&
+                    !internalHtmlIsListlessPlainText(richPastedHtml)
+                );
 
                 // Update the anchor itself instead of nesting a new link inside
                 // it. Do this before rich insertion, which may carry the URL as
@@ -23921,7 +24049,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             const targetElement = e.target && e.target.nodeType === Node.ELEMENT_NODE
                 ? e.target
                 : e.target?.parentElement;
-            if (targetElement?.closest?.('input, textarea, select, button, [data-exclude-from-markdown="true"]')) {
+            if (targetElement?.closest?.('input:not([type="checkbox"]), textarea, select')) {
                 return;
             }
             const activeEl = document.activeElement;
@@ -23932,6 +24060,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             if (!selection || !selection.rangeCount || selection.isCollapsed || !e.clipboardData) return;
             const anchorRange = selection.getRangeAt(0);
             if (!editor.contains(anchorRange.commonAncestorContainer)) return;
+            if (isRangeInsideExcludedClipboardContainer(anchorRange)) {
+                return;
+            }
 
             const payload = createClipboardPayloadFromSelection(selection);
             if (!payload) return;
@@ -24015,6 +24146,13 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 });
             }
         };
+        const isRangeInsideExcludedClipboardContainer = (range) => {
+            if (!range || !range.commonAncestorContainer) return false;
+            const commonElement = range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
+                ? range.commonAncestorContainer
+                : range.commonAncestorContainer.parentElement;
+            return !!commonElement?.closest?.('input, textarea, select, button, [data-exclude-from-markdown="true"]');
+        };
         // Inline code, lists and multiple lines/blocks need the editor's own
         // clipboard format so pasting keeps their structure and formatting.
         const clipboardPayloadHasStructure = (selection, payload, plainText) => (
@@ -24024,7 +24162,10 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             plainText.includes('\n') ||
             (
                 typeof payload.html === 'string' &&
-                /<\/(?:p|div|blockquote|pre|h[1-6]|li|ul|ol|table)>\s*</i.test(payload.html)
+                (
+                    /<\/(?:p|div|blockquote|pre|h[1-6]|li|ul|ol|table)>\s*</i.test(payload.html) ||
+                    /<(?:h[1-6]|blockquote|table)\b/i.test(payload.html)
+                )
             )
         );
         editor.addEventListener('copy', handleEditorCopy);
@@ -24034,11 +24175,15 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         // クリップボードへ書く（右クリックカット・範囲選択カット対応）
         editor.addEventListener('cut', (e) => {
             if (isUpdating || e.defaultPrevented) return;
-            if (e.target?.closest?.('input, textarea, select, button, [data-exclude-from-markdown="true"]')) return;
+            const cutTargetElement = e.target && e.target.nodeType === Node.ELEMENT_NODE
+                ? e.target
+                : e.target?.parentElement;
+            if (cutTargetElement?.closest?.('input:not([type="checkbox"]), textarea, select')) return;
             const selection = window.getSelection();
             if (!selection || !selection.rangeCount || !e.clipboardData) return;
             const selectedRange = selection.getRangeAt(0);
             if (selectedRange.collapsed || !isEditorRange(selectedRange)) return;
+            if (isRangeInsideExcludedClipboardContainer(selectedRange)) return;
             if (!selectionContainsImage(selection)) {
                 const structuredPayload = createClipboardPayloadFromSelection(selection);
                 if (!structuredPayload) return;

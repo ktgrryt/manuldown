@@ -306,7 +306,10 @@ function clipboardPasteFixture({ editor, document, window, range, copy, calloutM
     return {
         data, clipboardData, imagePolicyCalls, messages, nativeImages, receive: imageImports.receive,
         incrementCopySequence: imageImports.incrementCopySequence,
-        copy(target = editor, start, end) { currentRange = range(target, start, end); return dispatch('copy'); },
+        copy(target = editor, start, end, eventTarget = editor) {
+            currentRange = range(target, start, end);
+            return dispatch('copy', eventTarget);
+        },
         cut(target, start, end, eventTarget = editor) {
             currentRange = range(target, start, end);
             return dispatch('cut', eventTarget);
@@ -1650,4 +1653,74 @@ test('TableManager copy skips when a capture-phase copy handler already handled 
         preventDefault() {}
     });
     assert.equal(setCalled, false);
+});
+
+test('portable raster data images in marked clipboard HTML preserve headings and code blocks in another document', async () => {
+    await withFixture('<p><br></p>', f => {
+        const clipboard = clipboardPasteFixture(f);
+        const pngDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+        clipboard.data.set(
+            'text/html',
+            `<!--manuldown-clipboard-start--><h1>Title</h1><p><img src="${pngDataUrl}" alt="Shot"></p><pre><code class="language-js">const x = 1;</code></pre><!--manuldown-clipboard-end-->`
+        );
+        clipboard.data.set('text/plain', 'Title\nShot\nconst x = 1;');
+
+        assert.equal(clipboard.paste().defaultPrevented, true);
+
+        assert.equal(f.editor.querySelector('h1')?.textContent, 'Title');
+        assert.equal(f.editor.querySelector('pre code')?.textContent, 'const x = 1;');
+        const img = f.editor.querySelector('img');
+        assert.ok(img);
+        assert.equal(img.getAttribute('alt'), 'Shot');
+        assert.equal(clipboard.messages.length, 1);
+        assert.equal(clipboard.messages[0].type, 'saveImage');
+        assert.equal(clipboard.messages[0].dataUrl, pngDataUrl);
+    });
+});
+
+test('forged internal image HTML with SVG data URLs, remote URLs, or data-md-path is still rejected', async () => {
+    const forgedPayloads = [
+        '<p><img src="data:image/svg+xml;base64,PHN2Zy8+"></p>',
+        '<p><img src="https://evil.example/pixel.png"></p>',
+        '<p><img src="data:image/png;base64,AAAA" data-md-path="../secret.png"></p>',
+    ];
+    for (const payload of forgedPayloads) {
+        await withFixture('<p><br></p>', f => {
+            const clipboard = clipboardPasteFixture(f);
+            clipboard.data.set('text/html', `<!--manuldown-clipboard-start--><h1>Title</h1>${payload}<!--manuldown-clipboard-end-->`);
+            clipboard.data.set('text/plain', 'fallback plain text');
+
+            assert.equal(clipboard.paste().defaultPrevented, true);
+
+            assert.equal(f.editor.textContent, 'fallback plain text');
+            assert.ok(!f.editor.querySelector('img'));
+            assert.deepEqual(clipboard.imagePolicyCalls, []);
+            assert.deepEqual(clipboard.messages, []);
+        });
+    }
+});
+
+test('copying a whole-editor selection whose event target is an excluded table edge keeps rich formatting', async () => {
+    await withFixture('<div class="md-table-wrapper"><div class="md-table-edge md-table-edge-left" data-exclude-from-markdown="true">\u00a0</div><table><tbody><tr><td>A</td></tr></tbody></table></div><h1>Title</h1><pre><code>const a = 1;</code></pre>', f => {
+        const clipboard = clipboardPasteFixture(f);
+        const edge = f.editor.querySelector('.md-table-edge-left');
+
+        assert.equal(clipboard.copy(f.editor, 0, f.editor.childNodes.length, edge).defaultPrevented, true);
+        assert.match(clipboard.data.get('text/html'), /<!--manuldown-clipboard-start-->/);
+        assert.match(clipboard.data.get('text/html'), /<h1>Title<\/h1>/);
+        assert.match(clipboard.data.get('text/html'), /<pre><code>const a = 1;<\/code><\/pre>/);
+    });
+});
+
+test('copying a single whole heading preserves heading formatting on paste', async () => {
+    await withFixture('<h1>Standalone Heading</h1>', f => {
+        const clipboard = clipboardPasteFixture(f);
+
+        assert.equal(clipboard.copy(f.editor, 0, f.editor.childNodes.length).defaultPrevented, true);
+        assert.match(clipboard.data.get('text/html'), /<h1>Standalone Heading<\/h1>/);
+
+        f.editor.innerHTML = '<p><br></p>';
+        assert.equal(clipboard.paste(f.editor.firstChild, 0, 1).defaultPrevented, true);
+        assert.equal(f.editor.querySelector('h1')?.textContent, 'Standalone Heading');
+    });
 });
