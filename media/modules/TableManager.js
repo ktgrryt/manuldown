@@ -99,6 +99,7 @@ export class TableManager {
             this._syncHeaderTogglePopover();
         }, { passive: true });
         this.editor.addEventListener('copy', (e) => this._handleCopy(e));
+        this.editor.addEventListener('cut', (e) => this._handleCut(e));
     }
 
     wrapTables() {
@@ -1511,11 +1512,11 @@ export class TableManager {
 
         if (!matrix || matrix.length === 0) return false;
 
-        e.preventDefault();
-        this.stateManager.saveState();
-
         const startCell = this._getTopLeftSelectedCell();
         if (!startCell) return false;
+
+        e.preventDefault();
+        this.stateManager.saveState();
 
         this._applyMatrix(startCell, matrix);
         this.clearCellSelection();
@@ -3061,6 +3062,34 @@ export class TableManager {
         this.clipboardMatrix = matrix;
     }
 
+    _handleCut(e) {
+        if (e.defaultPrevented || !this.hasCellSelection()) return;
+
+        const matrix = this._getSelectedMatrix();
+        if (!matrix) return;
+
+        const domSelected = typeof this._getDomSelectedCells === 'function'
+            ? this._getDomSelectedCells()
+            : [];
+        const targetCells = domSelected.length ? domSelected : (this.selectedCells || []);
+        if (!targetCells.length) return;
+
+        const text = matrix.map(row => row.map(value => /["\t\r\n]/.test(value)
+            ? '"' + value.replace(/"/g, '""') + '"'
+            : value).join('\t')).join('\n');
+        if (e.clipboardData) {
+            e.clipboardData.setData('text/plain', text);
+        }
+        e.preventDefault();
+        this.clipboardMatrix = matrix;
+
+        this.stateManager.saveState();
+        targetCells.forEach(cell => this._clearCellContent(cell));
+        this.clearCellSelection();
+        if (this.notifyChange) this.notifyChange();
+        this.stateManager.commitStateAfterChange?.();
+    }
+
     _getSelectedMatrix() {
         if (!this.selectionRange) return null;
         const { table, minRow, maxRow, minCol, maxCol } = this.selectionRange;
@@ -3079,10 +3108,12 @@ export class TableManager {
     }
 
     _getTopLeftSelectedCell() {
-        if (!this.selectionRange) return null;
-        const { table, minRow, minCol } = this.selectionRange;
-        const row = table.rows[minRow];
-        return row ? row.cells[minCol] : null;
+        if (this.selectionRange) {
+            const { table, minRow, minCol } = this.selectionRange;
+            const row = table.rows[minRow];
+            return row ? row.cells[minCol] : null;
+        }
+        return this.selectedCells && this.selectedCells.length ? this.selectedCells[0] : null;
     }
 
     _parseClipboard(text) {

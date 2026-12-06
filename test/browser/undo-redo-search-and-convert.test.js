@@ -152,4 +152,119 @@ test('undo/redo across search replace and Markdown auto-conversion', async (t) =
         assert.equal(await ed.evaluate(`document.querySelector('#editor h1')?.textContent`), 'T');
         assert.deepEqual(await ed.evaluate('window.editorErrors'), []);
     });
+
+    await t.test('deleting opaque raw HTML and undoing after host sync restores the original Markdown without corruption', async () => {
+        const Module = require('node:module');
+        const path = require('node:path');
+        const repo = path.resolve(__dirname, '../..');
+        const originalLoad = Module._load;
+        const vscodeMock = {
+            Uri: {
+                file: (p) => ({ fsPath: p, path: p, scheme: 'file', toString: () => `file://${p}` }),
+                joinPath: (base, ...parts) => {
+                    const p = path.posix.join(base.path, ...parts);
+                    return { fsPath: p, path: p, scheme: 'file', toString: () => `file://${p}` };
+                },
+            },
+            EndOfLine: { LF: 1, CRLF: 2 },
+            ExtensionMode: { Production: 1, Development: 2 },
+            workspace: {
+                getWorkspaceFolder: () => null,
+                getConfiguration: () => ({ get: (_key, fallback) => fallback }),
+            },
+        };
+        Module._load = function (request, ...args) {
+            return request === 'vscode' ? vscodeMock : originalLoad.call(this, request, ...args);
+        };
+        let MarkdownEditorProvider;
+        let MarkdownDocument;
+        try {
+            ({ MarkdownEditorProvider } = require(path.join(repo, 'out/editor/MarkdownEditorProvider')));
+            ({ MarkdownDocument } = require(path.join(repo, 'out/editor/MarkdownDocument')));
+        } finally {
+            Module._load = originalLoad;
+        }
+
+        const source = '<details>\n<summary>Info</summary>\n\nSecret\n\n</details>\n\nHello <kbd>Ctrl</kbd> and `$$`\n';
+        const uri = vscodeMock.Uri.file('/workspace/opaque-undo.md');
+        const provider = new MarkdownEditorProvider({});
+        const initialHtml = new MarkdownDocument({ getText: () => source, eol: 1, uri }).toHtml();
+        provider.rememberTrustedSourcesFromHtml(uri.toString(), initialHtml);
+
+        await ed.reset(source);
+        await ed.evaluate(`window.hostMessages.length = 0`);
+
+        // Select all and delete, syncing the deletion to the backing TextDocument.
+        await ed.evaluate(`(() => {
+            const editor = document.getElementById('editor');
+            editor.focus();
+            const range = document.createRange();
+            range.selectNodeContents(editor);
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+        })()`);
+        await ed.settle();
+        await ed.key('Backspace', 'Backspace', 8, 0);
+        await ed.waitFor(`window.hostMessages.some(m => m.type === 'update')`);
+        const deletedHtml = await ed.evaluate(`window.hostMessages.filter(m => m.type === 'update').at(-1).content`);
+        const afterDeleteMd = provider.htmlToMarkdown(deletedHtml, { getText: () => source, eol: 1, uri });
+        assert.equal(afterDeleteMd.trim(), '');
+
+        // Undo in the Webview and serialize against the post-delete TextDocument.
+        await ed.evaluate(`window.hostMessages.length = 0`);
+        await triggerHostHistory(ed, 'undo');
+        await ed.waitFor(`window.hostMessages.some(m => m.type === 'update')`);
+        const undoneHtml = await ed.evaluate(`window.hostMessages.filter(m => m.type === 'update').at(-1).content`);
+        const afterUndoMd = provider.htmlToMarkdown(undoneHtml, { getText: () => afterDeleteMd, eol: 1, uri });
+        assert.equal(afterUndoMd.trim(), source.trim());
+        assert.deepEqual(await ed.evaluate('window.editorErrors'), []);
+    });
+
+    await t.test('table multi-cell cut clears selected cells, copies TSV for paste, and supports undo/redo', async () => {
+        await ed.reset('| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n');
+        const boxes = await ed.evaluate(`Array.from(document.querySelectorAll('#editor td'), td => {
+            const r = td.getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        })`);
+        // Drag-select td[0] and td[1] ("1" and "2").
+        await ed.connection.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: boxes[0].x, y: boxes[0].y, button: 'left', clickCount: 1 }, ed.sessionId);
+        await ed.connection.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: boxes[1].x, y: boxes[1].y, button: 'left', buttons: 1 }, ed.sessionId);
+        await ed.connection.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: boxes[1].x, y: boxes[1].y, button: 'left', clickCount: 1 }, ed.sessionId);
+        await ed.settle();
+        assert.equal(await ed.evaluate(`document.querySelectorAll('#editor .md-table-cell-selected').length`), 2);
+
+        // Cmd+X cuts both cells and puts TSV on the clipboard.
+        await ed.connection.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'x', code: 'KeyX', windowsVirtualKeyCode: 88, modifiers: 4, commands: ['cut'] }, ed.sessionId);
+        await ed.connection.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'x', code: 'KeyX', windowsVirtualKeyCode: 88, modifiers: 4 }, ed.sessionId);
+        await ed.settle();
+        assert.deepEqual(
+            await ed.evaluate(`Array.from(document.querySelectorAll('#editor td'), td => td.textContent.trim())`),
+            ['', '', '3', '4']
+        );
+
+        // Shift-click td[2] and Cmd+V pastes the cut 1x2 matrix into row 2.
+        await ed.connection.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: boxes[2].x, y: boxes[2].y, button: 'left', clickCount: 1, modifiers: 8 }, ed.sessionId);
+        await ed.connection.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: boxes[2].x, y: boxes[2].y, button: 'left', clickCount: 1, modifiers: 8 }, ed.sessionId);
+        await ed.settle();
+        await ed.connection.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'v', code: 'KeyV', windowsVirtualKeyCode: 86, modifiers: 4, commands: ['paste'] }, ed.sessionId);
+        await ed.connection.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'v', code: 'KeyV', windowsVirtualKeyCode: 86, modifiers: 4 }, ed.sessionId);
+        await ed.settle();
+        assert.deepEqual(
+            await ed.evaluate(`Array.from(document.querySelectorAll('#editor td'), td => td.textContent.trim())`),
+            ['', '', '1', '2']
+        );
+
+        // Undo paste, then Undo cut -> restores original 2x2 table.
+        await triggerHostHistory(ed, 'undo');
+        assert.deepEqual(
+            await ed.evaluate(`Array.from(document.querySelectorAll('#editor td'), td => td.textContent.trim())`),
+            ['', '', '3', '4']
+        );
+        await triggerHostHistory(ed, 'undo');
+        assert.deepEqual(
+            await ed.evaluate(`Array.from(document.querySelectorAll('#editor td'), td => td.textContent.trim())`),
+            ['1', '2', '3', '4']
+        );
+        assert.deepEqual(await ed.evaluate('window.editorErrors'), []);
+    });
 });

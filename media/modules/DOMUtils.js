@@ -900,16 +900,6 @@ export class DOMUtils {
             pre.removeAttribute('data-html-view');
         });
 
-        // テーブル選択用のクラスを削除
-        const selectedCells = clone.querySelectorAll('.md-table-cell-selected');
-        selectedCells.forEach(cell => {
-            cell.classList.remove('md-table-cell-selected');
-        });
-        const selectedStructureCells = clone.querySelectorAll('.md-table-structure-selected-cell');
-        selectedStructureCells.forEach(cell => {
-            cell.classList.remove('md-table-structure-selected-cell');
-        });
-
         // Selection/caret indicators are view state, not document state. Leaving
         // them in the history fingerprint makes a cursor move look like an edit,
         // which can add a no-op Undo step and clear Redo.
@@ -921,6 +911,8 @@ export class DOMUtils {
                 }
             });
         };
+        removeTransientClass('.md-table-cell-selected', 'md-table-cell-selected');
+        removeTransientClass('.md-table-structure-selected-cell', 'md-table-structure-selected-cell');
         removeTransientClass('hr.selected', 'selected');
         removeTransientClass('input[type="checkbox"].cursor-on', 'cursor-on');
         removeTransientClass('img.image-caret-left-edge', 'image-caret-left-edge');

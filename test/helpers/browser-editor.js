@@ -52,7 +52,10 @@ async function openEditor(t, source, options = {}) {
         } catch { response.writeHead(404).end(); }
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    t.after(() => new Promise(resolve => server.close(resolve)));
+    t.after(() => new Promise(resolve => {
+        server.close(resolve);
+        server.closeAllConnections?.();
+    }));
     origin = `http://127.0.0.1:${server.address().port}`;
     html = provider.getHtmlForWebview({
         cspSource: origin,
@@ -68,7 +71,7 @@ async function openEditor(t, source, options = {}) {
             if(message.type==='update')setTimeout(()=>window.postMessage({type:'updateApplied',revision:message.revision},'*'),0);
         }});
         document.documentElement.style.cssText='--vscode-editor-background:#0d1117;--vscode-editor-foreground:#c9d1d9;--vscode-foreground:#c9d1d9;--vscode-textLink-foreground:#58a6ff;--vscode-descriptionForeground:#8b949e;--vscode-editorWidget-background:#161b22;--vscode-editorGroup-border:#30363d;--vscode-focusBorder:#58a6ff;--vscode-errorForeground:#f85149;--vscode-list-hoverBackground:#21262d;--vscode-button-secondaryBackground:#30363d;--vscode-button-secondaryForeground:#f0f6fc;--vscode-button-secondaryHoverBackground:#484f58';`;
-    html = html.replace('<script type="module"', `<script nonce="${nonce}">${bridge}</script><script type="module"`);
+    html = html.replace('<script type="module"', () => `<script nonce="${nonce}">${bridge}</script><script type="module"`);
     const browser = await openPdfBrowser(await findPdfBrowser(process.env.MANULDOWN_PDF_BROWSER || ''));
     t.after(() => browser.dispose());
     const connection = browser.connection;

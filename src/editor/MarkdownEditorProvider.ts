@@ -61,12 +61,19 @@ type CustomSlashCommandTemplate = {
     content: string;
 };
 type UnorderedListMarker = '-' | '*' | '+';
+type TrustedDocumentSources = {
+    opaque: Set<string>;
+    footnotes: Set<string>;
+    callouts: Set<string>;
+    linkTargets: Set<string>;
+};
 type MarkdownConversionContext = {
     depth: number;
     calloutDepth?: number;
     trustedBodySource?: string;
     preserveSource?: boolean;
     trustedPlaceholders?: readonly string[];
+    sessionTrustedSources?: TrustedDocumentSources;
 };
 type MarkdownListLineInfo = {
     lineIndex: number;
@@ -115,6 +122,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     private static readonly remoteImageTimeoutMs = 15_000;
     private static readonly maxInternalHeadingMarkerLength = 1024;
     private static readonly maxInternalListIndent = 1024;
+    private static readonly maxSessionTrustedSourcesPerKind = 2000;
     private static readonly defaultTocPanelWidthPx = 150;
     private static readonly minTocPanelWidthPx = 0;
     private static readonly maxTocPanelWidthPx = 480;
@@ -128,6 +136,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     private currentListIndent = '  ';
     private webviewPanels = new Map<string, vscode.WebviewPanel>();
     private initializedPanels = new WeakSet<vscode.WebviewPanel>();
+    private readonly sessionTrustedSources = new Map<string, TrustedDocumentSources>();
     private pendingSourceSelections = new Map<string, EditorTextSelection>();
     private localImageCache = new Map<string, { mtime: number; size: number; dataUrl: string; approxBytes: number }>();
     private localImageCacheBytes = 0;
@@ -1012,6 +1021,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         const renderDocumentHtml = (): string | null => {
             try {
                 const html = markdownDocument.toHtml();
+                this.rememberTrustedSourcesFromHtml(documentKey, html, document.getText());
                 documentRenderErrorShown = false;
                 return html;
             } catch (error) {
@@ -3134,6 +3144,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             if (this.webviewPanels.get(documentKey) === webviewPanel) {
                 this.transcription?.disconnect(documentKey);
                 this.webviewPanels.delete(documentKey);
+                this.sessionTrustedSources.delete(documentKey);
                 this.pendingSourceSelections.delete(documentKey);
                 this.sourceSelectionOrigins.delete(documentKey);
             }
@@ -4229,7 +4240,11 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
      * [wiki](https://ja.wikipedia.org/wiki/日本) as .../%E6%97%A5%E6%9C%AC.
      * Give a link back its decoded target when the document spells it that way.
      */
-    private restoreDocumentSpelledLinkTargets(html: string, documentText: string): string {
+    private restoreDocumentSpelledLinkTargets(
+        html: string,
+        documentText: string,
+        sessionTrustedSources?: TrustedDocumentSources
+    ): string {
         return html.replace(
             /(<a\b[^>]*?\shref=")([^"]*)(")/gi,
             (match: string, before: string, href: string, after: string) => {
@@ -4245,7 +4260,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 if (
                     !/[^\x00-\x7F]/.test(decoded) ||
                     /["<>\s]/.test(decoded) ||
-                    !documentText.includes(decoded)
+                    (!documentText.includes(decoded) && !sessionTrustedSources?.linkTargets.has(decoded))
                 ) {
                     return match;
                 }
@@ -4273,12 +4288,114 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         }
     }
 
+    private decodeBase64Source(encoded: string | null): string | null {
+        if (
+            !encoded ||
+            !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)
+        ) {
+            return null;
+        }
+        const decoded = Buffer.from(encoded, 'base64').toString('utf8');
+        if (decoded === '' || Buffer.from(decoded, 'utf8').toString('base64') !== encoded) {
+            return null;
+        }
+        return decoded;
+    }
+
+    private rememberTrustedSourcesFromHtml(documentKey: string, html: string, documentText = ''): void {
+        const hasOpaqueLike = html.includes('data-mdw-opaque-source') ||
+            html.includes('data-mdw-footnote-source') ||
+            html.includes('data-mdw-callout-source');
+        const hasPercentHref = documentText !== '' && /<a\b[^>]*?\shref="[^"]*%[0-9A-Fa-f]{2}/i.test(html);
+        if (!documentKey || (!hasOpaqueLike && !hasPercentHref)) {
+            return;
+        }
+        let entry = this.sessionTrustedSources.get(documentKey);
+        if (!entry) {
+            entry = {
+                opaque: new Set<string>(),
+                footnotes: new Set<string>(),
+                callouts: new Set<string>(),
+                linkTargets: new Set<string>(),
+            };
+            this.sessionTrustedSources.set(documentKey, entry);
+        }
+        const addBounded = (set: Set<string>, value: string): void => {
+            if (set.has(value)) {
+                set.delete(value);
+                set.add(value);
+                return;
+            }
+            while (set.size >= MarkdownEditorProvider.maxSessionTrustedSourcesPerKind) {
+                const oldest = set.values().next().value;
+                if (oldest === undefined) {
+                    break;
+                }
+                set.delete(oldest);
+            }
+            set.add(value);
+        };
+        if (hasOpaqueLike) {
+            const root = createWindow(`<div id="mdw-trusted-root">${html}</div>`).document.getElementById('mdw-trusted-root');
+            for (const node of Array.from<any>(root.querySelectorAll('[data-mdw-opaque-source]'))) {
+                const kind = node.getAttribute('data-mdw-opaque-kind');
+                const decoded = this.decodeBase64Source(node.getAttribute('data-mdw-opaque-source'));
+                if (kind && decoded !== null) {
+                    addBounded(entry.opaque, `${kind}:${decoded.replace(/\r\n?/g, '\n')}`);
+                }
+            }
+            for (const node of Array.from<any>(root.querySelectorAll('[data-mdw-footnote-source]'))) {
+                const decoded = this.decodeBase64Source(node.getAttribute('data-mdw-footnote-source'));
+                if (decoded !== null) {
+                    addBounded(entry.footnotes, decoded.replace(/\r\n?/g, '\n'));
+                }
+            }
+            for (const node of Array.from<any>(root.querySelectorAll('[data-mdw-callout-source]'))) {
+                const decoded = this.decodeBase64Source(node.getAttribute('data-mdw-callout-source'));
+                if (decoded !== null) {
+                    addBounded(entry.callouts, decoded.replace(/\r\n?/g, '\n'));
+                }
+            }
+        }
+        if (hasPercentHref) {
+            const hrefPattern = /<a\b[^>]*?\shref="([^"]*)"/gi;
+            for (const match of html.matchAll(hrefPattern)) {
+                const href = match[1];
+                if (!/%[0-9A-Fa-f]{2}/.test(href)) {
+                    continue;
+                }
+                try {
+                    const decoded = decodeURI(href.replace(/&amp;/g, '&'));
+                    if (/[^\x00-\x7F]/.test(decoded) && !/["<>\s]/.test(decoded) && documentText.includes(decoded)) {
+                        addBounded(entry.linkTargets, decoded);
+                    }
+                } catch {
+                    // Ignore malformed percent-escapes
+                }
+            }
+        }
+    }
+
+    private getSessionTrustedSources(
+        document: vscode.TextDocument,
+        context: MarkdownConversionContext
+    ): TrustedDocumentSources | undefined {
+        if (context.sessionTrustedSources) {
+            return context.sessionTrustedSources;
+        }
+        const documentKey = document?.uri?.toString?.();
+        return documentKey ? this.sessionTrustedSources.get(documentKey) : undefined;
+    }
+
     private protectOpaqueMarkdownSources(
         html: string,
         documentText: string,
-        trustedBodySource?: string
+        trustedBodySource?: string,
+        sessionTrustedSources?: TrustedDocumentSources
     ): { html: string; restore: (markdown: string) => string } {
-        const normalizedDocumentText = documentText.replace(/^[ \t]+(?=\r?$)/gm, '');
+        const lfDocumentText = documentText.replace(/\r\n?/g, '\n');
+        const normalizedDocumentText = lfDocumentText.replace(/^[ \t]+(?=$)/gm, '');
+        const lfTrustedBodySource = trustedBodySource?.replace(/\r\n?/g, '\n');
         const placeholderNamespace = this.createPlaceholderNamespace(
             `${html}\n${documentText}`,
             'OPAQUE_SOURCE'
@@ -4295,7 +4412,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             'reference-image',
             'reference-link',
         ]);
-        let renderedNestingSources: Set<string> | undefined;
+        let renderedOpaqueSources: Set<string> | undefined;
         const privateAttributePattern = /\sdata-mdw-opaque-(?:kind|source)\s*=\s*(["'])[^"']*\1/gi;
 
         const getAttribute = (attributes: string, name: string): string | null => {
@@ -4305,44 +4422,45 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             );
             return match ? match[2] : null;
         };
+        const isRenderedOpaqueSource = (kind: string, lfDecoded: string): boolean => {
+            if (!renderedOpaqueSources) {
+                // Dequoting a blockquote or dedenting a list changes continuation
+                // line prefixes. Authorize against our own rendering of the current
+                // document, never arbitrary pasted metadata.
+                const original = new MarkdownDocument({ getText: () => documentText } as vscode.TextDocument).toHtml();
+                const root = createWindow(original).document;
+                renderedOpaqueSources = new Set<string>();
+                for (const node of Array.from<any>(root.querySelectorAll('[data-mdw-opaque-source]'))) {
+                    const nodeKind = node.getAttribute('data-mdw-opaque-kind');
+                    const nodeDecoded = this.decodeBase64Source(node.getAttribute('data-mdw-opaque-source'));
+                    if (nodeKind && nodeDecoded !== null) {
+                        renderedOpaqueSources.add(`${nodeKind}:${nodeDecoded.replace(/\r\n?/g, '\n')}`);
+                    }
+                }
+            }
+            return renderedOpaqueSources.has(`${kind}:${lfDecoded}`);
+        };
         const decodeTrustedSource = (attributes: string): string | null => {
             const kind = getAttribute(attributes, 'data-mdw-opaque-kind');
             const encoded = getAttribute(attributes, 'data-mdw-opaque-source');
+            if (!kind || !allowedKinds.has(kind)) {
+                return null;
+            }
+            const decoded = this.decodeBase64Source(encoded);
+            if (decoded === null) {
+                return null;
+            }
+            const lfDecoded = decoded.replace(/\r\n?/g, '\n');
             if (
-                !kind ||
-                !allowedKinds.has(kind) ||
-                !encoded ||
-                !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)
+                !lfDocumentText.includes(lfDecoded) &&
+                !normalizedDocumentText.includes(lfDecoded) &&
+                !lfTrustedBodySource?.includes(lfDecoded) &&
+                !sessionTrustedSources?.opaque.has(`${kind}:${lfDecoded}`) &&
+                !isRenderedOpaqueSource(kind, lfDecoded)
             ) {
                 return null;
             }
-
-            const decoded = Buffer.from(encoded, 'base64').toString('utf8');
-            const isRenderedNestingSource = (): boolean => {
-                if (kind !== 'quote-source' && kind !== 'callout-source') { return false; }
-                if (!renderedNestingSources) {
-                    // Dequoting a nested source changes every line's prefix.
-                    // Authorize it against our own rendering, never pasted metadata.
-                    const original = new MarkdownDocument({ getText: () => documentText } as vscode.TextDocument).toHtml();
-                    const root = createWindow(original).document;
-                    renderedNestingSources = new Set(Array.from<any>(root.querySelectorAll('[data-mdw-opaque-source]'))
-                        .map(node => `${node.getAttribute('data-mdw-opaque-kind')}:${node.getAttribute('data-mdw-opaque-source')}`));
-                }
-                return renderedNestingSources.has(`${kind}:${encoded}`);
-            };
-            if (
-                decoded === '' ||
-                Buffer.from(decoded, 'utf8').toString('base64') !== encoded ||
-                (
-                    !documentText.includes(decoded) &&
-                    !normalizedDocumentText.includes(decoded) &&
-                    !trustedBodySource?.includes(decoded) &&
-                    !isRenderedNestingSource()
-                )
-            ) {
-                return null;
-            }
-            return decoded;
+            return lfDecoded;
         };
         const stripPrivateAttributesFromOpeningTag = (elementHtml: string): string =>
             elementHtml.replace(/^<([a-zA-Z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/, (_tag, name, attrs) =>
@@ -4391,10 +4509,11 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 let restored = markdown;
                 for (const preserved of preservedSources) {
                     // Turndown surrounds every block placeholder with up to two
-                    // structural line endings. The protected source already owns
-                    // its exact trailing boundary (including blank lines), so
-                    // consume those generated separators before restoring it.
-                    const trailingPattern = preserved.block
+                    // structural line endings. When the protected source already
+                    // owns its trailing newline(s), consume those generated
+                    // separators; otherwise keep them so the next block is not
+                    // glued onto the restored line (e.g. a quote-source block).
+                    const trailingPattern = preserved.block && preserved.source.endsWith('\n')
                         ? '(?:\\r?\\n){0,2}'
                         : '';
                     if (preserved.block) {
@@ -4460,8 +4579,12 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 continue;
             }
             const rawSource = decode(node.getAttribute('data-mdw-callout-source'))?.replace(/\r\n?/g, '\n');
-            const original = rawSource && (documentText.includes(rawSource) || context.trustedBodySource?.includes(rawSource))
-                ? parseCallout(rawSource) : null;
+            const lfTrustedBody = context.trustedBodySource?.replace(/\r\n?/g, '\n');
+            const original = rawSource && (
+                documentText.includes(rawSource) ||
+                lfTrustedBody?.includes(rawSource) ||
+                context.sessionTrustedSources?.callouts.has(rawSource)
+            ) ? parseCallout(rawSource) : null;
             const declarationOnly = original && original.footer === footer && original.format === format &&
                 (original.header === header || isCalloutTypeChange(original, parsed));
             const trustedOriginal = original && (declarationOnly || isCalloutFormatChange(original, parsed))
@@ -4518,7 +4641,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     }
 
     private protectEditableFootnotes(html: string, document: vscode.TextDocument, depth: number, trustedBodySource?: string,
-        trustedPlaceholders: readonly string[] = []): {
+        trustedPlaceholders: readonly string[] = [], sessionTrustedSources?: TrustedDocumentSources): {
         html: string;
         restore: (markdown: string) => string;
     } {
@@ -4554,15 +4677,21 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             }
             converter ??= this.getNestedConverter();
             const encoded = node.getAttribute('data-mdw-footnote-source');
-            const decoded = encoded && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)
-                ? Buffer.from(encoded, 'base64').toString('utf8') : null;
-            const original = decoded && Buffer.from(decoded, 'utf8').toString('base64') === encoded &&
-                (documentText.includes(decoded) || trustedBodySource?.includes(decoded)) ? decoded : null;
+            const decoded = this.decodeBase64Source(encoded);
+            const lfDecoded = decoded?.replace(/\r\n?/g, '\n') ?? null;
+            const lfDocumentText = documentText.replace(/\r\n?/g, '\n');
+            const lfTrustedBodySource = trustedBodySource?.replace(/\r\n?/g, '\n');
+            const original = lfDecoded && (
+                lfDocumentText.includes(lfDecoded) ||
+                lfTrustedBodySource?.includes(lfDecoded) ||
+                sessionTrustedSources?.footnotes.has(lfDecoded)
+            ) ? lfDecoded : null;
             const definition = original ? parseFootnoteDefinition(original) : null;
-            const conversionContext = {
+            const conversionContext: MarkdownConversionContext = {
                 depth: depth + 1,
                 trustedBodySource: definition?.label === label ? definition.content : undefined,
-                trustedPlaceholders
+                trustedPlaceholders,
+                sessionTrustedSources,
             };
             const markdown = converter.htmlToMarkdown(content.innerHTML, document, conversionContext);
             let source = serializeFootnoteDefinition(label, markdown);
@@ -4723,7 +4852,8 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             (this.turndownService as any).options.indent = listIndent;
 
             // Pre-process HTML to restore document-spelled link targets
-            html = this.restoreDocumentSpelledLinkTargets(html, documentText);
+            const sessionTrustedSources = this.getSessionTrustedSources(document, footnoteContext);
+            html = this.restoreDocumentSpelledLinkTargets(html, documentText, sessionTrustedSources);
             let preservedSource = { html, restore: (value: string) => value };
             if (footnoteContext.depth === 0 && footnoteContext.preserveSource !== false) {
                 const sourceText = documentText.replace(/\r\n?/g, '\n');
@@ -4738,11 +4868,13 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             html = preservedSource.html;
             const protectedCallouts = this.protectEditableCallouts(html, document, {
                 ...footnoteContext,
+                sessionTrustedSources,
                 trustedPlaceholders: [...(footnoteContext.trustedPlaceholders || []), ...protectedTocs.markers],
             });
             html = protectedCallouts.html;
             const protectedFootnotes = this.protectEditableFootnotes(html, document, footnoteContext.depth,
-                footnoteContext.trustedBodySource, [...(footnoteContext.trustedPlaceholders || []), ...protectedTocs.markers]);
+                footnoteContext.trustedBodySource, [...(footnoteContext.trustedPlaceholders || []), ...protectedTocs.markers],
+                sessionTrustedSources);
             html = protectedFootnotes.html;
             const protectedInlineSyntax = this.protectInlineSyntaxBoundaries(html);
             html = protectedInlineSyntax.html;
@@ -4750,8 +4882,14 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             // Raw HTML, front matter, comments, and reference definitions cannot
             // be represented faithfully by the editable DOM. MarkdownDocument
             // renders them as source-backed opaque nodes. Only restore a marker
-            // when its decoded source still exists in the current document.
-            const protectedOpaqueSources = this.protectOpaqueMarkdownSources(html, documentText, footnoteContext.trustedBodySource);
+            // when its decoded source came from the current document or this
+            // open editor session's trusted renders.
+            const protectedOpaqueSources = this.protectOpaqueMarkdownSources(
+                html,
+                documentText,
+                footnoteContext.trustedBodySource,
+                sessionTrustedSources
+            );
             html = protectedOpaqueSources.html;
 
             // The Webview has removed its own caret controls. Everything left

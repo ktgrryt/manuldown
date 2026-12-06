@@ -942,3 +942,86 @@ test('typing into a temporary table line is undoable and redoable', async () => 
         assert.ok(f.domUtils.getCleanedHTML().includes('<p>written</p>'));
     } finally { f.restore(); }
 });
+
+test('cutting selected table cells copies TSV, clears cells, and records history', async () => {
+    const { TableManager } = await tableManagerModulePromise;
+    const manager = Object.create(TableManager.prototype);
+    const cellA = { textContent: 'alpha' };
+    const cellB = { textContent: 'beta' };
+    const events = [];
+    manager.hasCellSelection = () => true;
+    manager._getSelectedMatrix = () => [['alpha', 'beta']];
+    manager._getDomSelectedCells = () => [cellA, cellB];
+    manager._clearCellContent = (cell) => {
+        events.push(`clear:${cell.textContent}`);
+        cell.textContent = '';
+    };
+    manager.clearCellSelection = () => events.push('clearSelection');
+    manager.stateManager = {
+        saveState: () => events.push('saveState'),
+        commitStateAfterChange: () => events.push('commitState'),
+    };
+    manager.notifyChange = () => events.push('notifyChange');
+
+    let copied;
+    let prevented = false;
+    manager._handleCut({
+        defaultPrevented: false,
+        clipboardData: { setData: (_type, value) => { copied = value; } },
+        preventDefault: () => { prevented = true; },
+    });
+
+    assert.equal(prevented, true);
+    assert.equal(copied, 'alpha\tbeta');
+    assert.deepEqual(manager.clipboardMatrix, [['alpha', 'beta']]);
+    assert.deepEqual(events, [
+        'saveState',
+        'clear:alpha',
+        'clear:beta',
+        'clearSelection',
+        'notifyChange',
+        'commitState',
+    ]);
+});
+
+test('handlePaste falls back to selectedCells[0] when selectionRange is null and skips saveState when empty', async () => {
+    const { TableManager } = await tableManagerModulePromise;
+    const window = domino.createWindow('<div><table><tr><td>old1</td><td>old2</td></tr></table></div>');
+    const table = window.document.querySelector('table');
+    const original = { window: global.window, document: global.document, Node: global.Node };
+    Object.assign(global, { window, document: window.document, Node: window.Node });
+    window.getSelection = () => ({ rangeCount: 1 });
+    try {
+        const manager = Object.create(TableManager.prototype);
+        manager.selectedCells = [table.rows[0].cells[0]];
+        manager.selectionRange = null;
+        let saved = 0;
+        let prevented = false;
+        manager.stateManager = { saveState: () => { saved++; } };
+        manager._getCellInfo = () => ({ table, rowIndex: 0, colIndex: 0 });
+        manager.clearCellSelection = () => {};
+        manager._setCursorToCellEnd = () => {};
+        manager._ensureCellNotEmpty = () => {};
+        assert.equal(manager.handlePaste({
+            clipboardData: { getData: () => 'new1\tnew2' },
+            preventDefault: () => { prevented = true; },
+        }), true);
+        assert.equal(prevented, true);
+        assert.equal(saved, 1);
+        assert.deepEqual(Array.from(table.rows[0].cells, cell => cell.textContent), ['new1', 'new2']);
+
+        // When no top-left cell can be resolved, do not call preventDefault or saveState.
+        manager.selectedCells = [];
+        manager.hasCellSelection = () => true;
+        prevented = false;
+        saved = 0;
+        assert.equal(manager.handlePaste({
+            clipboardData: { getData: () => 'x' },
+            preventDefault: () => { prevented = true; },
+        }), false);
+        assert.equal(prevented, false);
+        assert.equal(saved, 0);
+    } finally {
+        Object.assign(global, original);
+    }
+});

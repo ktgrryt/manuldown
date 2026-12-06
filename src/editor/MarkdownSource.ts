@@ -68,6 +68,14 @@ function fingerprint(node: any): string {
         let value = node.getAttribute(name);
         if (name === 'src') {
             value = node.getAttribute('data-md-path') || value;
+        } else if (name === 'data-mdw-opaque-source' && value !== null &&
+            /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) {
+            const decoded = Buffer.from(value, 'base64').toString('utf8');
+            if (Buffer.from(decoded, 'utf8').toString('base64') === value) {
+                // Top-level CRLF rendering preserves raw CRLF in data-mdw-opaque-source,
+                // while getSourceBlocks() normalizes line endings to LF.
+                value = decoded.replace(/\r\n?/g, '\n');
+            }
         }
         return value === null ? '' : `${name}=${JSON.stringify(value)}`;
     }).join(';') + (/^(TH|TD)$/.test(tag) ? `;align=${node.style.textAlign || node.getAttribute('align') || ''}` : '');

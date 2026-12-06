@@ -16,6 +16,7 @@ function createUri(uriPath) {
 function loadModules() {
     const originalLoad = Module._load;
     const vscodeMock = {
+        EndOfLine: { LF: 1, CRLF: 2 },
         Uri: {
             file: createUri,
             joinPath: (base, ...segments) => createUri(path.posix.join(base.path, ...segments)),
@@ -123,4 +124,111 @@ test('large unmatched HTML inputs finish rendering in a bounded child process', 
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, 'rendered');
+});
+
+test('CRLF top-level raw HTML and comments preserve blank lines when editing elsewhere', () => {
+    for (const source of [
+        '<details>\r\n<summary>Click</summary>\r\n\r\nHidden **text**\r\n\r\n</details>\r\n\r\nAfter\r\n',
+        '<!--\r\nmulti-line\r\ncomment\r\n-->\r\n\r\nBody\r\n',
+    ]) {
+        const document = { getText: () => source, eol: 2, uri: createUri('/workspace/crlf.md') };
+        const html = new MarkdownDocument(document).toHtml();
+        const provider = new MarkdownEditorProvider({});
+        const converted = provider.normalizeLineEndingsForDocument(
+            provider.htmlToMarkdown(`${html}\n<p>Appended</p>`, document),
+            document
+        );
+        assert.equal(converted, `${source}\r\nAppended\r\n`);
+    }
+});
+
+test('multi-line opaque HTML/comments in blockquotes, lists, and CRLF paragraphs survive sibling edits', () => {
+    const cases = [
+        '> <details>\n> <summary>A</summary>\n> B\n> </details>\n>\n> target\n',
+        '> <!--\n> multi\n> comment\n> -->\n>\n> target\n',
+        '- Before <!--\n  line1\n  line2\n  --> target\n',
+        'Before <!--\r\nline1\r\nline2\r\n--> target\r\n',
+        '> <details>\r\n> <summary>A</summary>\r\n> B\r\n> </details>\r\n>\r\n> target\r\n',
+    ];
+    for (const source of cases) {
+        const document = {
+            getText: () => source,
+            eol: source.includes('\r\n') ? 2 : 1,
+            uri: createUri('/workspace/nested-opaque.md'),
+        };
+        const html = new MarkdownDocument(document).toHtml();
+        const provider = new MarkdownEditorProvider({});
+        const out = provider.normalizeLineEndingsForDocument(
+            provider.htmlToMarkdown(html.replace('target', 'EDITED'), document),
+            document
+        );
+        assert.doesNotMatch(out, /```markdown|`<!--/, source);
+        assert.ok(out.includes('EDITED'), source);
+    }
+});
+
+test('session-trusted opaque sources, footnotes, and callouts survive delete-sync-undo while forged metadata stays blocked', () => {
+    const cases = [
+        '<details>\n<summary>Click</summary>\n\nSecret\n\n</details>\n\nAfter\n',
+        '<!-- important note -->\n\nAfter\n',
+        'Hello <kbd>Ctrl</kbd> world\n',
+        'See [Example][ex].\n\n[ex]: https://example.com "Title"\n',
+        '> outer\n> > inner\n\nAfter\n',
+        '> [!NOTE]\n> > [!TIP]\n> > inner\n\nAfter\n',
+        'Text[^1].\n\n[^1]: Note with [ref][r].\n\n[r]: https://example.com\n',
+        '<details>\r\n<summary>Click</summary>\r\n\r\nSecret\r\n\r\n</details>\r\n\r\nAfter\r\n',
+    ];
+    for (const source of cases) {
+        const provider = new MarkdownEditorProvider({});
+        const uri = createUri('/workspace/session-undo.md');
+        const eol = source.includes('\r\n') ? 2 : 1;
+        const originalDoc = { getText: () => source, eol, uri };
+        const html = new MarkdownDocument(originalDoc).toHtml();
+        provider.rememberTrustedSourcesFromHtml(uri.toString(), html);
+
+        // Simulate delete synced to the TextDocument, then Undo restoring html.
+        const emptyDoc = { getText: () => (eol === 2 ? '\r\n' : ''), eol, uri };
+        const restored = provider.normalizeLineEndingsForDocument(
+            provider.htmlToMarkdown(html, emptyDoc),
+            emptyDoc
+        );
+        assert.doesNotMatch(restored, /```markdown|`(?:<kbd>|<!--)/, source);
+        assert.ok(!restored.includes('> innerAfter'), 'quote-source keeps block separator before following paragraph');
+        if (!source.includes('> > inner') && !source.includes('> > [!TIP]')) {
+            assert.equal(restored.trim(), source.trim());
+        } else {
+            assert.ok(restored.includes(source.includes('[!TIP]') ? '> > [!TIP]' : '> > inner'));
+            assert.ok(restored.endsWith('\n\nAfter\n'));
+        }
+
+        // Another document URI must not inherit this document's session trust.
+        const otherDoc = { getText: () => '', eol: 1, uri: createUri('/workspace/other.md') };
+        const crossDoc = provider.htmlToMarkdown(html, otherDoc);
+        if (source.includes('<details>')) {
+            assert.match(crossDoc, /```markdown/);
+        }
+    }
+});
+
+test('nested blockquote quote-source preserves paragraph separator when outer quote is edited', () => {
+    const source = '> outer\n> > inner\n\nAfter\n';
+    const document = { getText: () => source, eol: 1, uri: createUri('/workspace/quote.md') };
+    const html = new MarkdownDocument(document).toHtml();
+    const out = new MarkdownEditorProvider({}).htmlToMarkdown(html.replace('outer', 'EDITED'), document);
+    assert.equal(out, '> EDITED\n> \n> > inner\n\nAfter\n');
+});
+
+test('non-ASCII link target spelling survives delete-sync-undo in the same document session', () => {
+    const source = 'See [記事](https://ja.wikipedia.org/wiki/日本) here.\n';
+    const uri = createUri('/workspace/japanese-link.md');
+    const provider = new MarkdownEditorProvider({});
+    const html = new MarkdownDocument({ getText: () => source, eol: 1, uri }).toHtml();
+    provider.rememberTrustedSourcesFromHtml(uri.toString(), html, source);
+
+    const restored = provider.htmlToMarkdown(html, { getText: () => '', eol: 1, uri });
+    assert.equal(restored, source);
+
+    // Other document URIs do not inherit this session's non-ASCII link spellings.
+    const other = provider.htmlToMarkdown(html, { getText: () => '', eol: 1, uri: createUri('/workspace/other.md') });
+    assert.match(other, /%E6%97%A5%E6%9C%AC/);
 });
