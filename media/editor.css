@@ -1805,9 +1805,9 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
     --mdw-callout-accent: var(--vscode-editorInfo-foreground, #3794ff);
     --mdw-callout-icon: var(--md-icon-information);
     position: relative;
-    border: 1px solid color-mix(in srgb, var(--mdw-callout-accent) 28%, var(--vscode-editorGroup-border));
+    border: 1px solid color-mix(in srgb, var(--mdw-callout-accent) 32%, var(--vscode-editorGroup-border, var(--md-ui-border)));
     border-radius: 3px;
-    background: color-mix(in srgb, var(--mdw-callout-accent) 8%, var(--md-block-background));
+    background: color-mix(in srgb, var(--mdw-callout-accent) 9%, var(--md-block-background));
     margin: 0.65em 0;
     padding: 10px 12px;
     color: var(--vscode-editor-foreground);
@@ -1819,7 +1819,7 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
 }
 
 #editor .mdw-callout[data-mdw-callout-variant="important"] {
-    --mdw-callout-accent: var(--vscode-symbolIcon-keywordForeground, #b180d7);
+    --mdw-callout-accent: var(--vscode-charts-purple, #8250df);
     --mdw-callout-icon: var(--md-icon-warning);
 }
 

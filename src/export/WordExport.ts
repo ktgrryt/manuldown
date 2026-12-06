@@ -47,12 +47,6 @@ export async function exportWord(
                 img { max-height: ${height}px; }
                 pre, code { font-family: "Courier New", monospace; }
                 pre, .mdw-callout { margin: 6pt 9pt 8pt; padding: 5pt 8pt; }
-                .mdw-callout-title { display: none; }
-                .mdw-callout { border: 1px solid #d5e3f5; background: #f5f9ff; }
-                .mdw-callout[data-mdw-callout-variant=tip] { border-color: #cfe8d7; background: #f4faf6; }
-                .mdw-callout[data-mdw-callout-variant=important] { border-color: #e0d3f7; background: #f9f6fe; }
-                .mdw-callout[data-mdw-callout-variant=warning] { border-color: #eadba6; background: #fdfaf0; }
-                .mdw-callout[data-mdw-callout-variant=caution] { border-color: #f1c9cd; background: #fef6f6; }
                 pre > code { display: inline; font-size: 10pt; }
                 th, td { padding: 4pt 6pt; }
                 th:not([align]) { text-align: left; }
