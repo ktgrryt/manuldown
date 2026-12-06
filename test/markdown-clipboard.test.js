@@ -1724,3 +1724,58 @@ test('copying a single whole heading preserves heading formatting on paste', asy
         assert.equal(f.editor.querySelector('h1')?.textContent, 'Standalone Heading');
     });
 });
+
+test('copying and pasting a table unwraps md-table-wrapper without nesting extra divs', async () => {
+    await withFixture('<div class="md-table-wrapper"><table><tbody><tr><td>Cell</td></tr></tbody></table></div>', f => {
+        const clipboard = clipboardPasteFixture(f);
+
+        assert.equal(clipboard.copy(f.editor, 0, f.editor.childNodes.length).defaultPrevented, true);
+        assert.doesNotMatch(clipboard.data.get('text/html'), /md-table-wrapper/);
+
+        // Even legacy clipboard HTML with a bare wrapper div around a table is unwrapped on paste.
+        clipboard.data.set('text/html', '<!--manuldown-clipboard-start--><div><table><tbody><tr><td>Cell</td></tr></tbody></table></div><!--manuldown-clipboard-end-->');
+        clipboard.data.delete('application/x-manuldown-editor-html');
+        f.editor.innerHTML = '<p><br></p>';
+        assert.equal(clipboard.paste(f.editor.firstChild, 0, 1).defaultPrevented, true);
+        assert.equal(f.editor.querySelectorAll('div').length, 0);
+        assert.equal(f.editor.querySelector('table td')?.textContent, 'Cell');
+    });
+});
+
+test('copying a single-line code block with toolbar preserves code block structure while inner text stays native', async () => {
+    await withFixture('<pre><div class="code-block-toolbar" data-exclude-from-markdown="true">js</div><code class="language-js">const a = 1;</code></pre>', f => {
+        const clipboard = clipboardPasteFixture(f);
+        const codeText = f.editor.querySelector('code').firstChild;
+
+        assert.equal(clipboard.copy(codeText, 0, codeText.length).defaultPrevented, false);
+        assert.equal(clipboard.copy(f.editor, 0, f.editor.childNodes.length).defaultPrevented, true);
+        assert.match(clipboard.data.get('text/html'), /<pre><code class="language-js">const a = 1;<\/code><\/pre>/);
+    });
+});
+
+test('front matter metadata is restored only at document start and rejects unsupported formats', async () => {
+    await withFixture('<p><br></p>', f => {
+        const clipboard = clipboardPasteFixture(f);
+        clipboard.data.set(
+            'text/html',
+            '<!--manuldown-clipboard-start--><pre class="mdw-front-matter" data-mdw-front-matter="yaml" data-mdw-front-matter-close="..."><code class="language-yaml">title: Hi</code></pre><h1>Title</h1><!--manuldown-clipboard-end-->'
+        );
+        clipboard.data.set('text/plain', 'title: Hi\nTitle');
+
+        assert.equal(clipboard.paste(f.editor, 0, 1).defaultPrevented, true);
+        const pre = f.editor.querySelector('pre');
+        assert.equal(pre?.getAttribute('data-mdw-front-matter'), 'yaml');
+        assert.equal(pre?.getAttribute('data-mdw-front-matter-close'), '...');
+        assert.ok(pre?.classList.contains('mdw-front-matter'));
+
+        // Unsupported front-matter format must fall back to an ordinary code block.
+        clipboard.data.set(
+            'text/html',
+            '<!--manuldown-clipboard-start--><pre class="mdw-front-matter" data-mdw-front-matter="html"><code class="language-html">x</code></pre><!--manuldown-clipboard-end-->'
+        );
+        f.editor.innerHTML = '<p><br></p>';
+        assert.equal(clipboard.paste(f.editor, 0, 1).defaultPrevented, true);
+        const fallbackPre = f.editor.querySelector('pre');
+        assert.equal(fallbackPre?.hasAttribute('data-mdw-front-matter'), false);
+    });
+});

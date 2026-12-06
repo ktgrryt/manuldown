@@ -160,4 +160,147 @@ test('Cmd+A select-all copy and paste preserves headings, tables, code blocks, a
     assert.equal(snapshot.start, 0);
     assert.equal(snapshot.end, 5);
     assert.equal(snapshot.editorHasSelection, false);
+
+    // 7. Footnote doc Cmd+A -> Copy -> Replace-all Paste retains footnote definition.
+    await ed.reset('Hello[^1]\n\n[^1]: Note body\n');
+    await focusNodeText(ed, '#editor p');
+    await dispatchShortcut(ed, 'a', 'KeyA', 65, 'selectAll');
+    await dispatchShortcut(ed, 'c', 'KeyC', 67, 'copy');
+    await dispatchShortcut(ed, 'v', 'KeyV', 86, 'paste');
+    snapshot = await ed.evaluate(`(() => ({
+        defCount: document.querySelectorAll('#editor [data-mdw-footnote-definition]').length,
+        defText: document.querySelector('#editor [data-mdw-footnote-definition] .mdw-footnote-content')?.textContent?.trim(),
+        missing: document.querySelectorAll('#editor .mdw-footnote-missing').length,
+        errors: window.editorErrors,
+    }))()`);
+    assert.deepEqual(snapshot.errors, []);
+    assert.equal(snapshot.defCount, 1);
+    assert.equal(snapshot.defText, 'Note body');
+    assert.equal(snapshot.missing, 0);
+
+    // 8. Cmd+A -> Cut -> Paste cleanly empties the editor (no leftover code block) and restores full formatting.
+    await ed.reset(baseMd);
+    await focusNodeText(ed, '#editor p');
+    await dispatchShortcut(ed, 'a', 'KeyA', 65, 'selectAll');
+    await dispatchShortcut(ed, 'x', 'KeyX', 88, 'cut');
+    const afterCut = await ed.evaluate(`document.getElementById('editor').innerHTML.replace(/<div class="md-table-insert-line[^>]*><\\/div>/g, '')`);
+    assert.equal(afterCut, '');
+    await dispatchShortcut(ed, 'v', 'KeyV', 86, 'paste');
+    snapshot = await ed.evaluate(`(() => ({
+        h1Text: document.querySelector('#editor h1')?.textContent,
+        codeText: document.querySelector('#editor pre code')?.textContent?.trim(),
+        errors: window.editorErrors,
+    }))()`);
+    assert.deepEqual(snapshot.errors, []);
+    assert.equal(snapshot.h1Text, 'Title');
+    assert.equal(snapshot.codeText, 'const x = 1;');
+
+    // 9. Image doc Cmd+A -> Cut -> Paste into another document preserves headings, images, and code blocks.
+    await ed.reset(`# Cut Title\n\n![Shot](${tinyPng})\n\n\`\`\`js\nconst z = 3;\n\`\`\`\n`);
+    await focusNodeText(ed, '#editor h1');
+    await dispatchShortcut(ed, 'a', 'KeyA', 65, 'selectAll');
+    await dispatchShortcut(ed, 'x', 'KeyX', 88, 'cut');
+    await new Promise(resolve => setTimeout(resolve, 200));
+    await ed.connection.send('Page.reload', {}, ed.sessionId);
+    await ed.waitFor(`document.body && document.body.dataset.editorState === 'ready'`);
+    await ed.reset('');
+    await clearEditorToEmptyParagraph(ed);
+    await dispatchShortcut(ed, 'v', 'KeyV', 86, 'paste');
+    await new Promise(resolve => setTimeout(resolve, 100));
+    snapshot = await ed.evaluate(`(() => ({
+        h1Text: document.querySelector('#editor h1')?.textContent,
+        imgAlt: document.querySelector('#editor img')?.getAttribute('alt'),
+        codeText: document.querySelector('#editor pre code')?.textContent?.trim(),
+        errors: window.editorErrors,
+    }))()`);
+    assert.deepEqual(snapshot.errors, []);
+    assert.equal(snapshot.h1Text, 'Cut Title');
+    assert.equal(snapshot.imgAlt, 'Shot');
+    assert.equal(snapshot.codeText, 'const z = 3;');
+
+    // 10. Single-line code block only: Cmd+A -> Copy -> Paste retains code block structure.
+    await ed.reset('```js\nconst only = 1;\n```\n');
+    await focusNodeText(ed, '#editor pre code');
+    await dispatchShortcut(ed, 'a', 'KeyA', 65, 'selectAll');
+    await dispatchShortcut(ed, 'c', 'KeyC', 67, 'copy');
+    await clearEditorToEmptyParagraph(ed);
+    await dispatchShortcut(ed, 'v', 'KeyV', 86, 'paste');
+    snapshot = await ed.evaluate(`(() => ({
+        preCount: document.querySelectorAll('#editor pre').length,
+        codeClass: document.querySelector('#editor pre code')?.className,
+        codeText: document.querySelector('#editor pre code')?.textContent?.trim(),
+        errors: window.editorErrors,
+    }))()`);
+    assert.deepEqual(snapshot.errors, []);
+    assert.equal(snapshot.preCount, 1);
+    assert.equal(snapshot.codeClass, 'language-js');
+    assert.equal(snapshot.codeText, 'const only = 1;');
+
+    // 11. Table Cmd+A -> Copy -> Paste repeated twice does not nest extra wrapper divs.
+    await ed.reset('| A | B |\n| --- | --- |\n| 1 | 2 |\n');
+    await focusNodeText(ed, '#editor td');
+    for (let i = 0; i < 2; i++) {
+        await dispatchShortcut(ed, 'a', 'KeyA', 65, 'selectAll');
+        await dispatchShortcut(ed, 'c', 'KeyC', 67, 'copy');
+        await dispatchShortcut(ed, 'v', 'KeyV', 86, 'paste');
+    }
+    snapshot = await ed.evaluate(`(() => {
+        const wrapper = document.querySelector('#editor .md-table-wrapper');
+        return {
+            parentId: wrapper?.parentElement?.id,
+            tableCount: document.querySelectorAll('#editor table').length,
+            errors: window.editorErrors,
+        };
+    })()`);
+    assert.deepEqual(snapshot.errors, []);
+    assert.equal(snapshot.parentId, 'editor');
+    assert.equal(snapshot.tableCount, 1);
+
+    // 12. Front matter + heading + code block Cmd+A -> Copy -> Paste preserves front matter.
+    await ed.reset('---\ntitle: Hello\n---\n\n# FM Heading\n\n```js\nconst fm = 1;\n```\n');
+    await focusNodeText(ed, '#editor h1');
+    await dispatchShortcut(ed, 'a', 'KeyA', 65, 'selectAll');
+    await dispatchShortcut(ed, 'c', 'KeyC', 67, 'copy');
+    await clearEditorToEmptyParagraph(ed);
+    await dispatchShortcut(ed, 'v', 'KeyV', 86, 'paste');
+    snapshot = await ed.evaluate(`(() => ({
+        frontMatter: document.querySelector('#editor pre')?.getAttribute('data-mdw-front-matter'),
+        h1Text: document.querySelector('#editor h1')?.textContent,
+        codeCount: document.querySelectorAll('#editor pre').length,
+        errors: window.editorErrors,
+    }))()`);
+    assert.deepEqual(snapshot.errors, []);
+    assert.equal(snapshot.frontMatter, 'yaml');
+    assert.equal(snapshot.h1Text, 'FM Heading');
+    assert.equal(snapshot.codeCount, 2);
+
+    // 13. Cmd+A -> Enter, IME composition, and plain-text paste all replace cleanly into a paragraph.
+    await ed.reset(baseMd);
+    await focusNodeText(ed, '#editor p');
+    await dispatchShortcut(ed, 'a', 'KeyA', 65, 'selectAll');
+    await ed.key('Enter', 'Enter', 13);
+    await ed.settle();
+    const afterEnter = await ed.evaluate(`document.getElementById('editor').innerHTML.replace(/<div class="md-table-insert-line[^>]*><\\/div>/g, '')`);
+    assert.equal(afterEnter, '<p><br></p>');
+
+    await ed.reset(baseMd);
+    await focusNodeText(ed, '#editor p');
+    await dispatchShortcut(ed, 'a', 'KeyA', 65, 'selectAll');
+    await ed.connection.send('Input.imeSetComposition', { text: 'あ', selectionStart: 1, selectionEnd: 1 }, ed.sessionId);
+    await ed.connection.send('Input.insertText', { text: 'あ' }, ed.sessionId);
+    await ed.settle();
+    const afterIme = await ed.evaluate(`document.getElementById('editor').innerHTML.replace(/<div class="md-table-insert-line[^>]*><\\/div>/g, '')`);
+    assert.equal(afterIme, '<p>あ</p>');
+
+    await ed.reset(baseMd);
+    await focusNodeText(ed, '#editor p');
+    await dispatchShortcut(ed, 'a', 'KeyA', 65, 'selectAll');
+    await ed.evaluate(`(() => {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', 'plain replacement');
+        document.getElementById('editor').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    })()`);
+    await ed.settle();
+    const afterPlainPaste = await ed.evaluate(`document.getElementById('editor').innerHTML.replace(/<div class="md-table-insert-line[^>]*><\\/div>/g, '')`);
+    assert.equal(afterPlainPaste, '<p>plain replacement</p>');
 });

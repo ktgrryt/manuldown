@@ -3465,7 +3465,14 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         const fragment = range.cloneContents();
         const wrapper = document.createElement('div');
         wrapper.appendChild(fragment);
+        const hasCodeBlockToolbar = !!wrapper.querySelector('pre .code-block-toolbar');
         wrapper.querySelectorAll('[data-exclude-from-markdown="true"]').forEach((node) => node.remove());
+        wrapper.querySelectorAll('.md-table-wrapper').forEach((tableWrapper) => {
+            const table = tableWrapper.querySelector('table');
+            if (table) {
+                tableWrapper.replaceWith(table);
+            }
+        });
         const enclosingCode = domUtils.getParentElement(range.commonAncestorContainer, 'CODE');
         const hasInlineCode = !domUtils.getParentElement(range.commonAncestorContainer, 'PRE') &&
             (!!enclosingCode || Array.from(wrapper.querySelectorAll('code')).some(code => !code.closest('pre')));
@@ -3483,7 +3490,8 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         return {
             html: wrapper.innerHTML,
             text,
-            hasInlineCode
+            hasInlineCode,
+            hasCodeBlockToolbar
         };
     }
 
@@ -19679,8 +19687,23 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             return;
         }
 
-        // チェックボックス上でEnter → チェック状態をトグル
         if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !e.isComposing && !isComposing) {
+            if (!range.collapsed && isRangeCoveringEntireEditor(range)) {
+                e.preventDefault();
+                e.stopPropagation();
+                stateManager.saveState();
+                clearEditorContentAndPlaceCaret(selection);
+                const paragraph = document.createElement('p');
+                paragraph.appendChild(document.createElement('br'));
+                editor.appendChild(paragraph);
+                placeCollapsedCaret(selection, paragraph, 0);
+                pendingDeleteListItem = null;
+                pendingListStructureRestore = null;
+                pendingStrikeCleanup = false;
+                pendingCtrlKDeleteSync = false;
+                notifyChangeImmediate();
+                return;
+            }
             const checkboxForEnter = isCursorOnCheckbox();
             if (checkboxForEnter) {
                 e.preventDefault();
@@ -20239,6 +20262,15 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             if (!stateManager.flushDebouncedState()) {
                 stateManager.saveState();
             }
+            const compSelection = window.getSelection();
+            const compRange = compSelection && compSelection.rangeCount ? compSelection.getRangeAt(0) : null;
+            if (compRange && !compRange.collapsed && isRangeCoveringEntireEditor(compRange)) {
+                clearEditorContentAndPlaceCaret(compSelection);
+                const paragraph = document.createElement('p');
+                paragraph.appendChild(document.createElement('br'));
+                editor.appendChild(paragraph);
+                placeCollapsedCaret(compSelection, paragraph, 0);
+            }
             cursorManager.prepareInlineCodeComposition();
         }, true);
 
@@ -20347,6 +20379,27 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                     collapsed: selectionIsCaret
                 })) {
                     stateManager.saveState();
+                }
+            }
+
+            if (e.inputType === 'insertParagraph') {
+                const selection = window.getSelection();
+                const range = selection && selection.rangeCount ? selection.getRangeAt(0) : null;
+                if (range && !range.collapsed && isRangeCoveringEntireEditor(range)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    stateManager.saveState();
+                    clearEditorContentAndPlaceCaret(selection);
+                    const p = document.createElement('p');
+                    p.appendChild(document.createElement('br'));
+                    editor.appendChild(p);
+                    placeCollapsedCaret(selection, p, 0);
+                    pendingDeleteListItem = null;
+                    pendingListStructureRestore = null;
+                    pendingStrikeCleanup = false;
+                    pendingCtrlKDeleteSync = false;
+                    notifyChangeImmediate();
+                    return;
                 }
             }
 
@@ -21842,7 +21895,20 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             cleanupEmptyStrikes();
             unwrapStrikeAtSelection();
 
-            if (!range.collapsed) {
+            const replacingEntireEditor = !range.collapsed &&
+                typeof isRangeCoveringEntireEditor === 'function' &&
+                isRangeCoveringEntireEditor(range);
+            if (replacingEntireEditor) {
+                Array.from(editor.childNodes || []).forEach((child) => {
+                    if (!(child.nodeType === Node.ELEMENT_NODE && child.classList?.contains('md-table-insert-line'))) {
+                        child.remove();
+                    }
+                });
+                const paragraph = document.createElement('p');
+                editor.insertBefore(paragraph, editor.firstChild);
+                range.setStart(paragraph, 0);
+                range.collapse(true);
+            } else if (!range.collapsed) {
                 range.deleteContents();
             }
 
@@ -21979,6 +22045,27 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                     block.replaceWith(placeholder);
                     tocPlaceholders.push(id);
                 });
+            }
+            let frontMatterSpec = null;
+            const firstTemplateChild = Array.from(tocTemplate.content.childNodes || []).find((child) => !(
+                child.nodeType === Node.TEXT_NODE && (child.textContent || '').trim() === ''
+            ));
+            if (
+                firstTemplateChild &&
+                firstTemplateChild.nodeType === Node.ELEMENT_NODE &&
+                firstTemplateChild.tagName === 'PRE' &&
+                firstTemplateChild.hasAttribute('data-mdw-front-matter')
+            ) {
+                const format = String(firstTemplateChild.getAttribute('data-mdw-front-matter') || '').trim().toLowerCase();
+                if (format === 'yaml' || format === 'toml') {
+                    const close = format === 'yaml' && firstTemplateChild.getAttribute('data-mdw-front-matter-close') === '...'
+                        ? '...'
+                        : '';
+                    let id = `mdw-front-matter-copy-${Date.now()}`;
+                    while (tocTemplate.content.querySelector(`[id="${id}"]`)) id += '-x';
+                    firstTemplateChild.id = id;
+                    frontMatterSpec = { id, format, close };
+                }
             }
             const nativeImageSlots = [];
             const container = createSanitizedContainerFromHtml(tocTemplate.innerHTML, {
@@ -22202,7 +22289,15 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             if (!trustedInternalContent) {
                 autoLinkUrlTextNodesInContainer(container);
             }
-            const importedFootnotes = footnoteManager.restoreClipboardImport(container, preparedFootnotes, trustedInternalContent);
+            const replacingEntireEditor = !range.collapsed &&
+                typeof isRangeCoveringEntireEditor === 'function' &&
+                isRangeCoveringEntireEditor(range);
+            const importedFootnotes = footnoteManager.restoreClipboardImport(
+                container,
+                preparedFootnotes,
+                trustedInternalContent,
+                { replacingEditor: replacingEntireEditor }
+            );
             mathManager.restoreClipboardImport(container, preparedMath);
             calloutManager.restoreClipboardImport(container, preparedCallouts);
             importedFootnotes.forEach(note => calloutManager.restoreClipboardImport(note, preparedCallouts));
@@ -22211,6 +22306,43 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             for (const id of tocPlaceholders) {
                 container.querySelector(`[id="${id}"]`)?.replaceWith(inlineTocManager.createBlock());
             }
+            if (frontMatterSpec) {
+                const candidate = container.querySelector(`pre[id="${frontMatterSpec.id}"]`);
+                if (candidate) {
+                    candidate.removeAttribute('id');
+                    const firstContainerChild = Array.from(container.childNodes || []).find((child) => !(
+                        child.nodeType === Node.TEXT_NODE && (child.textContent || '').trim() === ''
+                    ));
+                    const atDocumentStart = replacingEntireEditor || (() => {
+                        try {
+                            const beforeRange = document.createRange();
+                            beforeRange.setStart(editor, 0);
+                            beforeRange.setEnd(range.startContainer, range.startOffset);
+                            return typeof rangeContainsRenderableContent === 'function'
+                                ? !rangeContainsRenderableContent(beforeRange, { ignoreCalloutTitle: true })
+                                : (beforeRange.toString() || '').trim() === '';
+                        } catch (_e) {
+                            return false;
+                        }
+                    })();
+                    if (atDocumentStart && firstContainerChild === candidate) {
+                        candidate.classList.add('mdw-front-matter');
+                        candidate.setAttribute('data-mdw-front-matter', frontMatterSpec.format);
+                        if (frontMatterSpec.close === '...') {
+                            candidate.setAttribute('data-mdw-front-matter-close', '...');
+                        }
+                    }
+                }
+            }
+            Array.from(container.querySelectorAll('div')).forEach((div) => {
+                if (div.attributes.length > 0) return;
+                const meaningful = Array.from(div.childNodes || []).filter((child) => !(
+                    child.nodeType === Node.TEXT_NODE && (child.textContent || '').trim() === ''
+                ));
+                if (meaningful.length === 1 && meaningful[0].nodeType === Node.ELEMENT_NODE && meaningful[0].tagName === 'TABLE') {
+                    div.replaceWith(meaningful[0]);
+                }
+            });
             container.querySelectorAll('img').forEach(markPastedDataImage);
             importedFootnotes.forEach(note => note.querySelectorAll('img').forEach(markPastedDataImage));
             if (!container.textContent && !container.querySelector('img,br,table,hr,ul,ol,input,pre,[data-mdw-toc="true"]') &&
@@ -22266,11 +22398,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             }
             if (hasTopLevelBlock) {
                 const insertedQuotes = nodes.filter(node => node.nodeType === Node.ELEMENT_NODE && node.tagName === 'BLOCKQUOTE');
-                if (
-                    !range.collapsed &&
-                    typeof isRangeCoveringEntireEditor === 'function' &&
-                    isRangeCoveringEntireEditor(range)
-                ) {
+                if (replacingEntireEditor) {
                     Array.from(editor.childNodes || []).forEach((child) => {
                         if (!(child.nodeType === Node.ELEMENT_NODE && child.classList?.contains('md-table-insert-line'))) {
                             child.remove();
@@ -22406,7 +22534,20 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 notifyChange();
                 return true;
             }
-            if (!range.collapsed) {
+            const replacingEntireEditor = !range.collapsed &&
+                typeof isRangeCoveringEntireEditor === 'function' &&
+                isRangeCoveringEntireEditor(range);
+            if (replacingEntireEditor) {
+                Array.from(editor.childNodes || []).forEach((child) => {
+                    if (!(child.nodeType === Node.ELEMENT_NODE && child.classList?.contains('md-table-insert-line'))) {
+                        child.remove();
+                    }
+                });
+                const paragraph = document.createElement('p');
+                editor.insertBefore(paragraph, editor.firstChild);
+                range.setStart(paragraph, 0);
+                range.collapse(true);
+            } else if (!range.collapsed) {
                 range.deleteContents();
             }
 
@@ -22477,7 +22618,20 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 notifyChange();
                 return true;
             }
-            if (!range.collapsed) {
+            const replacingEntireEditor = !range.collapsed &&
+                typeof isRangeCoveringEntireEditor === 'function' &&
+                isRangeCoveringEntireEditor(range);
+            if (replacingEntireEditor) {
+                Array.from(editor.childNodes || []).forEach((child) => {
+                    if (!(child.nodeType === Node.ELEMENT_NODE && child.classList?.contains('md-table-insert-line'))) {
+                        child.remove();
+                    }
+                });
+                const paragraph = document.createElement('p');
+                editor.insertBefore(paragraph, editor.firstChild);
+                range.setStart(paragraph, 0);
+                range.collapse(true);
+            } else if (!range.collapsed) {
                 range.deleteContents();
             }
 
@@ -23093,7 +23247,20 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             }
 
             stateManager.saveState();
-            if (!range.collapsed) {
+            const replacingEntireEditor = !range.collapsed &&
+                typeof isRangeCoveringEntireEditor === 'function' &&
+                isRangeCoveringEntireEditor(range);
+            if (replacingEntireEditor) {
+                Array.from(editor.childNodes || []).forEach((child) => {
+                    if (!(child.nodeType === Node.ELEMENT_NODE && child.classList?.contains('md-table-insert-line'))) {
+                        child.remove();
+                    }
+                });
+                const paragraph = document.createElement('p');
+                editor.insertBefore(paragraph, editor.firstChild);
+                range.setStart(paragraph, 0);
+                range.collapse(true);
+            } else if (!range.collapsed) {
                 range.deleteContents();
             }
 
@@ -24099,52 +24266,56 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             const effectiveFallbackText = imageSnapshot?.singleImage ? '' : fallbackText;
             writeClipboardPayload(e.clipboardData, payload, effectiveFallbackText, plainText);
             if (imageSnapshot) {
-                if (typeof document.hasFocus === 'function' && !document.hasFocus()) {
-                    try {
-                        window.focus?.();
-                    } catch (_focusError) {
-                        // Ignore focus failures in restricted webview contexts.
-                    }
-                    if (typeof focusEditorWithoutScroll === 'function') {
-                        focusEditorWithoutScroll();
-                    }
-                }
-                const sequence = clipboardCopySequence;
-                const isCurrent = () => sequence === clipboardCopySequence;
-                void writeImageClipboard(imageSnapshot, {
-                    clipboard: navigator.clipboard,
-                    ClipboardItem: window.ClipboardItem,
-                    Blob: window.Blob,
-                    markHtml: html => `${INTERNAL_EDITOR_HTML_MARKER_START}${html}${INTERNAL_EDITOR_HTML_MARKER_END}`,
-                    isCurrent
-                }).then(result => {
-                    if (!isCurrent()) return;
-                    if (imageSnapshot.singleImage) {
-                        trustedClipboardPayload = null;
-                        trustedClipboardImage = result.signature
-                            ? {
-                                html: result.html,
-                                images: imageSnapshot.originalImages,
-                                signature: result.signature,
-                                createdAt: Date.now(),
-                                sequence
-                            }
-                            : null;
-                    } else {
-                        trustedClipboardImage = null;
-                        trustedClipboardPayload = {
-                            html: result.html,
-                            plainText,
-                            images: imageSnapshot.originalImages,
-                            createdAt: Date.now()
-                        };
-                    }
-                }).catch(error => {
-                    if (!isCurrent()) return;
-                    console.error('[clipboard] Failed to copy image data:', error);
-                    vscode.postMessage({ type: 'imageCopyFailed' });
-                });
+                startAsyncImageClipboardWrite(imageSnapshot, plainText);
             }
+        };
+        const startAsyncImageClipboardWrite = (imageSnapshot, plainText) => {
+            if (!imageSnapshot) return;
+            if (typeof document.hasFocus === 'function' && !document.hasFocus()) {
+                try {
+                    window.focus?.();
+                } catch (_focusError) {
+                    // Ignore focus failures in restricted webview contexts.
+                }
+                if (typeof focusEditorWithoutScroll === 'function') {
+                    focusEditorWithoutScroll();
+                }
+            }
+            const sequence = clipboardCopySequence;
+            const isCurrent = () => sequence === clipboardCopySequence;
+            void writeImageClipboard(imageSnapshot, {
+                clipboard: navigator.clipboard,
+                ClipboardItem: window.ClipboardItem,
+                Blob: window.Blob,
+                markHtml: html => `${INTERNAL_EDITOR_HTML_MARKER_START}${html}${INTERNAL_EDITOR_HTML_MARKER_END}`,
+                isCurrent
+            }).then(result => {
+                if (!isCurrent()) return;
+                if (imageSnapshot.singleImage) {
+                    trustedClipboardPayload = null;
+                    trustedClipboardImage = result.signature
+                        ? {
+                            html: result.html,
+                            images: imageSnapshot.originalImages,
+                            signature: result.signature,
+                            createdAt: Date.now(),
+                            sequence
+                        }
+                        : null;
+                } else {
+                    trustedClipboardImage = null;
+                    trustedClipboardPayload = {
+                        html: result.html,
+                        plainText,
+                        images: imageSnapshot.originalImages,
+                        createdAt: Date.now()
+                    };
+                }
+            }).catch(error => {
+                if (!isCurrent()) return;
+                console.error('[clipboard] Failed to copy image data:', error);
+                vscode.postMessage({ type: 'imageCopyFailed' });
+            });
         };
         const isRangeInsideExcludedClipboardContainer = (range) => {
             if (!range || !range.commonAncestorContainer) return false;
@@ -24158,6 +24329,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         const clipboardPayloadHasStructure = (selection, payload, plainText) => (
             selectionContainsListStructure(selection) ||
             payload.hasInlineCode ||
+            payload.hasCodeBlockToolbar ||
             /data-mdw-(?:callout|footnote-(?:ref|definition)|math|toc)=/.test(payload.html || '') ||
             plainText.includes('\n') ||
             (
@@ -24184,6 +24356,8 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             const selectedRange = selection.getRangeAt(0);
             if (selectedRange.collapsed || !isEditorRange(selectedRange)) return;
             if (isRangeInsideExcludedClipboardContainer(selectedRange)) return;
+            const cuttingEntireEditor = typeof isRangeCoveringEntireEditor === 'function' &&
+                isRangeCoveringEntireEditor(selectedRange);
             if (!selectionContainsImage(selection)) {
                 const structuredPayload = createClipboardPayloadFromSelection(selection);
                 if (!structuredPayload) return;
@@ -24196,6 +24370,12 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 writeClipboardPayload(e.clipboardData, structuredPayload, structuredFallbackText, structuredPlainText);
                 stateManager.saveState();
                 typingUndoGroup.break();
+                if (cuttingEntireEditor) {
+                    clearEditorContentAndPlaceCaret(selection);
+                    hideImageResizeOverlay();
+                    notifyChangeImmediate();
+                    return;
+                }
                 // Delete the way a native cut would, so list items and blocks
                 // around the selection merge as they do for Backspace.
                 const cutRangeDeleteListContext = captureRangeDeleteListContext(selectedRange);
@@ -24248,17 +24428,41 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             if (!payload || !e.clipboardData) return;
             const selectedImageOnly = !!getSelectedImageNodeFromRange(selectedRange);
             const fallbackText = selectedImageOnly ? '' : selection.toString();
-            const plainText = payload.text || selection.toString();
+            let plainText = payload.text || selection.toString();
+            const imageSnapshotOptions = {
+                document,
+                imageAltText: image => parseImageAltSizeSpec(image.getAttribute('alt') || '').altText,
+                serializePlainText: container => normalizeClipboardPlainText(fragmentToClipboardPlainText(container))
+            };
+            const directSnapshot = createImageClipboardSnapshot(payload.html, imageSnapshotOptions);
+            let imageSnapshot = null;
+            if (directSnapshot) {
+                const clipboardHtmlOptions = directSnapshot.singleImage
+                    ? { includeBlockAncestors: false, includeFootnoteDefinitions: false }
+                    : undefined;
+                payload.html = createMarkdownClipboardHtml(editor, selectedRange, footnoteManager, clipboardHtmlOptions) || payload.html;
+                imageSnapshot = createImageClipboardSnapshot(payload.html, imageSnapshotOptions);
+                if (imageSnapshot) plainText = imageSnapshot.singleImage ? '' : imageSnapshot.text;
+            }
 
             e.preventDefault();
-            writeClipboardPayload(e.clipboardData, payload, fallbackText, plainText);
+            const effectiveFallbackText = imageSnapshot?.singleImage ? '' : fallbackText;
+            writeClipboardPayload(e.clipboardData, payload, effectiveFallbackText, plainText);
+            if (imageSnapshot) {
+                startAsyncImageClipboardWrite(imageSnapshot, plainText);
+            }
 
             const range = selectedRange;
             stateManager.saveState();
-            range.deleteContents();
-            range.collapse(true);
-            selection.removeAllRanges();
-            selection.addRange(range);
+            typingUndoGroup.break();
+            if (cuttingEntireEditor) {
+                clearEditorContentAndPlaceCaret(selection);
+            } else {
+                range.deleteContents();
+                range.collapse(true);
+                selection.removeAllRanges();
+                selection.addRange(range);
+            }
 
             hideImageResizeOverlay();
             notifyChangeImmediate();

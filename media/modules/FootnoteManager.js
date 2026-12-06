@@ -95,13 +95,17 @@ export class FootnoteManager {
         return { html: template.innerHTML, references, definitions: definitions.reverse() };
     }
 
-    restoreClipboardImport(container, prepared, reuseExisting = false) {
+    restoreClipboardImport(container, prepared, reuseExisting = false, { replacingEditor = false } = {}) {
         const document = this.editor.ownerDocument;
         const placeholders = new Map(Array.from(container.querySelectorAll('[id]')).map(node => [node.id, node]));
-        const existing = new Map(Array.from(this.editor.querySelectorAll('div[data-mdw-footnote-definition]'))
-            .map(node => [node.getAttribute('data-mdw-footnote-definition'), node]));
-        const occupied = new Set(Array.from(this.editor.querySelectorAll('[data-mdw-footnote-ref], [data-mdw-footnote-definition]'))
-            .map(node => node.getAttribute('data-mdw-footnote-ref') || node.getAttribute('data-mdw-footnote-definition')));
+        const existing = replacingEditor
+            ? new Map()
+            : new Map(Array.from(this.editor.querySelectorAll('div[data-mdw-footnote-definition]'))
+                .map(node => [node.getAttribute('data-mdw-footnote-definition'), node]));
+        const occupied = replacingEditor
+            ? new Set()
+            : new Set(Array.from(this.editor.querySelectorAll('[data-mdw-footnote-ref], [data-mdw-footnote-definition]'))
+                .map(node => node.getAttribute('data-mdw-footnote-ref') || node.getAttribute('data-mdw-footnote-definition')));
         const mapping = new Map();
         const referenced = new Set(prepared.references.map(reference => reference.key));
         let nextLabel = 1;
