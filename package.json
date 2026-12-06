@@ -877,11 +877,9 @@
   "dependencies": {
     "@mixmark-io/domino": "^2.2.0",
     "docx": "^9.15.4",
-    "fflate": "^0.8.3",
     "marked": "^11.1.1",
     "pdf-lib": "^1.17.1",
     "prismjs": "^1.30.0",
-    "turndown": "^7.2.2",
-    "turndown-plugin-gfm": "^1.0.2"
+    "turndown": "^7.2.2"
   }
 }

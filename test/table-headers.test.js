@@ -4,7 +4,7 @@ const Module = require('node:module');
 const path = require('node:path');
 const test = require('node:test');
 const domino = require('@mixmark-io/domino');
-const { unzipSync, strFromU8 } = require('fflate');
+const { unzipSync, strFromU8 } = require('./helpers/zip');
 const { loadPdfModules, uri } = require('./helpers/pdf-modules');
 
 const tableManagerSource = fs.readFileSync(

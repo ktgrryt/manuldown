@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const test = require('node:test');
-const { unzipSync, strFromU8 } = require('fflate');
+const { unzipSync, strFromU8 } = require('./helpers/zip');
 const { loadPdfModules, uri } = require('./helpers/pdf-modules');
 
 const sourceUri = uri('/workspace/手順.MD');

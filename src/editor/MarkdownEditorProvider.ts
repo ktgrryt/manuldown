@@ -48,7 +48,6 @@ import { PdfPreviewProvider } from '../export/PdfPreviewProvider';
 import { runUnusedImageCleanup, UnusedImageCandidate } from './MarkdownImageCleanup';
 import TurndownService from 'turndown';
 const { createWindow } = require('@mixmark-io/domino');
-const { gfm } = require('turndown-plugin-gfm');
 
 function imageReferenceLabel(node: any): string | undefined {
     const label = node.getAttribute('data-mdw-reference-label')?.replace(/\s+/g, ' ');
@@ -228,7 +227,34 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 return node.isBlock ? '\n\n' : '';
             }
         });
-        this.turndownService.use(gfm);
+        const highlightCodeBlockPattern = /highlight-(?:text|source)-([a-z0-9]+)/;
+        this.turndownService.addRule('highlightedCodeBlock', {
+            filter: (node: any) => {
+                const firstChild = node.firstChild;
+                return !!(
+                    node.nodeName === 'DIV' &&
+                    typeof node.className === 'string' &&
+                    highlightCodeBlockPattern.test(node.className) &&
+                    firstChild &&
+                    firstChild.nodeName === 'PRE'
+                );
+            },
+            replacement: (_content: string, node: any, options: any) => {
+                const className = typeof node.className === 'string' ? node.className : '';
+                const language = (className.match(highlightCodeBlockPattern) || [null, ''])[1];
+                const code = String(node.firstChild?.textContent || '');
+                const fenceChar = String(options?.fence || '```').charAt(0) || '`';
+                const fencePattern = fenceChar === '~' ? /~+/g : /`+/g;
+                let longestRun = 0;
+                for (const match of code.matchAll(fencePattern)) {
+                    if (match[0].length > longestRun) {
+                        longestRun = match[0].length;
+                    }
+                }
+                const fence = fenceChar.repeat(Math.max(3, longestRun + 1));
+                return `\n\n${fence}${language}\n${code}\n${fence}\n\n`;
+            }
+        });
         // Marked puts a loose task item's checkbox in its first paragraph.
         this.turndownService.addRule('taskListCheckbox', {
             filter: (node: any) => node.nodeName === 'INPUT' && node.type === 'checkbox' && (
@@ -402,8 +428,12 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             replacement: (content: string, node: any) => this.serializeMarkdownLink(content, node)
         });
         // External tables often have TDs in their first row, or no rows at
-        // all. GFM's default table filter assumes a first row exists and keeps
-        // headerless tables as raw HTML, which reopens as read-only source.
+        // all, so convert every table rather than keeping headerless tables
+        // as raw HTML (which reopens as read-only source).
+        this.turndownService.addRule('tableSection', {
+            filter: ['thead', 'tbody', 'tfoot'],
+            replacement: (content: string) => content
+        });
         this.turndownService.addRule('table', {
             filter: 'table',
             replacement: (content: string, node: any) => {

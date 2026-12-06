@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { unzipSync, strFromU8 } = require('fflate');
+const { unzipSync, strFromU8 } = require('./helpers/zip');
 const { loadPdfModules, uri } = require('./helpers/pdf-modules');
 
 const pngBytes = Buffer.from(

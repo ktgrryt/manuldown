@@ -1,6 +1,6 @@
 import * as path from 'path';
 import type * as vscode from 'vscode';
-import { strToU8, zip, type Zippable } from 'fflate';
+import { createZipArchive, type ZipEntry } from './ZipArchive';
 import { decodeImageDataUrl, imageExtension } from '../utils/importedImages';
 import { sanitizeSvgBytes } from '../utils/svgSanitizer';
 import { collectMarkdownImagePaths, rewriteMarkdownImagePaths } from '../utils/markdownImagePaths';
@@ -253,28 +253,28 @@ export async function buildMarkdownZip(
         return `${encoded}${parsed.preservedSuffix}`;
     });
 
-    const entries: Zippable = {
-        [markdownEntryName]: [strToU8(rewrittenMarkdown), { level: 6 }],
-    };
+    const entries: ZipEntry[] = [
+        {
+            name: markdownEntryName,
+            data: Buffer.from(rewrittenMarkdown, 'utf8'),
+            level: 6,
+        },
+    ];
     for (const bundled of bundledImages.values()) {
         if (!bundled) {
             continue;
         }
         const level = precompressedImageMimes.has(bundled.mimeType) ? 0 : 6;
-        entries[bundled.entryPath] = [bundled.bytes, { level }];
+        entries.push({
+            name: bundled.entryPath,
+            data: bundled.bytes,
+            level,
+        });
     }
 
-    const archive = await new Promise<Uint8Array>((resolve, reject) => {
-        zip(entries, (error, data) => {
-            if (error) {
-                reject(error);
-            } else {
-                resolve(data);
-            }
-        });
-    });
+    const bytes = await createZipArchive(entries);
     return {
-        bytes: Buffer.from(archive.buffer, archive.byteOffset, archive.byteLength),
+        bytes,
         warnings: [...warnings],
     };
 }

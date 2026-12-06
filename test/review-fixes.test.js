@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { fileURLToPath, pathToFileURL } = require('node:url');
-const { unzipSync } = require('fflate');
+const { unzipSync } = require('./helpers/zip');
 const domino = require('@mixmark-io/domino');
 
 const { sanitizeSvgMarkup, sanitizeSvgBytes } = require('../out/utils/svgSanitizer');

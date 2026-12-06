@@ -9,7 +9,7 @@ const path = require('node:path');
 const { Readable } = require('node:stream');
 const test = require('node:test');
 const { fileURLToPath, pathToFileURL } = require('node:url');
-const { unzipSync, strFromU8 } = require('fflate');
+const { unzipSync, strFromU8 } = require('./helpers/zip');
 const domino = require('@mixmark-io/domino');
 
 const {

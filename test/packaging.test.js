@@ -29,7 +29,7 @@ test('the bundled extension host needs nothing from node_modules', () => {
             `${name} must be bundled into out/extension.js (run npm run compile)`
         );
     }
-    for (const packageName of ['@mixmark-io/domino', 'fflate', 'marked', 'turndown', 'turndown-plugin-gfm']) {
+    for (const packageName of ['@mixmark-io/domino', 'marked', 'turndown']) {
         assert.ok(bundle.includes(`\n${packageName} `), `${packageName} license notice is kept`);
     }
 });
