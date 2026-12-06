@@ -27,6 +27,7 @@ body {
     --search-bar-reserved-height: 0px;
     --editor-top-base-padding: 40px;
     --md-block-background: color-mix(in srgb, var(--vscode-editor-foreground) 4%, var(--vscode-editor-background));
+    --md-table-header-background: color-mix(in srgb, var(--vscode-editor-foreground) 6%, var(--vscode-editor-background));
     --md-syntax-comment: #6a9955;
     --md-syntax-punctuation: #d4d4d4;
     --md-syntax-property: #b5cea8;
@@ -76,6 +77,7 @@ body.vscode-high-contrast {
 body.vscode-high-contrast,
 body.vscode-high-contrast-light {
     --md-divider-color: var(--vscode-contrastBorder, var(--vscode-editor-foreground));
+    --md-table-header-background: color-mix(in srgb, var(--vscode-editor-foreground) 12%, var(--vscode-editor-background));
 }
 
 body.toc-resizing {
@@ -96,6 +98,7 @@ body.toc-resizing {
 .slash-command-menu,
 .search-bar,
 .md-table-dialog,
+.md-table-header-popover,
 .md-image-cleanup-dialog {
     background: var(--md-ui-surface);
     color: var(--md-ui-foreground);
@@ -635,7 +638,8 @@ body[data-list-dash-style="true"] #editor ul ul ul {
 }
 
 #editor table.md-table th {
-    font-weight: normal;
+    font-weight: 600;
+    background-color: var(--md-table-header-background, var(--md-block-background));
 }
 
 #editor .md-table-edge {
@@ -670,10 +674,12 @@ body[data-list-dash-style="true"] #editor ul ul ul {
     background: transparent;
 }
 
+#editor table.md-table .md-table-cell-selected,
 #editor .md-table-cell-selected {
     background-color: var(--vscode-editor-selectionBackground);
 }
 
+#editor table.md-table .md-table-structure-selected-cell,
 #editor .md-table-structure-selected-cell {
     background-color: var(--vscode-editor-inactiveSelectionBackground, var(--vscode-editor-selectionBackground));
 }
@@ -815,8 +821,8 @@ body[data-list-dash-style="true"] #editor ul ul ul {
 }
 
 #editor .md-table-structure-handle.active {
-    background: var(--vscode-button-background, var(--vscode-focusBorder, #0e639c));
-    border-color: var(--vscode-button-background, var(--vscode-focusBorder, #0e639c));
+    background: var(--vscode-focusBorder, #0e639c);
+    border-color: var(--vscode-focusBorder, #0e639c);
     color: var(--vscode-button-foreground, #ffffff);
 }
 
@@ -863,6 +869,86 @@ body[data-list-dash-style="true"] #editor ul ul ul {
 
 body.md-table-structure-dragging #editor .md-table-structure-handle {
     cursor: grabbing;
+}
+
+.md-table-header-popover {
+    position: fixed;
+    z-index: 1200;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 4px;
+    font-family: var(--md-ui-font-family);
+    font-size: 12px;
+    user-select: none;
+}
+
+.md-table-header-popover[hidden] {
+    display: none;
+}
+
+.md-table-header-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 24px;
+    padding: 2px 6px;
+    border: 1px solid transparent;
+    border-radius: var(--md-ui-radius);
+    background: transparent;
+    color: var(--md-ui-foreground);
+    font: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.md-table-header-toggle:hover {
+    background: var(--md-ui-hover);
+}
+
+.md-table-header-toggle:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder, #007fd4);
+    outline-offset: -1px;
+}
+
+.md-table-header-track {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    width: 28px;
+    height: 16px;
+    padding: 1.5px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    box-shadow: inset 0 0 0 0.75px var(--md-ui-muted);
+    transition: background-color 0.12s, box-shadow 0.12s;
+}
+
+.md-table-header-thumb {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: var(--md-ui-muted);
+    transition: transform 0.12s, background-color 0.12s;
+}
+
+.md-table-header-toggle[aria-checked="true"] .md-table-header-track {
+    background: var(--md-ui-muted);
+    box-shadow: inset 0 0 0 0.75px var(--md-ui-muted);
+}
+
+.md-table-header-toggle[aria-checked="true"] .md-table-header-thumb {
+    transform: translateX(12px);
+    background: var(--md-ui-surface);
+}
+
+@media (forced-colors: active) {
+    .md-table-header-track {
+        box-shadow: none;
+        outline: 1px solid ButtonText;
+        outline-offset: -1px;
+    }
 }
 
 /* Table dialog */
@@ -4075,7 +4161,9 @@ body.image-resizing * {
 
 @media (prefers-reduced-motion: reduce) {
     .code-block-preview-track,
-    .code-block-preview-thumb {
+    .code-block-preview-thumb,
+    .md-table-header-track,
+    .md-table-header-thumb {
         transition: none;
     }
 }

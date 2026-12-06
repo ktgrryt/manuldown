@@ -36,6 +36,9 @@ export class TableManager {
         // (event, { anchorCell, direction, wholeCell, startX, startY }) => boolean.
         // Hand a cell drag to the editor when it reaches text outside the table.
         this.extendSelectionOutsideTable = options.extendSelectionOutsideTable || null;
+        // () => ({ headerRow: boolean, headerCol: boolean }).
+        // Default header flags used when creating a new table.
+        this.getDefaultHeaderConfig = options.getDefaultHeaderConfig || null;
 
         this.selectedCells = [];
         this.selectionRange = null;
@@ -58,6 +61,8 @@ export class TableManager {
         this.insertLineHorizontal = null;
 
         this.dialog = null;
+        this.headerPopover = null;
+        this.headerPopoverContext = null;
 
         this._lastEdgeNavTs = 0;
         this._compositionBlockedEdge = null;
@@ -81,6 +86,7 @@ export class TableManager {
         window.addEventListener('resize', () => {
             this._syncStructureSelectionUI();
             this._syncHandleVisibility();
+            this._syncHeaderTogglePopover();
         });
         window.addEventListener('blur', () => {
             this.cancelCellDrag();
@@ -88,7 +94,10 @@ export class TableManager {
             this._syncHandleVisibility();
             this._clearInsertHover();
         });
-        this.editor.addEventListener('scroll', () => this._clearInsertHover(), { passive: true });
+        this.editor.addEventListener('scroll', () => {
+            this._clearInsertHover();
+            this._syncHeaderTogglePopover();
+        }, { passive: true });
         this.editor.addEventListener('copy', (e) => this._handleCopy(e));
     }
 
@@ -320,6 +329,9 @@ export class TableManager {
 
     handleMouseDown(e) {
         if (e.button !== 0) return false;
+        if (this.headerPopover && e.target && this.headerPopover.contains(e.target)) {
+            return true;
+        }
         this.cancelCellDrag();
 
         const structureHandleInfo = this._getStructureHandleInfoFromTarget(e.target);
@@ -1698,6 +1710,7 @@ export class TableManager {
         this.selectionRange = null;
         this._syncSelectionHandleContextFromSelection();
         this.updateWholeTableSelection();
+        this._syncHeaderTogglePopover();
     }
 
     clearStructureSelection() {
@@ -1707,6 +1720,7 @@ export class TableManager {
         this._clearStructureSelectionVisuals();
         this._syncHandleVisibility();
         this.updateWholeTableSelection();
+        this._syncHeaderTogglePopover();
     }
 
     selectCellRange(startCell, endCell) {
@@ -1741,6 +1755,7 @@ export class TableManager {
         this.selectedCells = cells;
         this.selectionRange = { table, minRow, maxRow, minCol, maxCol };
         this.updateWholeTableSelection();
+        this._syncHeaderTogglePopover();
     }
 
     updateWholeTableSelection() {
@@ -1950,6 +1965,7 @@ export class TableManager {
             }
             setTimeout(() => this.editor.focus(), 0);
         }
+        this._syncHeaderTogglePopover();
     }
 
     _handleGlobalHoverCleanup(e) {
@@ -2244,6 +2260,7 @@ export class TableManager {
         const selection = this._normalizeStructureSelection();
         if (!selection) {
             this._syncHandleVisibility();
+            this._syncHeaderTogglePopover();
             return;
         }
 
@@ -2251,6 +2268,7 @@ export class TableManager {
         if (!cells.length) {
             this.structureSelection = null;
             this._syncHandleVisibility();
+            this._syncHeaderTogglePopover();
             return;
         }
 
@@ -2271,12 +2289,14 @@ export class TableManager {
         const wrapper = selection.table.closest('.md-table-wrapper');
         if (!wrapper) {
             this._syncHandleVisibility();
+            this._syncHeaderTogglePopover();
             return;
         }
         const outline = this._ensureStructureOutline(wrapper);
         const bounds = this._getStructureBounds(cells);
         if (!outline || !bounds) {
             this._syncHandleVisibility();
+            this._syncHeaderTogglePopover();
             return;
         }
 
@@ -2288,6 +2308,7 @@ export class TableManager {
         outline.classList.add('active');
         this._syncHandleVisibility();
         this.updateWholeTableSelection();
+        this._syncHeaderTogglePopover();
     }
 
     _clearStructureSelectionVisuals() {
@@ -2409,6 +2430,7 @@ export class TableManager {
 
         if (!drag.isDragging) {
             drag.isDragging = true;
+            this._hideHeaderTogglePopover();
             const selection = window.getSelection();
             if (selection) selection.removeAllRanges();
             document.body.classList.add('md-table-structure-dragging');
@@ -2598,6 +2620,7 @@ export class TableManager {
             row.insertBefore(movingCell, row.cells[targetIndex]);
         });
 
+        this._normalizeTableSections(table);
         return targetIndex;
     }
 
@@ -2611,64 +2634,396 @@ export class TableManager {
         return max;
     }
 
+    getDefaultTableHeaderConfig() {
+        const raw = typeof this.getDefaultHeaderConfig === 'function'
+            ? this.getDefaultHeaderConfig()
+            : null;
+        return {
+            headerRow: raw && typeof raw.headerRow === 'boolean' ? raw.headerRow : true,
+            headerCol: raw && typeof raw.headerCol === 'boolean' ? raw.headerCol : false,
+        };
+    }
+
+    parseHeaderCommentLine(line) {
+        if (typeof line !== 'string' || !line || /[\r\n]/.test(line)) return null;
+        const match = /^ {0,3}<!--\s*manuldown:table(?:\s+([\s\S]*?))?\s*-->[ \t]*$/i.exec(line);
+        if (!match) return null;
+        const rawAttrs = (match[1] || '').trim();
+        if (!rawAttrs || rawAttrs.includes('-->')) return null;
+
+        const seen = new Set();
+        let headerRow = true;
+        let headerCol = false;
+        let cursor = 0;
+        while (cursor < rawAttrs.length) {
+            while (cursor < rawAttrs.length && /\s/.test(rawAttrs[cursor])) cursor++;
+            if (cursor >= rawAttrs.length) break;
+            const slice = rawAttrs.slice(cursor);
+            const attrMatch = /^(header-row|header-col)\s*=\s*(?:"(true|false)"|'(true|false)')(?=\s|$)/i.exec(slice);
+            if (!attrMatch) return null;
+            const key = attrMatch[1].toLowerCase();
+            if (seen.has(key)) return null;
+            seen.add(key);
+            const value = (attrMatch[2] || attrMatch[3]).toLowerCase() === 'true';
+            if (key === 'header-row') {
+                headerRow = value;
+            } else {
+                headerCol = value;
+            }
+            cursor += attrMatch[0].length;
+        }
+        return seen.size > 0 ? { headerRow, headerCol } : null;
+    }
+
+    getTableHeaderConfig(table) {
+        if (!table || typeof table.getAttribute !== 'function') {
+            return { headerRow: true, headerCol: false };
+        }
+        return {
+            headerRow: table.getAttribute('data-mdw-header-row') !== 'false',
+            headerCol: table.getAttribute('data-mdw-header-col') === 'true',
+        };
+    }
+
+    setTableHeaderConfig(table, config) {
+        if (!table) return false;
+        const current = this.getTableHeaderConfig(table);
+        const next = {
+            headerRow: typeof config?.headerRow === 'boolean' ? config.headerRow : current.headerRow,
+            headerCol: typeof config?.headerCol === 'boolean' ? config.headerCol : current.headerCol,
+        };
+        if (next.headerRow === false) {
+            table.setAttribute('data-mdw-header-row', 'false');
+        } else {
+            table.removeAttribute('data-mdw-header-row');
+        }
+        if (next.headerCol === true) {
+            table.setAttribute('data-mdw-header-col', 'true');
+        } else {
+            table.removeAttribute('data-mdw-header-col');
+        }
+        this._normalizeTableSections(table);
+        this._ensureStructureHandles(table);
+        return next.headerRow !== current.headerRow || next.headerCol !== current.headerCol;
+    }
+
+    toggleTableHeader(table, axis) {
+        if (!table || !table.isConnected || (axis !== 'row' && axis !== 'col')) return false;
+
+        const prevStructure = this.structureSelection && this.structureSelection.table === table
+            ? { ...this.structureSelection }
+            : null;
+        const prevCellRange = this.selectionRange && this.selectionRange.table === table
+            ? { ...this.selectionRange }
+            : null;
+
+        this.stateManager?.saveState?.();
+
+        const current = this.getTableHeaderConfig(table);
+        const next = axis === 'row'
+            ? { headerRow: !current.headerRow, headerCol: current.headerCol }
+            : { headerRow: current.headerRow, headerCol: !current.headerCol };
+        this.setTableHeaderConfig(table, next);
+
+        if (prevStructure) {
+            this.structureSelection = prevStructure;
+            this._syncStructureSelectionUI();
+        } else if (prevCellRange) {
+            const cells = [];
+            for (let r = prevCellRange.minRow; r <= prevCellRange.maxRow; r++) {
+                const row = table.rows[r];
+                if (!row) continue;
+                for (let c = prevCellRange.minCol; c <= prevCellRange.maxCol; c++) {
+                    const cell = row.cells[c];
+                    if (cell) {
+                        cell.classList.add('md-table-cell-selected');
+                        cells.push(cell);
+                    }
+                }
+            }
+            this.selectedCells = cells;
+            this.selectionRange = prevCellRange;
+            this.anchorCell = cells[0] || null;
+            this.focusCell = cells[cells.length - 1] || null;
+            this.updateWholeTableSelection();
+            this._syncHeaderTogglePopover();
+        } else {
+            this._syncHeaderTogglePopover();
+        }
+
+        if (this.notifyChange) this.notifyChange();
+        this.stateManager?.commitStateAfterChange?.();
+        return true;
+    }
+
+    _getHeaderToggleTarget() {
+        if (this.structureDrag && this.structureDrag.isDragging) return null;
+        if (this.isMouseDown && this.isDragging) return null;
+
+        const structure = this._normalizeStructureSelection();
+        if (structure) {
+            if (structure.index !== 0) return null;
+            const cells = this._collectStructureCells(structure.table, structure.type, 0);
+            if (!cells.length) return null;
+            return {
+                table: structure.table,
+                axes: [structure.type],
+                cells,
+            };
+        }
+
+        if (this.selectionRange && this.selectionRange.table && this.selectionRange.table.isConnected) {
+            const { table, minRow, maxRow, minCol, maxCol } = this.selectionRange;
+            const rowCount = table.rows.length;
+            const colCount = this._getColumnCount(table);
+            if (rowCount <= 0 || colCount <= 0) return null;
+
+            const isFullTopRow = minRow === 0 && maxRow === 0 && minCol === 0 && maxCol === colCount - 1;
+            const isFullLeftCol = minCol === 0 && maxCol === 0 && minRow === 0 && maxRow === rowCount - 1;
+            if (!isFullTopRow && !isFullLeftCol) return null;
+
+            const axes = [];
+            if (isFullTopRow) axes.push('row');
+            if (isFullLeftCol) axes.push('col');
+            const cells = (this.selectedCells || []).filter(cell => cell && cell.isConnected);
+            if (!cells.length) return null;
+            return { table, axes, cells };
+        }
+
+        return null;
+    }
+
+    _ensureHeaderTogglePopover() {
+        const doc = this.editor?.ownerDocument || (typeof document !== 'undefined' ? document : null);
+        if (!doc || !doc.body) return null;
+        if (this.headerPopover && this.headerPopover.isConnected) {
+            return this.headerPopover;
+        }
+        const popover = doc.createElement('div');
+        popover.className = 'md-table-header-popover';
+        popover.setAttribute('data-exclude-from-markdown', 'true');
+        popover.setAttribute('role', 'toolbar');
+        popover.setAttribute('aria-label', 'Table header options');
+        popover.hidden = true;
+        popover.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+        });
+        doc.body.appendChild(popover);
+        this.headerPopover = popover;
+        return popover;
+    }
+
+    _hideHeaderTogglePopover() {
+        this.headerPopoverContext = null;
+        if (this.headerPopover) {
+            this.headerPopover.hidden = true;
+        }
+    }
+
+    _syncHeaderTogglePopover() {
+        const target = this._getHeaderToggleTarget();
+        if (!target) {
+            this._hideHeaderTogglePopover();
+            return;
+        }
+        const popover = this._ensureHeaderTogglePopover();
+        if (!popover) return;
+
+        const doc = popover.ownerDocument;
+        const config = this.getTableHeaderConfig(target.table);
+        this.headerPopoverContext = { table: target.table, axes: target.axes };
+
+        const existingButtons = Array.from(popover.querySelectorAll('button.md-table-header-toggle'));
+        const needsRebuild =
+            existingButtons.length !== target.axes.length ||
+            target.axes.some((axis, idx) => existingButtons[idx]?.getAttribute('data-header-axis') !== axis);
+
+        if (needsRebuild) {
+            popover.textContent = '';
+            target.axes.forEach((axis) => {
+                const button = doc.createElement('button');
+                button.type = 'button';
+                button.className = 'md-table-header-toggle';
+                button.setAttribute('role', 'switch');
+                button.setAttribute('data-header-axis', axis);
+                button.setAttribute('data-exclude-from-markdown', 'true');
+
+                const label = doc.createElement('span');
+                label.className = 'md-table-header-label';
+                label.textContent = axis === 'row' ? 'Header row' : 'Header column';
+
+                const track = doc.createElement('span');
+                track.className = 'md-table-header-track';
+                track.setAttribute('aria-hidden', 'true');
+                const thumb = doc.createElement('span');
+                thumb.className = 'md-table-header-thumb';
+                track.appendChild(thumb);
+
+                button.appendChild(label);
+                button.appendChild(track);
+                button.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const ctx = this.headerPopoverContext;
+                    if (!ctx || !ctx.table) return;
+                    this.toggleTableHeader(ctx.table, axis);
+                });
+                popover.appendChild(button);
+            });
+        }
+
+        const buttons = Array.from(popover.querySelectorAll('button.md-table-header-toggle'));
+        buttons.forEach((button) => {
+            const axis = button.getAttribute('data-header-axis');
+            const checked = axis === 'row' ? config.headerRow : config.headerCol;
+            button.setAttribute('aria-checked', checked ? 'true' : 'false');
+        });
+
+        popover.hidden = false;
+        this._positionHeaderTogglePopover(popover, target.cells);
+    }
+
+    _positionHeaderTogglePopover(popover, cells) {
+        if (!popover || !cells || !cells.length) return;
+        if (typeof cells[0]?.getBoundingClientRect !== 'function') return;
+        const bounds = this._getStructureBounds(cells);
+        if (!bounds) {
+            popover.hidden = true;
+            return;
+        }
+
+        const editorRect = typeof this.editor?.getBoundingClientRect === 'function'
+            ? this.editor.getBoundingClientRect()
+            : null;
+        if (editorRect && (bounds.bottom < editorRect.top || bounds.top > editorRect.bottom)) {
+            popover.hidden = true;
+            return;
+        }
+
+        const popRect = typeof popover.getBoundingClientRect === 'function'
+            ? popover.getBoundingClientRect()
+            : { width: 132, height: 32 };
+        const width = popRect.width || 132;
+        const height = popRect.height || 32;
+        const viewportWidth = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1024;
+        const viewportHeight = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 768;
+        const margin = 8;
+        const gap = 12;
+        const minTop = editorRect ? Math.max(margin, editorRect.top + 4) : margin;
+
+        let top = bounds.top - height - gap;
+        if (top < minTop) {
+            top = Math.min(viewportHeight - height - margin, bounds.bottom + 8);
+        }
+        let left = bounds.left;
+        left = Math.max(margin, Math.min(left, viewportWidth - width - margin));
+
+        popover.style.left = `${Math.round(left)}px`;
+        popover.style.top = `${Math.round(top)}px`;
+    }
+
     _normalizeTableSections(table) {
         if (!table || !table.rows.length) return;
 
         const rows = Array.from(table.rows);
         if (!rows.length) return;
 
-        const thead = table.tHead || document.createElement('thead');
-        const tbody = table.tBodies[0] || document.createElement('tbody');
+        const { headerRow, headerCol } = this.getTableHeaderConfig(table);
+        const directChildren = Array.from(table.children || []);
+        const existingHead = table.tHead || directChildren.find(child => child.tagName === 'THEAD') || null;
+        const existingBodies = table.tBodies
+            ? Array.from(table.tBodies)
+            : directChildren.filter(child => child.tagName === 'TBODY');
+        const tbody = existingBodies[0] || document.createElement('tbody');
 
-        if (!table.tHead) {
-            table.insertBefore(thead, table.firstChild);
+        if (headerRow) {
+            const thead = existingHead || document.createElement('thead');
+            if (!existingHead) {
+                table.insertBefore(thead, table.firstChild);
+            }
+            if (!table.contains(tbody)) {
+                table.appendChild(tbody);
+            }
+
+            existingBodies.forEach(section => {
+                if (section !== tbody) section.remove();
+            });
+
+            while (thead.firstChild) {
+                thead.removeChild(thead.firstChild);
+            }
+            while (tbody.firstChild) {
+                tbody.removeChild(tbody.firstChild);
+            }
+
+            rows.forEach((row, rowIndex) => {
+                const isHeaderRow = rowIndex === 0;
+                if (isHeaderRow) {
+                    thead.appendChild(row);
+                } else {
+                    tbody.appendChild(row);
+                }
+                this._normalizeRowCells(row, { isHeaderRow, headerCol });
+            });
+            return;
+        }
+
+        if (existingHead) {
+            existingHead.remove();
         }
         if (!table.contains(tbody)) {
             table.appendChild(tbody);
         }
-
-        Array.from(table.tBodies).forEach(section => {
+        existingBodies.forEach(section => {
             if (section !== tbody) section.remove();
         });
-
-        while (thead.firstChild) {
-            thead.removeChild(thead.firstChild);
-        }
         while (tbody.firstChild) {
             tbody.removeChild(tbody.firstChild);
         }
 
-        rows.forEach((row, rowIndex) => {
-            const targetTag = rowIndex === 0 ? 'TH' : 'TD';
-            this._normalizeRowCellTag(row, targetTag);
-            if (rowIndex === 0) {
-                thead.appendChild(row);
-            } else {
-                tbody.appendChild(row);
-            }
+        rows.forEach((row) => {
+            tbody.appendChild(row);
+            this._normalizeRowCells(row, { isHeaderRow: false, headerCol });
         });
     }
 
-    _normalizeRowCellTag(row, tagName) {
+    _normalizeRowCells(row, { isHeaderRow = false, headerCol = false } = {}) {
         const cells = Array.from(row.cells);
-        cells.forEach(cell => {
+        cells.forEach((cell, colIndex) => {
+            const isColHeader = !isHeaderRow && headerCol && colIndex === 0;
+            const targetTag = (isHeaderRow || isColHeader) ? 'TH' : 'TD';
             let targetCell = cell;
-            if (cell.tagName !== tagName) {
-                const replacement = document.createElement(tagName);
+            if (cell.tagName !== targetTag) {
+                const replacement = document.createElement(targetTag);
                 // Keep the cell's attributes, in particular the column alignment.
                 Array.from(cell.attributes).forEach(({ name, value }) => {
+                    if (name === 'scope') return;
                     replacement.setAttribute(name, value);
                 });
                 replacement.contentEditable = 'true';
                 while (cell.firstChild) {
                     replacement.appendChild(cell.firstChild);
                 }
-                cell.replaceWith(replacement);
+                if (cell.parentNode) {
+                    cell.parentNode.replaceChild(replacement, cell);
+                } else {
+                    cell.replaceWith(replacement);
+                }
                 targetCell = replacement;
+            }
+            if (isColHeader) {
+                targetCell.setAttribute('scope', 'row');
+            } else if (targetCell.hasAttribute('scope')) {
+                targetCell.removeAttribute('scope');
             }
             targetCell.contentEditable = 'true';
             this._ensureCellNotEmpty(targetCell);
         });
+    }
+
+    _normalizeRowCellTag(row, tagName) {
+        this._normalizeRowCells(row, { isHeaderRow: tagName === 'TH', headerCol: false });
     }
 
     _handleCopy(e) {
@@ -4977,6 +5332,7 @@ export class TableManager {
             }
         });
 
+        this._normalizeTableSections(table);
         this._ensureStructureHandles(table);
         this._syncStructureSelectionUI();
 
@@ -5013,6 +5369,7 @@ export class TableManager {
             }
             tbody.insertBefore(newRow, tbody.firstChild);
 
+            this._normalizeTableSections(table);
             this._ensureStructureHandles(table);
             this._syncStructureSelectionUI();
 
@@ -5040,6 +5397,7 @@ export class TableManager {
             section.appendChild(newRow);
         }
 
+        this._normalizeTableSections(table);
         this._ensureStructureHandles(table);
         this._syncStructureSelectionUI();
 
@@ -5065,6 +5423,7 @@ export class TableManager {
             this.structureSelection = null;
             this._clearStructureSelectionVisuals();
         }
+        this._syncHeaderTogglePopover();
         const parent = wrapper.parentElement || this.editor;
         const next = this._getNextNavigableSiblingNode(wrapper);
         const prev = this._getPrevNavigableSiblingNode(wrapper);
@@ -5169,6 +5528,7 @@ export class TableManager {
             }
         });
 
+        this._normalizeTableSections(table);
         this._ensureStructureHandles(table);
         this._syncStructureSelectionUI();
 
@@ -5184,35 +5544,64 @@ export class TableManager {
         return true;
     }
 
-    _createTableWrapper(rows, cols) {
+    _createTableWrapper(rows, cols, headerConfig = null) {
+        const config = headerConfig || this.getDefaultTableHeaderConfig();
+        const headerRow = config.headerRow !== false;
+        const headerCol = config.headerCol === true;
+
         const wrapper = this._createWrapper();
         const leftEdge = this._createEdge('left');
         const rightEdge = this._createEdge('right');
         const table = document.createElement('table');
         table.className = 'md-table';
-        const thead = document.createElement('thead');
-        const headRow = document.createElement('tr');
-        for (let c = 0; c < cols; c++) {
-            const th = document.createElement('th');
-            th.contentEditable = 'true';
-            th.appendChild(document.createElement('br'));
-            headRow.appendChild(th);
+        if (!headerRow) {
+            table.setAttribute('data-mdw-header-row', 'false');
         }
-        thead.appendChild(headRow);
-        table.appendChild(thead);
+        if (headerCol) {
+            table.setAttribute('data-mdw-header-col', 'true');
+        }
 
-        const tbody = document.createElement('tbody');
-        for (let r = 1; r < rows; r++) {
-            const tr = document.createElement('tr');
-            for (let c = 0; c < cols; c++) {
-                const td = document.createElement('td');
-                td.contentEditable = 'true';
-                td.appendChild(document.createElement('br'));
-                tr.appendChild(td);
+        const createCell = (tagName, scopeRow = false) => {
+            const cell = document.createElement(tagName);
+            if (scopeRow) {
+                cell.setAttribute('scope', 'row');
             }
-            tbody.appendChild(tr);
+            cell.contentEditable = 'true';
+            cell.appendChild(document.createElement('br'));
+            return cell;
+        };
+
+        if (headerRow) {
+            const thead = document.createElement('thead');
+            const headRow = document.createElement('tr');
+            for (let c = 0; c < cols; c++) {
+                headRow.appendChild(createCell('th', false));
+            }
+            thead.appendChild(headRow);
+            table.appendChild(thead);
+
+            const tbody = document.createElement('tbody');
+            for (let r = 1; r < rows; r++) {
+                const tr = document.createElement('tr');
+                for (let c = 0; c < cols; c++) {
+                    const isColHeader = headerCol && c === 0;
+                    tr.appendChild(createCell(isColHeader ? 'th' : 'td', isColHeader));
+                }
+                tbody.appendChild(tr);
+            }
+            table.appendChild(tbody);
+        } else {
+            const tbody = document.createElement('tbody');
+            for (let r = 0; r < rows; r++) {
+                const tr = document.createElement('tr');
+                for (let c = 0; c < cols; c++) {
+                    const isColHeader = headerCol && c === 0;
+                    tr.appendChild(createCell(isColHeader ? 'th' : 'td', isColHeader));
+                }
+                tbody.appendChild(tr);
+            }
+            table.appendChild(tbody);
         }
-        table.appendChild(tbody);
 
         wrapper.appendChild(leftEdge);
         wrapper.appendChild(table);

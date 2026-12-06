@@ -15,7 +15,7 @@ function sourceSignature(node: any): string {
     for (const key of ['data-mdw-toc', 'data-mdw-footnote-definition', 'data-mdw-footnote-ref']) {
         if (node.hasAttribute(key)) { return `${key}:${node.getAttribute(key)}`; }
     }
-    const attributes = ['src', 'href', 'alt', 'data-mdw-math', 'data-mdw-opaque-kind', 'data-mdw-front-matter'];
+    const attributes = ['src', 'href', 'alt', 'data-mdw-math', 'data-mdw-opaque-kind', 'data-mdw-front-matter', 'data-mdw-header-row', 'data-mdw-header-col'];
     return `${node.tagName}(${attributes.map(key => node.getAttribute(key) || '').join('|')})[${Array.from(node.childNodes, sourceSignature).join('')}]`;
 }
 
@@ -113,7 +113,7 @@ export async function buildPdfContent(
         for (const attribute of Array.from<any>(node.attributes)) {
             if (/^on/i.test(attribute.name) || attribute.name === 'contenteditable' ||
                 attribute.name === 'tabindex' ||
-                /^(?:data-mdw-opaque-source|data-mdw-footnote-source|data-mdw-callout-source|data-mdw-callout-header|data-mdw-callout-footer)$/.test(attribute.name)) {
+                /^(?:data-mdw-opaque-source|data-mdw-footnote-source|data-mdw-callout-source|data-mdw-callout-header|data-mdw-callout-footer|data-mdw-header-row|data-mdw-header-col)$/.test(attribute.name)) {
                 node.removeAttribute(attribute.name);
             }
         }

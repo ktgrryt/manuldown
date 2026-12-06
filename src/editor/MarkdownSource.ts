@@ -62,7 +62,8 @@ function fingerprint(node: any): string {
         'data-mdw-image-hardbreak-prefix', 'data-mdw-opaque-source', 'data-mdw-footnote-definition',
         'data-mdw-math-delimiter', 'data-mdw-front-matter', 'data-mdw-front-matter-close',
         'data-mdw-callout', 'data-mdw-callout-format',
-        'data-mdw-callout-type', 'data-mdw-callout-header', 'data-mdw-callout-footer'];
+        'data-mdw-callout-type', 'data-mdw-callout-header', 'data-mdw-callout-footer',
+        'data-mdw-header-row', 'data-mdw-header-col'];
     const values = attributes.map(name => {
         let value = node.getAttribute(name);
         if (name === 'src') {

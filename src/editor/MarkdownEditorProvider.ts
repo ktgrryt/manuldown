@@ -40,6 +40,7 @@ import { MarkdownSourceBlock, markdownContentMatches, preserveMarkdownSource } f
 import { EmphasisBoundarySerializer } from './Emphasis';
 import { protectMarkdownTocs } from './MarkdownToc';
 import { CalloutService, isCalloutFormatChange, isCalloutService, isCalloutTypeChange, parseCallout, resolveCalloutService, serializeCallout } from './Callouts';
+import { formatTableHeaderComment, readTableHeaderConfigFromNode } from './TableHeaders';
 import { exportHtml } from '../export/HtmlExport';
 import { exportWord } from '../export/WordExport';
 import { exportMarkdownZip } from '../export/MarkdownZipExport';
@@ -405,7 +406,14 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         // headerless tables as raw HTML, which reopens as read-only source.
         this.turndownService.addRule('table', {
             filter: 'table',
-            replacement: (content: string) => content.trim() ? `\n\n${content.trim()}\n\n` : ''
+            replacement: (content: string, node: any) => {
+                const trimmed = content.trim();
+                if (!trimmed) {
+                    return '';
+                }
+                const headerComment = formatTableHeaderComment(readTableHeaderConfigFromNode(node));
+                return `\n\n${headerComment ? `${headerComment}\n` : ''}${trimmed}\n\n`;
+            }
         });
         this.turndownService.addRule('tableRow', {
             filter: 'tr',
@@ -6480,6 +6488,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         tocPanelWidth: number;
         useVsCodeCtrlP: boolean;
         listDashStyle: boolean;
+        tableDefaultHeaderRow: boolean;
         calloutDefaultService: CalloutService;
         allowRemoteImages: boolean;
         allowRemoteImageImport: boolean;
@@ -6492,6 +6501,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             tocPanelWidth: this.tocPanelWidthPx,
             useVsCodeCtrlP: true,
             listDashStyle: this.getBooleanSetting('list.dashStyle', false),
+            tableDefaultHeaderRow: this.getBooleanSetting('table.defaultHeaderRow', true),
             calloutDefaultService: this.lastCalloutService ??
                 resolveCalloutService(vscode.workspace.getConfiguration('manulDown').get<unknown>('callout.defaultService')),
             allowRemoteImages: this.getBooleanSetting('security.allowRemoteImages', false),

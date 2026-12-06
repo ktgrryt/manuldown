@@ -163,6 +163,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         tocEnabled: initialSettings.tocEnabled !== false,
         useVsCodeCtrlP: initialSettings.useVsCodeCtrlP !== false,
         listDashStyle: initialSettings.listDashStyle === true,
+        tableDefaultHeaderRow: initialSettings.tableDefaultHeaderRow !== false,
         calloutDefaultService: resolveCalloutService(initialSettings.calloutDefaultService),
         allowRemoteImages: initialSettings.allowRemoteImages === true,
         allowRemoteImageImport: initialSettings.allowRemoteImageImport === true,
@@ -1089,6 +1090,15 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                     return;
                 }
                 if ((tag === 'td' || tag === 'th') && (attrName === 'colspan' || attrName === 'rowspan' || attrName === 'align')) {
+                    return;
+                }
+                if (tag === 'th' && attrName === 'scope') {
+                    const scopeValue = String(attr.value || '').trim().toLowerCase();
+                    if (scopeValue === 'row' || scopeValue === 'col' || scopeValue === 'rowgroup' || scopeValue === 'colgroup') {
+                        element.setAttribute('scope', scopeValue);
+                        return;
+                    }
+                    element.removeAttribute(attr.name);
                     return;
                 }
                 if ((tag === 'col' || tag === 'colgroup') && (attrName === 'span' || attrName === 'width')) {
@@ -2051,7 +2061,11 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             cursorManager.placeCursorAtLeadingImageLine(block, selection),
         moveVerticallyFromTable: (wrapper, selection, direction) =>
             calloutManager.moveVerticallyFromTable(wrapper, selection, direction),
-        extendSelectionOutsideTable: extendTableSelectionToText
+        extendSelectionOutsideTable: extendTableSelectionToText,
+        getDefaultHeaderConfig: () => ({
+            headerRow: settingsState.tableDefaultHeaderRow !== false,
+            headerCol: false
+        })
     });
     const searchManager = new SearchManager(editor, {
         onDidClose: preserveViewportAfterSearchClose,
@@ -2351,6 +2365,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         }
         if (typeof nextSettings.listDashStyle === 'boolean') {
             settingsState.listDashStyle = nextSettings.listDashStyle;
+        }
+        if (typeof nextSettings.tableDefaultHeaderRow === 'boolean') {
+            settingsState.tableDefaultHeaderRow = nextSettings.tableDefaultHeaderRow;
         }
         if (Object.prototype.hasOwnProperty.call(nextSettings, 'calloutDefaultService')) {
             settingsState.calloutDefaultService = resolveCalloutService(nextSettings.calloutDefaultService);
@@ -22497,6 +22514,14 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             const lines = normalized.split('\n');
             while (lines.length > 0 && lines[0].trim() === '') lines.shift();
             while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop();
+            let headerConfig = { headerRow: true, headerCol: false };
+            const parsedHeaderComment = lines.length >= 3
+                ? tableManager.parseHeaderCommentLine?.(lines[0])
+                : null;
+            if (parsedHeaderComment) {
+                headerConfig = parsedHeaderComment;
+                lines.shift();
+            }
             if (lines.length < 2) return false;
 
             const headerCells = splitMarkdownTableRow(lines[0]);
@@ -22532,17 +22557,20 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             }
 
             stateManager.saveState();
-            const wrapper = tableManager._createTableWrapper(Math.max(1, bodyRows.length + 1), headerCells.length);
+            const wrapper = tableManager._createTableWrapper(
+                Math.max(1, bodyRows.length + 1),
+                headerCells.length,
+                headerConfig
+            );
             const table = wrapper.querySelector('table');
-            const headCells = Array.from(table.querySelectorAll('thead th'));
-            headCells.forEach((cell, index) => {
+            const firstRowCells = Array.from(table.rows[0]?.cells || []);
+            firstRowCells.forEach((cell, index) => {
                 const value = headerCells[index] || '';
                 setTableCellFromMarkdown(cell, value);
             });
 
-            const bodyTrs = Array.from(table.querySelectorAll('tbody tr'));
             bodyRows.forEach((row, rowIndex) => {
-                const tr = bodyTrs[rowIndex];
+                const tr = table.rows[rowIndex + 1];
                 if (!tr) return;
                 const cells = Array.from(tr.cells || []);
                 cells.forEach((cell, colIndex) => {
@@ -23152,11 +23180,18 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                     continue;
                 }
 
-                if (isTableStartAt(i)) {
-                    const headerCells = splitMarkdownTableRow(lines[i]);
+                const tableHeaderComment = i + 2 < lines.length
+                    ? tableManager.parseHeaderCommentLine?.(lines[i])
+                    : null;
+                if ((tableHeaderComment && isTableStartAt(i + 1)) || isTableStartAt(i)) {
+                    const tableStartIndex = tableHeaderComment && isTableStartAt(i + 1) ? i + 1 : i;
+                    const headerConfig = tableStartIndex === i + 1
+                        ? tableHeaderComment
+                        : { headerRow: true, headerCol: false };
+                    const headerCells = splitMarkdownTableRow(lines[tableStartIndex]);
                     const colCount = headerCells.length;
                     const bodyRows = [];
-                    let j = i + 2;
+                    let j = tableStartIndex + 2;
                     while (j < lines.length) {
                         const tableLine = lines[j];
                         if (isPastedBlankLine(tableLine)) break;
@@ -23171,16 +23206,19 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                         j++;
                     }
 
-                    const wrapper = tableManager._createTableWrapper(Math.max(1, bodyRows.length + 1), colCount);
+                    const wrapper = tableManager._createTableWrapper(
+                        Math.max(1, bodyRows.length + 1),
+                        colCount,
+                        headerConfig
+                    );
                     const table = wrapper.querySelector('table');
-                    const headCells = Array.from(table.querySelectorAll('thead th'));
-                    headCells.forEach((cell, index) => {
+                    const firstRowCells = Array.from(table.rows[0]?.cells || []);
+                    firstRowCells.forEach((cell, index) => {
                         const value = headerCells[index] || '';
                         setTableCellFromMarkdown(cell, value);
                     });
-                    const bodyTrs = Array.from(table.querySelectorAll('tbody tr'));
                     bodyRows.forEach((row, rowIndex) => {
-                        const tr = bodyTrs[rowIndex];
+                        const tr = table.rows[rowIndex + 1];
                         if (!tr) return;
                         const cells = Array.from(tr.cells || []);
                         cells.forEach((cell, colIndex) => {

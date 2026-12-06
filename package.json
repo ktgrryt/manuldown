@@ -809,6 +809,11 @@
           ],
           "description": "Default indentation width for nested list items when no existing list indentation style can be detected."
         },
+        "manulDown.table.defaultHeaderRow": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable the top row as a header by default when creating a new table. Disable to create new tables without row or column headers."
+        },
         "manulDown.security.allowRemoteImages": {
           "type": "boolean",
           "scope": "application",

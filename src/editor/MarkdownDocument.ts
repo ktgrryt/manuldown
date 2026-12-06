@@ -7,6 +7,7 @@ import { MarkdownSourceBlock } from './MarkdownSource';
 import { emptyMarkdownTocHtml, markdownTocRanges, matchMarkdownTocBlock, renderMarkdownTocs } from './MarkdownToc';
 import { calloutRanges, parseCallout, renderCallout, unsupportedCalloutSource } from './Callouts';
 import { boundedBlockquote, markdownNesting, MAX_CALLOUT_DEPTH, MAX_QUOTE_DEPTH, withMarkdownNesting } from './MarkdownNesting';
+import { matchTableHeaderCommentPrefix, renderConfiguredTableHtml, TableHeaderConfig } from './TableHeaders';
 
 function escapeOpaqueSourceForHtml(value: string): string {
     return value
@@ -166,6 +167,37 @@ marked.use({
                 return raw ? { type: 'markdownToc', raw } : undefined;
             },
             renderer() { return emptyMarkdownTocHtml(); }
+        },
+        {
+            name: 'manuldownTable',
+            level: 'block',
+            tokenizer(source: string) {
+                const prefix = matchTableHeaderCommentPrefix(source);
+                if (!prefix) {
+                    return undefined;
+                }
+                const tableToken = (this.lexer as any).tokenizer.table(prefix.rest) as Tokens.Table | undefined;
+                if (!tableToken) {
+                    return undefined;
+                }
+                return {
+                    type: 'manuldownTable',
+                    raw: prefix.raw + tableToken.raw,
+                    config: prefix.config,
+                    tokens: [tableToken],
+                };
+            },
+            renderer(token) {
+                const tableToken = token.tokens?.[0] as Tokens.Table | undefined;
+                if (!tableToken) {
+                    return '';
+                }
+                return renderConfiguredTableHtml(
+                    tableToken,
+                    inlineTokens => this.parser.parseInline(inlineTokens),
+                    token.config as TableHeaderConfig
+                );
+            }
         },
         {
             name: 'listSourceIndent',
@@ -418,7 +450,7 @@ export class MarkdownDocument {
             );
             const listBlockMarker = new RegExp(
                 `^${listIndentMarkerPrefix}\\d+M[0-9a-f]{2}END ` +
-                '(?= {0,3}(?:>|#{1,6}(?:[ \\t]|$)|`{3,}|~{3,}|' +
+                '(?= {0,3}(?:>|#{1,6}(?:[ \\t]|$)|`{3,}|~{3,}|<!--\\s*manuldown:table\\b|' +
                 '(?:[*+-]|\\d+[.)])(?:[ \\t]|$)|(?:[*_-][ \\t]*){3,}(?:\\n|$)))'
             );
             const lexer = new marked.Lexer({
