@@ -54,6 +54,7 @@ const codeBlockGapManagerModulePromise = importModule('media/modules/CodeBlockGa
 const opaqueSourceManagerModulePromise = importModule('media/modules/OpaqueSourceManager.js');
 const blockObjectSelectionModulePromise = importModule('media/modules/BlockObjectSelection.js');
 const codeBlockManagerModulePromise = importModule('media/modules/CodeBlockManager.js');
+const frontMatterHelperModulePromise = importModule('media/modules/FrontMatterHelper.js');
 
 function createTextDocument(text) {
     return { getText: () => text, uri: createUri('/workspace/document.md') };
@@ -401,7 +402,6 @@ test('CodeBlockManager labels front matter without opening the language picker',
             _clearMermaidPreview: () => {},
             _clearMathPreview: () => {},
             _clearHtmlPreview: () => {},
-            _setCopyButtonLabel: () => {},
             _resetCopyButtonState: () => {},
             _ensureCopyButtonStateReconciler: () => {},
             focusCodeBlockAction: () => false,
@@ -420,6 +420,351 @@ test('CodeBlockManager labels front matter without opening the language picker',
         assert.equal(tomlLabel.getAttribute('data-front-matter-label'), 'true');
         assert.equal(tomlLabel.hasAttribute('tabindex'), false);
         assert.equal(tomlLabel.__startEditing, undefined);
+    } finally {
+        fixture.restoreGlobals();
+    }
+});
+
+test('/frontmatter inserts a YAML front matter block at the very top and avoids stray blank lines', async () => {
+    const { insertFrontMatterAtTop } = await frontMatterHelperModulePromise;
+    const provider = new MarkdownEditorProvider({});
+
+    // Empty document
+    const emptyFixture = await createEditorFixture('<p><br></p>');
+    try {
+        let savedStates = 0;
+        let decorated = null;
+        const origin = emptyFixture.editor.querySelector('p');
+        const result = insertFrontMatterAtTop(emptyFixture.editor, {
+            originNode: origin,
+            fromSlashText: true,
+            beforeChange: () => { savedStates++; },
+            decorateBlock: (pre, format) => { decorated = { pre, format }; },
+        });
+        assert.equal(result.created, true);
+        assert.equal(result.isOpaque, false);
+        assert.equal(savedStates, 1);
+        assert.equal(decorated.pre, result.pre);
+        assert.equal(decorated.format, 'yaml');
+        assert.equal(emptyFixture.editor.firstElementChild, result.pre);
+        assert.equal(emptyFixture.editor.children.length, 1);
+        assert.equal(result.pre.getAttribute('data-mdw-front-matter'), 'yaml');
+        assert.equal(result.pre.querySelector('code').className, 'language-yaml');
+        assert.equal(
+            provider.htmlToMarkdown(emptyFixture.domUtils.getCleanedHTML(), createTextDocument('')),
+            '---\n---\n'
+        );
+
+        result.pre.querySelector('code').textContent = 'title: New Doc\n';
+        assert.equal(
+            provider.htmlToMarkdown(emptyFixture.domUtils.getCleanedHTML(), createTextDocument('')),
+            '---\ntitle: New Doc\n---\n'
+        );
+    } finally {
+        emptyFixture.restoreGlobals();
+    }
+
+    // Typed /frontmatter on a blank line at the bottom of an existing document
+    const bottomFixture = await createEditorFixture('<h1>Heading</h1><p>Body</p><p></p>');
+    try {
+        const emptyP = bottomFixture.editor.lastElementChild;
+        const result = insertFrontMatterAtTop(bottomFixture.editor, {
+            originNode: emptyP,
+            fromSlashText: true,
+        });
+        assert.equal(result.created, true);
+        assert.equal(bottomFixture.editor.firstElementChild, result.pre);
+        assert.equal(bottomFixture.editor.contains(emptyP), false);
+        assert.equal(
+            provider.htmlToMarkdown(bottomFixture.domUtils.getCleanedHTML(), createTextDocument('# Heading\n\nBody\n')),
+            '---\n---\n\n# Heading\n\nBody\n'
+        );
+    } finally {
+        bottomFixture.restoreGlobals();
+    }
+
+    // Typed /frontmatter inline after text on a paragraph -> keeps the paragraph intact
+    const inlineFixture = await createEditorFixture('<h1>Heading</h1><p>Keep me </p>');
+    try {
+        const textNode = inlineFixture.editor.querySelector('p').firstChild;
+        const result = insertFrontMatterAtTop(inlineFixture.editor, {
+            originNode: textNode,
+            fromSlashText: true,
+        });
+        assert.equal(result.created, true);
+        assert.equal(inlineFixture.editor.firstElementChild, result.pre);
+        assert.equal(inlineFixture.editor.querySelector('p').textContent, 'Keep me ');
+    } finally {
+        inlineFixture.restoreGlobals();
+    }
+
+    // Triggered via InsertCommandMenu (fromSlashText: false) on an intentional blank line -> preserves blank line
+    const menuFixture = await createEditorFixture('<h1>Heading</h1><p><br></p><p>Body</p>');
+    try {
+        const blankP = menuFixture.editor.children[1];
+        const result = insertFrontMatterAtTop(menuFixture.editor, {
+            originNode: blankP,
+            fromSlashText: false,
+        });
+        assert.equal(result.created, true);
+        assert.equal(menuFixture.editor.firstElementChild, result.pre);
+        assert.equal(menuFixture.editor.contains(blankP), true);
+    } finally {
+        menuFixture.restoreGlobals();
+    }
+});
+
+test('/frontmatter focuses an existing leading front matter block without creating a duplicate', async () => {
+    const { insertFrontMatterAtTop } = await frontMatterHelperModulePromise;
+
+    // Existing TOML front matter at top, invoked from body paragraph
+    const existingFixture = await createEditorFixture(
+        '<pre class="mdw-front-matter" data-mdw-front-matter="toml"><code class="language-toml">title = "Keep"\n</code></pre><p>Body</p><p></p>'
+    );
+    try {
+        const existingPre = existingFixture.editor.querySelector('pre.mdw-front-matter');
+        const emptyP = existingFixture.editor.lastElementChild;
+        let savedStates = 0;
+        const result = insertFrontMatterAtTop(existingFixture.editor, {
+            originNode: emptyP,
+            fromSlashText: true,
+            beforeChange: () => { savedStates++; },
+        });
+        assert.equal(result.created, false);
+        assert.equal(result.mutated, true);
+        assert.equal(result.isOpaque, false);
+        assert.equal(result.pre, existingPre);
+        assert.equal(savedStates, 1);
+        assert.equal(existingFixture.editor.querySelectorAll('pre.mdw-front-matter').length, 1);
+        assert.equal(existingFixture.editor.contains(emptyP), false);
+    } finally {
+        existingFixture.restoreGlobals();
+    }
+
+    // Typed /frontmatter in an empty paragraph above existing YAML front matter
+    const aboveFixture = await createEditorFixture(
+        '<p></p><pre class="mdw-front-matter" data-mdw-front-matter="yaml"><code class="language-yaml">title: Top\n</code></pre><p>Body</p>'
+    );
+    try {
+        const emptyTop = aboveFixture.editor.firstElementChild;
+        const existingPre = aboveFixture.editor.querySelector('pre.mdw-front-matter');
+        const result = insertFrontMatterAtTop(aboveFixture.editor, {
+            originNode: emptyTop,
+            fromSlashText: true,
+        });
+        assert.equal(result.created, false);
+        assert.equal(result.pre, existingPre);
+        assert.equal(aboveFixture.editor.firstElementChild, existingPre);
+        assert.equal(aboveFixture.editor.querySelectorAll('pre.mdw-front-matter').length, 1);
+    } finally {
+        aboveFixture.restoreGlobals();
+    }
+
+    // Existing opaque front matter fallback -> reports isOpaque and avoids duplicating
+    const opaqueFixture = await createEditorFixture(
+        '<pre class="mdw-opaque-source" contenteditable="false" data-mdw-opaque-kind="front-matter" data-mdw-opaque-source="LS0tCg=="><code class="language-markdown">---</code></pre><p>Body</p>'
+    );
+    try {
+        const existingOpaque = opaqueFixture.editor.firstElementChild;
+        const result = insertFrontMatterAtTop(opaqueFixture.editor, {
+            originNode: opaqueFixture.editor.querySelector('p'),
+            fromSlashText: false,
+        });
+        assert.equal(result.created, false);
+        assert.equal(result.mutated, false);
+        assert.equal(result.isOpaque, true);
+        assert.equal(result.pre, existingOpaque);
+        assert.equal(opaqueFixture.editor.querySelectorAll('pre').length, 1);
+    } finally {
+        opaqueFixture.restoreGlobals();
+    }
+});
+
+test('/frontmatter is registered as a built-in slash command in both host and webview', () => {
+    const editorSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'editor.js'), 'utf8');
+    assert.match(editorSource, /id:\s*'frontmatter'/);
+    const providerSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'editor', 'MarkdownEditorProvider.ts'), 'utf8');
+    assert.match(providerSource, /builtInSlashCommandIds\s*=\s*new Set\(\[[^\]]*'frontmatter'/);
+});
+
+test('no gap, caret, or text input is allowed above leading front matter', async () => {
+    const {
+        normalizeCaretAboveFrontMatter,
+        handleBeforeInputAboveFrontMatter,
+    } = await frontMatterHelperModulePromise;
+
+    const fixture = await createEditorFixture(
+        '<pre class="mdw-front-matter" data-mdw-front-matter="yaml"><div class="code-block-toolbar" contenteditable="false" data-exclude-from-markdown="true"><span class="code-block-language" data-front-matter-label="true">Front Matter (YAML)</span><div class="code-block-actions"><button type="button" class="code-block-copy-btn">Copy</button></div></div><code class="language-yaml">title: Demo\n</code></pre><p>Body</p>'
+    );
+    try {
+        const pre = fixture.editor.querySelector('pre.mdw-front-matter');
+        const code = pre.querySelector('code');
+        const body = fixture.editor.querySelector('p');
+
+        // CodeBlockGapManager refuses to open a gap above front matter
+        fixture.placeCaret(code.firstChild, 0);
+        assert.equal(fixture.codeBlockGapManager.moveToGap(pre, 'up', fixture.selection, true), false);
+        assert.equal(fixture.editor.querySelectorAll('[data-mdw-code-gap]').length, 0);
+
+        // Moving down below front matter still works normally when front matter is the only block
+        body.remove();
+        assert.equal(fixture.codeBlockGapManager.moveToGap(pre, 'down', fixture.selection, true), true);
+        assert.equal(fixture.editor.querySelector('[data-mdw-code-gap="true"]').previousElementSibling, pre);
+        fixture.editor.querySelector('[data-mdw-code-gap="true"]').remove();
+        fixture.editor.appendChild(body);
+
+        // Caret at (editor, 0) or (pre, 0) snaps into front matter code
+        fixture.placeCaret(fixture.editor, 0);
+        assert.equal(normalizeCaretAboveFrontMatter(fixture.editor, fixture.selection), true);
+        assert.equal(code.contains(fixture.selection.getRangeAt(0).startContainer), true);
+        assert.equal(fixture.selection.getRangeAt(0).startOffset, 0);
+
+        fixture.placeCaret(pre, 0);
+        assert.equal(normalizeCaretAboveFrontMatter(fixture.editor, fixture.selection), true);
+        assert.equal(code.contains(fixture.selection.getRangeAt(0).startContainer), true);
+
+        // Select-all spanning across front matter and body is NOT blocked
+        const allRange = document.createRange();
+        allRange.selectNodeContents(fixture.editor);
+        fixture.selection.removeAllRanges();
+        fixture.selection.addRange(allRange);
+        assert.equal(normalizeCaretAboveFrontMatter(fixture.editor, fixture.selection), false);
+
+        // beforeinput strictly before front matter is prevented and redirects caret into code
+        fixture.placeCaret(fixture.editor, 0);
+        let prevented = false;
+        let stopped = false;
+        const beforeInputEvent = {
+            inputType: 'insertText',
+            data: 'X',
+            preventDefault() { prevented = true; },
+            stopPropagation() { stopped = true; },
+        };
+        assert.equal(handleBeforeInputAboveFrontMatter(fixture.editor, beforeInputEvent, fixture.selection), true);
+        assert.equal(prevented, true);
+        assert.equal(stopped, true);
+        assert.equal(code.contains(fixture.selection.getRangeAt(0).startContainer), true);
+
+        // Normal beforeinput inside front matter code is NOT blocked
+        prevented = false;
+        stopped = false;
+        assert.equal(handleBeforeInputAboveFrontMatter(fixture.editor, beforeInputEvent, fixture.selection), false);
+        assert.equal(prevented, false);
+    } finally {
+        fixture.restoreGlobals();
+    }
+});
+
+test('CodeBlockManager collapses Front Matter by default with key preview, respects default setting, and navigates cleanly', async () => {
+    const {
+        extractFrontMatterPreviewKeys,
+        formatFrontMatterPreviewSummary,
+    } = await frontMatterHelperModulePromise;
+
+    // Key extraction for YAML and TOML
+    assert.deepEqual(
+        extractFrontMatterPreviewKeys('title: Hello\ndate: 2026-12-06\ntags:\n  - a\n  - b\npublished: true\n# comment\nnested:\n  child: ignored\n', 'yaml'),
+        ['title', 'date', 'tags', 'published', 'nested']
+    );
+    assert.equal(
+        formatFrontMatterPreviewSummary('title: A\ndate: B\ntags: C\npublished: true\n', 'yaml'),
+        'title, date, tags, published'
+    );
+    assert.equal(
+        formatFrontMatterPreviewSummary('a: 1\nb: 2\nc: 3\nd: 4\ne: 5\nf: 6\ng: 7\nh: 8\n', 'yaml'),
+        'a, b, c, d, e, f +2'
+    );
+    assert.deepEqual(
+        extractFrontMatterPreviewKeys('title = "Hello"\ndate = 2026-12-06\n[extra]\nsub = 1\n', 'toml'),
+        ['title', 'date', 'extra']
+    );
+
+    const fixture = await createEditorFixture(
+        '<pre class="mdw-front-matter" data-mdw-front-matter="yaml"><code class="language-yaml">title: Demo\ndate: 2026-12-06\ntags:\n  - note\npublished: true\n</code></pre><p>Body</p>'
+    );
+    try {
+        const { CodeBlockManager } = await codeBlockManagerModulePromise;
+        let placedInCode = 0;
+        let movedBelow = 0;
+        let lastFocused = null;
+        const manager = Object.assign(Object.create(CodeBlockManager.prototype), {
+            editor: fixture.editor,
+            cursorManager: fixture.cursorManager,
+            SUPPORTED_LANGUAGES: ['yaml', 'toml', 'plaintext'],
+            mermaidExportMenu: null,
+            transientMathSources: new Set(),
+            getFrontMatterCollapsedByDefault: () => true,
+            moveBelowCollapsedFrontMatter: () => { movedBelow++; return true; },
+            _isMermaidLanguage: () => false,
+            _isMathLanguage: () => false,
+            _isHtmlLanguage: () => false,
+            _clearMermaidPreview: () => {},
+            _clearMathPreview: () => {},
+            _clearHtmlPreview: () => {},
+            _resetCopyButtonState: () => {},
+            _ensureCopyButtonStateReconciler: () => {},
+            focusCodeBlockAction(_pre, btn) {
+                lastFocused = btn;
+                return true;
+            },
+            _placeCaretAtCodeStart(pre) {
+                placedInCode++;
+                return CodeBlockManager.prototype._placeCaretAtCodeStart.call(this, pre);
+            },
+        });
+        const pre = fixture.editor.querySelector('pre.mdw-front-matter');
+        const code = pre.querySelector('code');
+        manager.addCodeBlockControls(pre, 'yaml');
+        const toolbar = pre.querySelector('.code-block-toolbar');
+        const toggleBtn = toolbar.querySelector('.front-matter-toggle');
+        const copyBtn = toolbar.querySelector('.code-block-copy-btn');
+        const preview = toolbar.querySelector('.front-matter-preview');
+        assert.ok(toggleBtn);
+        assert.ok(copyBtn);
+        assert.equal(pre.getAttribute('data-front-matter-collapsed'), 'true');
+        assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false');
+        assert.equal(preview.textContent, 'title, date, tags, published');
+        assert.doesNotMatch(fixture.domUtils.getCleanedHTML(), /data-front-matter-collapsed/);
+
+        // Collapsed: Right steps toggle -> copy -> below; Down moves below; Up/Left stay inside toolbar
+        assert.equal(manager._navigateToolbarAction(pre, toolbar, toggleBtn, 'up'), 'handled');
+        assert.equal(manager._navigateToolbarAction(pre, toolbar, toggleBtn, 'left'), 'handled');
+        assert.equal(movedBelow, 0);
+        assert.equal(manager._navigateToolbarAction(pre, toolbar, toggleBtn, 'right'), 'handled');
+        assert.equal(lastFocused, copyBtn);
+        assert.equal(manager._navigateToolbarAction(pre, toolbar, copyBtn, 'left'), 'handled');
+        assert.equal(lastFocused, toggleBtn);
+        assert.equal(manager._navigateToolbarAction(pre, toolbar, toggleBtn, 'down'), 'handled');
+        assert.equal(movedBelow, 1);
+        assert.equal(manager._navigateToolbarAction(pre, toolbar, copyBtn, 'right'), 'handled');
+        assert.equal(movedBelow, 2);
+
+        // Applying setting frontMatterCollapsedByDefault = false expands the block
+        manager.applyFrontMatterCollapsedDefault(false);
+        assert.equal(pre.getAttribute('data-front-matter-collapsed'), 'false');
+        assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true');
+
+        // Expanded: Down and Right (from Copy) move caret into Front Matter code
+        assert.equal(manager._navigateToolbarAction(pre, toolbar, copyBtn, 'up'), 'handled');
+        assert.equal(placedInCode, 0);
+        assert.equal(!!pre.querySelector('.code-block-language.nav-selected'), false);
+
+        assert.equal(manager._navigateToolbarAction(pre, toolbar, copyBtn, 'down'), 'handled');
+        assert.equal(placedInCode, 1);
+        assert.equal(code.contains(fixture.selection.getRangeAt(0).startContainer), true);
+
+        assert.equal(manager._navigateToolbarAction(pre, toolbar, copyBtn, 'right'), 'handled');
+        assert.equal(placedInCode, 2);
+        assert.equal(code.contains(fixture.selection.getRangeAt(0).startContainer), true);
+
+        // Stray duplicate toolbars inside front matter are reconciled down to a single front-matter toolbar
+        const strayToolbar = document.createElement('div');
+        strayToolbar.className = 'code-block-toolbar';
+        pre.appendChild(strayToolbar);
+        assert.equal(manager._hasExpectedCodeBlockControls(pre, 'yaml'), false);
+        manager.addCodeBlockControls(pre, 'yaml');
+        assert.equal(pre.querySelectorAll('.code-block-toolbar').length, 1);
+        assert.equal(manager._hasExpectedCodeBlockControls(pre, 'yaml'), true);
     } finally {
         fixture.restoreGlobals();
     }

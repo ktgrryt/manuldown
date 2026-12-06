@@ -63,6 +63,7 @@ async function openEditor(t, source, options = {}) {
     });
     const nonce = /nonce="([^"]+)"/.exec(html)[1];
     const bridge = `window.editorErrors=[];window.hostMessages=[];
+        if(${JSON.stringify(!!options.settings)})window.__manulDownSettings=Object.assign(window.__manulDownSettings||{},${JSON.stringify(options.settings || {})});
         window.addEventListener('error',event=>editorErrors.push(event.message));
         window.addEventListener('unhandledrejection',event=>editorErrors.push(String(event.reason)));
         window.acquireVsCodeApi=()=>({getState(){return window.bridgeState;},setState(state){window.bridgeState=state;return state;},postMessage(message){

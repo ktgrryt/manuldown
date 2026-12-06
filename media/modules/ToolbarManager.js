@@ -55,6 +55,7 @@ export class ToolbarManager {
         this.overflowSelection = null;
         this.focusedFootnoteNumber = null;
         this.focusedTocBlock = null;
+        this.focusedFrontMatterBlock = null;
         this.overflowLayoutFrame = null;
         this.exportMenuCloseTimer = null;
         this.activeStateCommands = new Map([
@@ -144,6 +145,7 @@ export class ToolbarManager {
         this.editor.addEventListener('focusin', (event) => {
             this.focusedFootnoteNumber = this.getFootnoteNumber(event.target);
             this.focusedTocBlock = this.getTocBlock(event.target);
+            this.focusedFrontMatterBlock = this.getFrontMatterBlock(event.target);
             this.updateToolbarState();
         });
         this.editor.addEventListener('blur', updateToolbarState);
@@ -799,9 +801,9 @@ export class ToolbarManager {
             return;
         }
 
-        // Check before focusing the editor: read-only objects deliberately have
-        // no editable range, and focus could create an unrelated insertion point.
-        if (this.isSelectionOnReadOnlyObject()) {
+        // Check before focusing the editor: read-only objects and front matter
+        // must reject all formatting/block commands before mutating DOM or focus.
+        if (this.isSelectionOnReadOnlyObject() || this.isSelectionOnFrontMatter()) {
             this.updateToolbarState();
             return;
         }
@@ -849,7 +851,10 @@ export class ToolbarManager {
             return;
         }
 
-        if ((command === 'codeblock' || command === 'mathblock' || command === 'table') && this.isSelectionInCodeBlockContext()) {
+        if ((command === 'codeblock' || command === 'mathblock' || command === 'table' ||
+            command === 'checkbox' || command === 'ul' || command === 'ol' ||
+            command === 'bold' || command === 'italic' || command === 'strikethrough' ||
+            this.headingLevelCommands.has(command)) && this.isSelectionInCodeBlockContext()) {
             this.updateToolbarState();
             return;
         }
@@ -1174,11 +1179,13 @@ export class ToolbarManager {
 
     updateCommandAvailability() {
         const onReadOnlyObject = this.isSelectionOnReadOnlyObject();
+        const onFrontMatter = this.isSelectionOnFrontMatter();
+        const formattingBlocked = onReadOnlyObject || onFrontMatter;
         const inTableCellContext = this.isSelectionInTableCellContext();
         const inHeadingContext = this.isSelectionInHeadingContext();
         const inListContext = this.isSelectionInListContext();
         const inCodeBlockContext = this.isSelectionInCodeBlockContext();
-        const activeHeadingCommand = onReadOnlyObject ? null : this.getActiveHeadingCommand();
+        const activeHeadingCommand = formattingBlocked ? null : this.getActiveHeadingCommand();
 
         this.commandButtons.forEach((button, command) => {
             const disabledByTable = this.tableCellRestrictedCommands.has(command) && inTableCellContext;
@@ -1188,8 +1195,19 @@ export class ToolbarManager {
                 !!activeHeadingCommand &&
                 activeHeadingCommand === command;
             const disabledByList = this.listRestrictedCommands.has(command) && inListContext;
-            const disabledCodeBlockInCodeBlock = (command === 'codeblock' || command === 'mathblock' || command === 'table') && inCodeBlockContext;
-            const disabledLinkInCodeBlock = command === 'link' && inCodeBlockContext;
+            const disabledInCodeBlock = inCodeBlockContext && (
+                command === 'codeblock' ||
+                command === 'mathblock' ||
+                command === 'table' ||
+                command === 'link' ||
+                command === 'checkbox' ||
+                command === 'ul' ||
+                command === 'ol' ||
+                command === 'bold' ||
+                command === 'italic' ||
+                command === 'strikethrough' ||
+                this.headingLevelCommands.has(command)
+            );
             const disabledInlineCode = command === 'inlinecode' && !this.canToggleInlineCode();
             const disabledImageInCode = command === 'image' &&
                 (inCodeBlockContext || this.isSelectionTouchingInlineCode());
@@ -1197,12 +1215,11 @@ export class ToolbarManager {
             const disabledMath = command === 'math' && !this.canInsertMath();
             const disabledBacklinks = command === 'backlinks' && !this.canOpenBacklinks();
             const isDisabled =
-                (onReadOnlyObject && !documentCommands.has(command)) ||
+                (formattingBlocked && !documentCommands.has(command)) ||
                 disabledByTable ||
                 disabledBoldInHeading ||
                 disabledByList ||
-                disabledCodeBlockInCodeBlock ||
-                disabledLinkInCodeBlock ||
+                disabledInCodeBlock ||
                 disabledInlineCode ||
                 disabledImageInCode ||
                 disabledFootnote ||
@@ -1284,12 +1301,48 @@ export class ToolbarManager {
         return false;
     }
 
+    getFrontMatterBlock(node) {
+        const element = node?.nodeType === 1 ? node : node?.parentElement;
+        const block = element?.closest?.('pre[data-mdw-front-matter], pre[data-mdw-opaque-kind="front-matter"]');
+        return block && this.editor.contains(block) ? block : null;
+    }
+
+    isSelectionOnFrontMatter() {
+        const doc = this.editor.ownerDocument;
+        if (!doc) return false;
+        const focused = this.getFrontMatterBlock(doc.activeElement);
+        if (focused) {
+            this.focusedFrontMatterBlock = focused;
+            return true;
+        }
+        const selection = doc.defaultView?.getSelection?.();
+        for (let index = 0; index < (selection?.rangeCount || 0); index++) {
+            const range = selection.getRangeAt(index);
+            let block = this.getFrontMatterBlock(range.startContainer) || this.getFrontMatterBlock(range.endContainer);
+            if (!block && !range.collapsed && range.startContainer === range.endContainer &&
+                range.endOffset === range.startOffset + 1) {
+                block = this.getFrontMatterBlock(range.startContainer.childNodes?.[range.startOffset]);
+            }
+            if (block) {
+                this.focusedFrontMatterBlock = block;
+                return true;
+            }
+        }
+        if (!selection?.rangeCount && this.focusedFrontMatterBlock &&
+            this.editor.contains(this.focusedFrontMatterBlock) && this.toolbar?.contains(doc.activeElement)) {
+            return true;
+        }
+        this.focusedFrontMatterBlock = null;
+        return false;
+    }
+
     isSelectionOnReadOnlyObject() {
         return this.isSelectionOnFootnoteNumber() || this.isSelectionOnTocBlock();
     }
 
     updateCommandActiveStates() {
-        const shouldReflectActiveState = !this.isSelectionOnReadOnlyObject() && this.isSelectionInsideEditor();
+        const shouldReflectActiveState = !this.isSelectionOnReadOnlyObject() &&
+            !this.isSelectionOnFrontMatter() && this.isSelectionInsideEditor();
         this.activeStateCommands.forEach((nativeCommand, command) => {
             const button = this.commandButtons.get(command);
             if (!button) return;
@@ -1305,7 +1358,8 @@ export class ToolbarManager {
     }
 
     updateCommandContextStates() {
-        const shouldReflectState = !this.isSelectionOnReadOnlyObject() && this.isSelectionInsideEditor();
+        const shouldReflectState = !this.isSelectionOnReadOnlyObject() &&
+            !this.isSelectionOnFrontMatter() && this.isSelectionInsideEditor();
         const states = shouldReflectState ? this.getContextCommandStates() : {};
 
         this.contextStateCommands.forEach((command) => {
@@ -1670,7 +1724,9 @@ export class ToolbarManager {
     }
 
     isSelectionInCodeBlockContext() {
-        const selection = window.getSelection();
+        const selection = typeof window !== 'undefined' && typeof window.getSelection === 'function'
+            ? window.getSelection()
+            : this.editor?.ownerDocument?.defaultView?.getSelection?.();
         if (!selection || selection.rangeCount === 0) {
             return false;
         }

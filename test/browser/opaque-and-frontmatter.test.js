@@ -6,6 +6,10 @@ test('browser: editable front matter and cursor navigation around raw HTML block
     const source = [
         '---',
         'title: Original',
+        'date: 2026-12-06',
+        'tags:',
+        '  - note',
+        'published: true',
         '---',
         '',
         'Intro',
@@ -31,11 +35,48 @@ test('browser: editable front matter and cursor navigation around raw HTML block
         await settle();
     };
 
-    await t.test('front matter is directly editable and supports cursor movement above and below', async () => {
+    await t.test('front matter starts collapsed with subtle key preview, expands on toggle, and blocks cursor/text above it', async () => {
         assert.equal(await evaluate(`document.querySelector('pre.mdw-front-matter')?.getAttribute('data-mdw-front-matter')`), 'yaml');
         assert.equal(await evaluate(`document.querySelector('pre.mdw-front-matter .code-block-language')?.textContent`), 'Front Matter (YAML)');
+        assert.equal(await evaluate(`document.querySelector('pre.mdw-front-matter')?.getAttribute('data-front-matter-collapsed')`), 'true');
+        assert.equal(await evaluate(`document.querySelector('pre.mdw-front-matter .front-matter-preview')?.textContent`), 'title, date, tags, published');
+        assert.equal(await evaluate(`getComputedStyle(document.querySelector('pre.mdw-front-matter .front-matter-format')).display`), 'none');
+        // Chevron, Front Matter label, and key preview sit on the same vertical center line
+        const alignmentDelta = await evaluate(`(() => {
+            const centerY = el => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; };
+            const chevronY = centerY(document.querySelector('pre.mdw-front-matter .front-matter-chevron'));
+            const labelY = centerY(document.querySelector('pre.mdw-front-matter .code-block-language'));
+            const previewY = centerY(document.querySelector('pre.mdw-front-matter .front-matter-preview'));
+            return Math.max(Math.abs(chevronY - labelY), Math.abs(labelY - previewY));
+        })()`);
+        assert.ok(alignmentDelta <= 1.5, `expected aligned collapsed header, got vertical delta ${alignmentDelta}px`);
+        assert.equal(await evaluate(`getComputedStyle(document.querySelector('pre.mdw-front-matter > code')).display`), 'none');
+        assert.equal(await evaluate(`getComputedStyle(document.querySelector('pre.mdw-front-matter .code-block-language')).userSelect`), 'none');
+        assert.equal(await evaluate(`document.querySelector('pre.mdw-front-matter .code-block-language').hasAttribute('tabindex')`), false);
 
-        // Place caret at end of "title: Original" inside front matter and type
+        // ArrowUp from Intro focuses the collapsed toggle button; ArrowRight focuses Copy; ArrowDown returns to Intro
+        await select(`[Array.from(document.querySelectorAll('#editor > p')).find(p => p.textContent === 'Intro').firstChild, 0]`);
+        await key('ArrowUp', 'ArrowUp', 38);
+        await settle();
+        assert.equal(await evaluate(`document.activeElement.matches('pre.mdw-front-matter .front-matter-toggle')`), true);
+        assert.equal(await evaluate(`document.querySelectorAll('[data-mdw-code-gap]').length`), 0);
+        await key('ArrowUp', 'ArrowUp', 38);
+        await settle();
+        assert.equal(await evaluate(`document.activeElement.matches('pre.mdw-front-matter .front-matter-toggle')`), true);
+        await key('ArrowRight', 'ArrowRight', 39);
+        await settle();
+        assert.equal(await evaluate(`document.activeElement.matches('pre.mdw-front-matter .code-block-copy-btn')`), true);
+        await key('ArrowDown', 'ArrowDown', 40);
+        await settle();
+        assert.equal(await evaluate(`getSelection().anchorNode.textContent`), 'Intro');
+
+        // Expand front matter via toggle click, edit "title: Original" -> "title: Original2"
+        await evaluate(`document.querySelector('pre.mdw-front-matter .front-matter-toggle').click()`);
+        await settle();
+        assert.equal(await evaluate(`document.querySelector('pre.mdw-front-matter')?.getAttribute('data-front-matter-collapsed')`), 'false');
+        assert.notEqual(await evaluate(`getComputedStyle(document.querySelector('pre.mdw-front-matter .front-matter-format')).display`), 'none');
+        assert.notEqual(await evaluate(`getComputedStyle(document.querySelector('pre.mdw-front-matter > code')).display`), 'none');
+
         await evaluate(`(() => {
             const code = document.querySelector('pre.mdw-front-matter code');
             const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
@@ -54,25 +95,73 @@ test('browser: editable front matter and cursor navigation around raw HTML block
         await typeText('2');
         assert.match(await evaluate(`document.querySelector('pre.mdw-front-matter code').textContent`), /title: Original2/);
 
-        // Front Matter label looks and behaves non-editable (no hover cursor/selection/focus, never stopped on by ArrowUp/Down)
-        assert.equal(await evaluate(`getComputedStyle(document.querySelector('pre.mdw-front-matter .code-block-language')).cursor`), 'default');
-        assert.equal(await evaluate(`getComputedStyle(document.querySelector('pre.mdw-front-matter .code-block-language')).userSelect`), 'none');
-        assert.equal(await evaluate(`document.querySelector('pre.mdw-front-matter .code-block-language').hasAttribute('tabindex')`), false);
+        // Formatting/insertion toolbar buttons (checklist, list, heading, bold, quote) are disabled on Front Matter
+        for (const cmd of ['checkbox', 'ul', 'ol', 'h1', 'bold', 'quote']) {
+            assert.equal(await evaluate(`document.querySelector('.toolbar [data-command="${cmd}"]')?.disabled`), true, cmd);
+        }
+        await evaluate(`document.querySelector('.toolbar [data-command="checkbox"]')?.click()`);
+        await settle();
+        assert.equal(await evaluate(`document.querySelectorAll('pre.mdw-front-matter .code-block-toolbar').length`), 1);
+        assert.equal(await evaluate(`document.querySelectorAll('pre.mdw-front-matter input[type="checkbox"]').length`), 0);
 
-        // ArrowUp from line 0 skips the read-only label and opens the temporary gap directly above Front Matter
+        // ArrowUp from line 0 moves focus to the toggle button; ArrowRight focuses Copy; ArrowUp stays on toolbar without opening a gap
         await key('ArrowUp', 'ArrowUp', 38);
         await settle();
         assert.equal(await evaluate(`!!document.querySelector('pre.mdw-front-matter .code-block-language.nav-selected')`), false);
-        assert.equal(await evaluate(`document.querySelector('#editor > [data-mdw-code-gap="true"]')?.nextElementSibling?.matches('pre.mdw-front-matter')`), true);
-
-        // ArrowDown from the gap skips the read-only label and lands directly inside Front Matter code, then ArrowDown enters Intro
-        await key('ArrowDown', 'ArrowDown', 40);
-        await settle();
+        assert.equal(await evaluate(`document.activeElement.matches('pre.mdw-front-matter .front-matter-toggle')`), true);
         assert.equal(await evaluate(`document.querySelectorAll('[data-mdw-code-gap]').length`), 0);
-        assert.equal(await evaluate(`!!document.querySelector('pre.mdw-front-matter code')?.contains(getSelection().anchorNode)`), true);
+
+        await key('ArrowRight', 'ArrowRight', 39);
+        await settle();
+        assert.equal(await evaluate(`document.activeElement.matches('pre.mdw-front-matter .code-block-copy-btn')`), true);
+        await key('ArrowUp', 'ArrowUp', 38);
+        await settle();
+        assert.equal(await evaluate(`document.activeElement.matches('pre.mdw-front-matter .code-block-copy-btn')`), true);
+
+        // ArrowDown from the Copy button lands back inside Front Matter code
         await key('ArrowDown', 'ArrowDown', 40);
         await settle();
-        assert.equal(await evaluate(`getSelection().anchorNode.textContent`), 'Intro');
+        assert.equal(await evaluate(`document.activeElement.id === 'editor' && !!document.querySelector('pre.mdw-front-matter code')?.contains(getSelection().anchorNode)`), true);
+
+        // ArrowLeft at start of line 0 focuses Copy; ArrowLeft again focuses Toggle; ArrowRight -> Copy -> Front Matter code
+        await key('ArrowLeft', 'ArrowLeft', 37);
+        await settle();
+        assert.equal(await evaluate(`document.activeElement.matches('pre.mdw-front-matter .code-block-copy-btn')`), true);
+        await key('ArrowLeft', 'ArrowLeft', 37);
+        await settle();
+        assert.equal(await evaluate(`document.activeElement.matches('pre.mdw-front-matter .front-matter-toggle')`), true);
+        await key('ArrowRight', 'ArrowRight', 39);
+        await settle();
+        assert.equal(await evaluate(`document.activeElement.matches('pre.mdw-front-matter .code-block-copy-btn')`), true);
+        await key('ArrowRight', 'ArrowRight', 39);
+        await settle();
+        assert.equal(await evaluate(`document.activeElement.id === 'editor' && !!document.querySelector('pre.mdw-front-matter code')?.contains(getSelection().anchorNode)`), true);
+
+        // Trying to place a caret at (editor, 0) above Front Matter snaps into Front Matter code so text cannot be typed above it
+        await evaluate(`(() => {
+            const editor = document.getElementById('editor');
+            const range = document.createRange();
+            range.setStart(editor, 0);
+            range.collapse(true);
+            editor.focus();
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+        })()`);
+        await settle();
+        assert.equal(await evaluate(`!!document.querySelector('pre.mdw-front-matter code')?.contains(getSelection().anchorNode)`), true);
+        assert.equal(await evaluate(`document.querySelector('#editor').firstElementChild.matches('pre.mdw-front-matter')`), true);
+
+        // Toggling the setting false -> true collapses when caret is outside front matter; true -> false expands again
+        await select(`[Array.from(document.querySelectorAll('#editor > p')).find(p => p.textContent === 'Intro').firstChild, 0]`);
+        await evaluate(`window.postMessage({ type: 'settings', settings: { frontMatterCollapsedByDefault: false } }, '*')`);
+        await settle();
+        assert.equal(await evaluate(`document.querySelector('pre.mdw-front-matter')?.getAttribute('data-front-matter-collapsed')`), 'false');
+        await evaluate(`window.postMessage({ type: 'settings', settings: { frontMatterCollapsedByDefault: true } }, '*')`);
+        await settle();
+        assert.equal(await evaluate(`document.querySelector('pre.mdw-front-matter')?.getAttribute('data-front-matter-collapsed')`), 'true');
+        await evaluate(`window.postMessage({ type: 'settings', settings: { frontMatterCollapsedByDefault: false } }, '*')`);
+        await settle();
+        assert.equal(await evaluate(`document.querySelector('pre.mdw-front-matter')?.getAttribute('data-front-matter-collapsed')`), 'false');
     });
 
     await t.test('cursor moves smoothly before, onto, and after middle and trailing raw HTML blocks', async () => {
@@ -251,18 +340,53 @@ test('code block, Mermaid, and Front Matter toolbar buttons keep keyboard naviga
         assert.equal(await evaluate(`document.activeElement.id === 'editor' && !!getSelection().anchorNode?.parentElement?.closest('pre code.language-mermaid')`), true);
     });
 
-    await t.test('Front Matter copy button exits into YAML code without selecting the Front Matter label', async () => {
-        await evaluate(`document.querySelector('pre.mdw-front-matter .code-block-copy-btn').focus(); getSelection().removeAllRanges();`);
+    await t.test('Front Matter copy button is reachable via keyboard and returns into YAML code without moving above front matter', async () => {
+        // Expand Front Matter first via settings so YAML code is visible
+        await evaluate(`window.postMessage({ type: 'settings', settings: { frontMatterCollapsedByDefault: false } }, '*')`);
+        await settle();
+
+        // Place caret at start of Front Matter YAML code, press Ctrl+P to move to Toggle, Ctrl+F to Copy button
+        await evaluate(`(() => {
+            const code = document.querySelector('pre.mdw-front-matter code');
+            const range = document.createRange();
+            range.setStart(code.firstChild || code, 0);
+            range.collapse(true);
+            document.getElementById('editor').focus();
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+        })()`);
+        await settle();
+        await key('p', 'KeyP', 80, 2);
+        await settle();
+        assert.equal(await evaluate(`document.activeElement.matches('pre.mdw-front-matter .front-matter-toggle')`), true);
+        await key('f', 'KeyF', 70, 2);
+        await settle();
+        assert.equal(await evaluate(`document.activeElement.matches('pre.mdw-front-matter .code-block-copy-btn')`), true);
+
+        // Enter copies while keeping focus on Copy button; Ctrl+P stays on Copy button without creating a gap
         await pressEnter();
-        await key('ArrowLeft', 'ArrowLeft', 37);
+        await evaluate(`new Promise(r => setTimeout(r, 80))`);
+        assert.equal(await evaluate(`document.activeElement.matches('pre.mdw-front-matter .code-block-copy-btn')`), true);
+        assert.equal(await evaluate(`document.querySelector('pre.mdw-front-matter .code-block-copy-btn').getAttribute('data-copy-state')`), 'success');
+
+        await key('p', 'KeyP', 80, 2);
+        await settle();
+        assert.equal(await evaluate(`document.activeElement.matches('pre.mdw-front-matter .code-block-copy-btn')`), true);
+        assert.equal(await evaluate(`document.querySelectorAll('[data-mdw-code-gap]').length`), 0);
+
+        // Ctrl+N returns to YAML code without selecting the Front Matter label
+        await key('n', 'KeyN', 78, 2);
         await settle();
         assert.equal(await evaluate(`!!document.querySelector('pre.mdw-front-matter .code-block-language.nav-selected')`), false);
         assert.equal(await evaluate(`document.activeElement.id === 'editor' && !!getSelection().anchorNode?.parentElement?.closest('pre.mdw-front-matter code')`), true);
 
-        await evaluate(`document.querySelector('pre.mdw-front-matter .code-block-copy-btn').focus(); getSelection().removeAllRanges();`);
-        await key('p', 'KeyP', 80, 2);
+        // Ctrl+B at start of line 0 returns directly to Copy button; Ctrl+F moves back into YAML code
+        await key('b', 'KeyB', 66, 2);
         await settle();
-        assert.equal(await evaluate(`!!document.querySelector('[data-mdw-code-gap="true"]')`), true);
+        assert.equal(await evaluate(`document.activeElement.matches('pre.mdw-front-matter .code-block-copy-btn')`), true);
+        await key('f', 'KeyF', 70, 2);
+        await settle();
+        assert.equal(await evaluate(`document.activeElement.id === 'editor' && !!getSelection().anchorNode?.parentElement?.closest('pre.mdw-front-matter code')`), true);
         assert.deepEqual(await evaluate(`window.editorErrors`), []);
     });
 });

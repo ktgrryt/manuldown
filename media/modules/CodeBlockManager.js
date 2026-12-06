@@ -4,6 +4,7 @@
  * コードブロックのシンタックスハイライト、言語選択、コピー機能を提供
  */
 import { sanitizeMermaidDomTree } from './MermaidSanitizer.js';
+import { formatFrontMatterPreviewSummary } from './FrontMatterHelper.js';
 
 const MAX_MERMAID_PNG_PIXELS = 32 * 1024 * 1024;
 
@@ -33,6 +34,12 @@ export class CodeBlockManager {
             : null;
         this.beforeChange = typeof options.beforeChange === 'function'
             ? options.beforeChange
+            : null;
+        this.getFrontMatterCollapsedByDefault = typeof options.getFrontMatterCollapsedByDefault === 'function'
+            ? options.getFrontMatterCollapsedByDefault
+            : () => true;
+        this.moveBelowCollapsedFrontMatter = typeof options.moveBelowCollapsedFrontMatter === 'function'
+            ? options.moveBelowCollapsedFrontMatter
             : null;
         this.SUPPORTED_LANGUAGES = [
             'javascript', 'typescript', 'python', 'java', 'c', 'cpp', 'csharp',
@@ -432,6 +439,7 @@ export class CodeBlockManager {
             if (!pre || !this.editor.contains(pre)) continue;
             if (pre.getAttribute('data-mermaid-view') === 'diagram') this._setMermaidView(pre, 'code');
             if (pre.getAttribute('data-html-view') === 'preview') this._setHtmlView(pre, 'code');
+            if (pre.getAttribute('data-front-matter-collapsed') === 'true') this.setFrontMatterCollapsed(pre, false);
             this.revealMathSource(pre);
         }
     }
@@ -938,16 +946,23 @@ export class CodeBlockManager {
             return false;
         }
 
-        const toolbar = Array.from(pre.children || []).find((child) =>
-            child &&
-            child.nodeType === Node.ELEMENT_NODE &&
-            child.classList &&
-            child.classList.contains('code-block-toolbar')
-        );
-        if (!toolbar) {
+        const toolbars = Array.from(pre.querySelectorAll('.code-block-toolbar'));
+        if (toolbars.length !== 1 || toolbars[0].parentNode !== pre) {
             return false;
         }
+        const toolbar = toolbars[0];
         if (toolbar.getAttribute('data-exclude-from-markdown') !== 'true') {
+            return false;
+        }
+        const frontMatterFormat = pre.getAttribute('data-mdw-front-matter');
+        const isFrontMatter = frontMatterFormat === 'yaml' || frontMatterFormat === 'toml';
+        if (isFrontMatter) {
+            if (!toolbar.classList.contains('front-matter-toolbar') ||
+                !toolbar.querySelector('.front-matter-toggle') ||
+                !toolbar.querySelector('.code-block-language[data-front-matter-label="true"]')) {
+                return false;
+            }
+        } else if (toolbar.classList.contains('front-matter-toolbar')) {
             return false;
         }
         if (!toolbar.querySelector('.code-block-language')) {
@@ -956,12 +971,13 @@ export class CodeBlockManager {
         if (!toolbar.querySelector('.code-block-copy-btn.code-block-icon-btn .code-block-toolbar-icon')) {
             return false;
         }
-        if ((this._isMermaidLanguage(language) || this._isMathLanguage(language) || this._isHtmlLanguage(language)) &&
+        if (!isFrontMatter &&
+            (this._isMermaidLanguage(language) || this._isMathLanguage(language) || this._isHtmlLanguage(language)) &&
             (toolbar.querySelectorAll('.code-block-preview-toggle[role="switch"]').length !== 1 ||
                 !toolbar.querySelector('.code-block-preview-track > .code-block-preview-thumb'))) {
             return false;
         }
-        if (this._isMermaidLanguage(language)) {
+        if (!isFrontMatter && this._isMermaidLanguage(language)) {
             if (toolbar.querySelectorAll('.code-block-export-btn').length < 2 ||
                 !toolbar.querySelector('.code-block-download-btn') ||
                 !toolbar.querySelector('.code-block-export-menu') ||
@@ -974,6 +990,9 @@ export class CodeBlockManager {
 
     _ensureCodeBlockControlsForPre(pre) {
         if (!pre || pre.tagName !== 'PRE') {
+            return false;
+        }
+        if (pre.parentElement?.closest?.('pre')) {
             return false;
         }
         if (pre.classList?.contains('mdw-opaque-source')) {
@@ -1517,6 +1536,9 @@ export class CodeBlockManager {
         const preBlock = codeBlock.parentElement;
         if (preBlock) {
             this._ensureCodeBlockControlsForPre(preBlock);
+            if (preBlock.hasAttribute('data-mdw-front-matter')) {
+                this._updateFrontMatterPreview(preBlock);
+            }
         }
         
         // コードブロックにフォーカスがあった場合、カーソル位置を復元
@@ -1681,6 +1703,16 @@ export class CodeBlockManager {
             if (this.mermaidExportMenu?.pre === pre) {
                 this._closeMermaidExportMenu(false);
             }
+            if (isFrontMatter) {
+                if (direction === 'down') {
+                    if (this._isFrontMatterCollapsed(pre)) {
+                        this.moveBelowCollapsedFrontMatter?.(pre);
+                    } else {
+                        this._placeCaretAtCodeStart(pre);
+                    }
+                }
+                return 'handled';
+            }
             if (langLabel && this._selectLanguageLabelForToolbar(langLabel)) {
                 return 'vertical';
             }
@@ -1688,17 +1720,35 @@ export class CodeBlockManager {
         }
 
         if (direction === 'left' || direction === 'right') {
+            if (isFrontMatter) {
+                const buttons = Array.from(toolbar.querySelectorAll('button:not([role="menuitem"])'))
+                    .filter(action => !action.disabled);
+                const index = buttons.indexOf(button);
+                if (index < 0) return null;
+                if (direction === 'left') {
+                    if (index > 0) {
+                        this.focusCodeBlockAction(pre, buttons[index - 1]);
+                    }
+                    return 'handled';
+                }
+                if (index < buttons.length - 1) {
+                    this.focusCodeBlockAction(pre, buttons[index + 1]);
+                    return 'handled';
+                }
+                if (this._isFrontMatterCollapsed(pre)) {
+                    this.moveBelowCollapsedFrontMatter?.(pre);
+                } else {
+                    this._placeCaretAtCodeStart(pre);
+                }
+                return 'handled';
+            }
             if (!actionGroup) return null;
             const buttons = Array.from(actionGroup.querySelectorAll('button:not([role="menuitem"])'))
                 .filter(action => !action.disabled);
             const index = buttons.indexOf(button);
             if (index < 0) return null;
             if (direction === 'left' && index === 0) {
-                if (isFrontMatter) {
-                    this._placeCaretAtCodeStart(pre);
-                } else {
-                    this._selectLanguageLabelForToolbar(langLabel);
-                }
+                this._selectLanguageLabelForToolbar(langLabel);
                 return 'handled';
             }
             const next = buttons[index + (direction === 'right' ? 1 : -1)];
@@ -1753,6 +1803,75 @@ export class CodeBlockManager {
         return true;
     }
 
+    focusFrontMatterToggle(pre) {
+        const toggle = pre?.querySelector('.front-matter-toggle');
+        return toggle ? this.focusCodeBlockAction(pre, toggle) : this.focusCodeBlockAction(pre);
+    }
+
+    _isFrontMatterCollapsed(pre) {
+        return pre?.getAttribute('data-front-matter-collapsed') === 'true';
+    }
+
+    _getDefaultFrontMatterCollapsed() {
+        return typeof this.getFrontMatterCollapsedByDefault === 'function'
+            ? this.getFrontMatterCollapsedByDefault() !== false
+            : true;
+    }
+
+    _updateFrontMatterPreview(pre) {
+        if (!pre) return;
+        const preview = pre.querySelector('.front-matter-preview');
+        if (!preview) return;
+        const format = pre.getAttribute('data-mdw-front-matter') === 'toml' ? 'toml' : 'yaml';
+        const code = pre.querySelector('code');
+        const text = code
+            ? (typeof this._getCodeBlockText === 'function' ? this._getCodeBlockText(code) : (code.textContent || ''))
+            : '';
+        const summary = formatFrontMatterPreviewSummary(text, format);
+        preview.textContent = summary;
+        if (summary) {
+            preview.setAttribute('title', summary);
+        } else {
+            preview.removeAttribute('title');
+        }
+    }
+
+    setFrontMatterCollapsed(pre, collapsed) {
+        if (!pre || !pre.hasAttribute('data-mdw-front-matter')) return false;
+        const isCollapsed = !!collapsed;
+        pre.setAttribute('data-front-matter-collapsed', isCollapsed ? 'true' : 'false');
+        const toggle = pre.querySelector('.front-matter-toggle');
+        if (toggle) {
+            toggle.setAttribute('aria-expanded', String(!isCollapsed));
+            toggle.title = isCollapsed ? 'Expand Front Matter' : 'Collapse Front Matter';
+            const chevron = toggle.querySelector('.front-matter-chevron');
+            if (chevron) {
+                chevron.classList.toggle('md-icon--chevron--right', isCollapsed);
+                chevron.classList.toggle('md-icon--chevron--down', !isCollapsed);
+            }
+        }
+        this._updateFrontMatterPreview(pre);
+        return true;
+    }
+
+    applyFrontMatterCollapsedDefault(collapsed) {
+        if (!this.editor) return;
+        const shouldCollapse = !!collapsed;
+        const selection = typeof window !== 'undefined' && typeof window.getSelection === 'function'
+            ? window.getSelection()
+            : null;
+        const activeRange = selection && selection.rangeCount ? selection.getRangeAt(0) : null;
+        this.editor.querySelectorAll('pre[data-mdw-front-matter]').forEach(pre => {
+            if (shouldCollapse && activeRange) {
+                const code = pre.querySelector('code');
+                if (code && (code.contains(activeRange.startContainer) || code.contains(activeRange.endContainer))) {
+                    return;
+                }
+            }
+            this.setFrontMatterCollapsed(pre, shouldCollapse);
+        });
+    }
+
     /**
      * コードブロックに言語ラベルとコピーボタンを追加
      * @param {HTMLElement} pre - pre要素
@@ -1766,18 +1885,20 @@ export class CodeBlockManager {
         const isHtml = !isFrontMatter && this._isHtmlLanguage(language);
         if (this.mermaidExportMenu?.pre === pre) this._closeMermaidExportMenu();
 
-        // 既存のコントロールを削除
-        const existingToolbar = pre.querySelector('.code-block-toolbar');
+        // 既存のコントロールを削除（重複ツールバーも含めてすべて除去）
+        const existingToolbars = Array.from(pre.querySelectorAll('.code-block-toolbar'));
         let focusedActionSelector = null;
-        if (existingToolbar) {
-            const activeElement = typeof document !== 'undefined' ? document.activeElement : null;
-            if (activeElement && existingToolbar.contains(activeElement)) {
-                const focusedButton = activeElement.closest?.('button');
-                if (focusedButton) {
-                    for (const cls of ['code-block-preview-toggle', 'code-block-copy-btn', 'code-block-download-btn', 'code-block-expand-btn']) {
-                        if (focusedButton.classList?.contains(cls)) {
-                            focusedActionSelector = `.${cls}`;
-                            break;
+        for (const existingToolbar of existingToolbars) {
+            if (!focusedActionSelector) {
+                const activeElement = typeof document !== 'undefined' ? document.activeElement : null;
+                if (activeElement && existingToolbar.contains(activeElement)) {
+                    const focusedButton = activeElement.closest?.('button');
+                    if (focusedButton) {
+                        for (const cls of ['front-matter-toggle', 'code-block-preview-toggle', 'code-block-copy-btn', 'code-block-download-btn', 'code-block-expand-btn']) {
+                            if (focusedButton.classList?.contains(cls)) {
+                                focusedActionSelector = `.${cls}`;
+                                break;
+                            }
                         }
                     }
                 }
@@ -1801,10 +1922,15 @@ export class CodeBlockManager {
             pre.removeAttribute('data-html-view');
             this._clearHtmlPreview(pre);
         }
+        if (!isFrontMatter) {
+            pre.removeAttribute('data-front-matter-collapsed');
+        }
 
         // ツールバーを作成
         const toolbar = document.createElement('div');
-        toolbar.className = isMermaid ? 'code-block-toolbar mermaid-toolbar' : 'code-block-toolbar';
+        toolbar.className = isMermaid
+            ? 'code-block-toolbar mermaid-toolbar'
+            : (isFrontMatter ? 'code-block-toolbar front-matter-toolbar' : 'code-block-toolbar');
         toolbar.contentEditable = 'false';
         toolbar.setAttribute('data-exclude-from-markdown', 'true');
         
@@ -1812,7 +1938,11 @@ export class CodeBlockManager {
         const langLabel = document.createElement('span');
         langLabel.className = 'code-block-language';
         if (isFrontMatter) {
-            langLabel.textContent = frontMatterFormat === 'toml' ? 'Front Matter (TOML)' : 'Front Matter (YAML)';
+            langLabel.textContent = 'Front Matter';
+            const formatSuffix = document.createElement('span');
+            formatSuffix.className = 'front-matter-format';
+            formatSuffix.textContent = frontMatterFormat === 'toml' ? ' (TOML)' : ' (YAML)';
+            langLabel.appendChild(formatSuffix);
             langLabel.setAttribute('data-front-matter-label', 'true');
             langLabel.addEventListener('mousedown', (e) => {
                 e.preventDefault();
@@ -2212,7 +2342,33 @@ export class CodeBlockManager {
             beginEditing(e);
         });
         
-        toolbar.appendChild(langLabel);
+        if (isFrontMatter) {
+            const toggleBtn = document.createElement('button');
+            toggleBtn.type = 'button';
+            toggleBtn.className = 'front-matter-toggle';
+            const chevron = document.createElement('span');
+            chevron.className = 'md-icon front-matter-chevron';
+            chevron.setAttribute('aria-hidden', 'true');
+            const preview = document.createElement('span');
+            preview.className = 'front-matter-preview';
+            preview.setAttribute('aria-hidden', 'true');
+            toggleBtn.appendChild(chevron);
+            toggleBtn.appendChild(langLabel);
+            toggleBtn.appendChild(preview);
+            toggleBtn.addEventListener('mousedown', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+            });
+            toggleBtn.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                this.setFrontMatterCollapsed(pre, !this._isFrontMatterCollapsed(pre));
+                this.focusCodeBlockAction(pre, toggleBtn);
+            });
+            toolbar.appendChild(toggleBtn);
+        } else {
+            toolbar.appendChild(langLabel);
+        }
 
         const actionGroup = document.createElement('div');
         actionGroup.className = 'code-block-actions';
@@ -2431,7 +2587,11 @@ export class CodeBlockManager {
                 e.preventDefault();
                 e.stopPropagation();
                 if (isFrontMatter) {
-                    this._placeCaretAtCodeStart(pre);
+                    if (this._isFrontMatterCollapsed(pre)) {
+                        this.moveBelowCollapsedFrontMatter?.(pre);
+                    } else {
+                        this._placeCaretAtCodeStart(pre);
+                    }
                 } else {
                     this._selectLanguageLabelForToolbar(langLabel);
                 }
@@ -2483,6 +2643,12 @@ export class CodeBlockManager {
             if (code) {
                 this._scheduleMathRender(pre, code, true);
             }
+        }
+        if (isFrontMatter) {
+            const initialCollapsed = pre.hasAttribute('data-front-matter-collapsed')
+                ? pre.getAttribute('data-front-matter-collapsed') === 'true'
+                : this._getDefaultFrontMatterCollapsed();
+            this.setFrontMatterCollapsed(pre, initialCollapsed);
         }
         if (isHtml) {
             this._setHtmlView(pre, this._getHtmlView(pre));

@@ -33,6 +33,7 @@ export class CursorManager {
         this.domUtils = domUtils;
         this.moveToCodeBlockGap = options.moveToCodeBlockGap || null;
         this.revealMathSource = options.revealMathSource || null;
+        this.focusFrontMatterControl = options.focusFrontMatterControl || null;
         this.moveAcrossFootnoteReference = options.moveAcrossFootnoteReference || null;
         this.moveAcrossCalloutType = options.moveAcrossCalloutType || null;
         this._forwardImageStep = null;
@@ -3870,6 +3871,9 @@ export class CursorManager {
 
     setCodeBlockCursorOffset(codeBlock, selection, offset) {
         const pre = codeBlock?.parentElement;
+        if (pre?.getAttribute('data-front-matter-collapsed') === 'true') {
+            return this.focusFrontMatterControl?.(pre) ?? false;
+        }
         if (pre?.getAttribute('data-mermaid-view') === 'diagram' ||
             pre?.getAttribute('data-html-view') === 'preview' ||
             (pre?.getAttribute('data-math-view') === 'preview' && !this.revealMathSource?.(pre))) {

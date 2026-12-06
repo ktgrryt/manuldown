@@ -899,6 +899,12 @@ export class DOMUtils {
         clone.querySelectorAll('pre[data-html-view]').forEach(pre => {
             pre.removeAttribute('data-html-view');
         });
+        clone.querySelectorAll('pre[data-front-matter-collapsed]').forEach(pre => {
+            pre.removeAttribute('data-front-matter-collapsed');
+        });
+        clone.querySelectorAll('pre[data-front-matter-collapsed]').forEach(pre => {
+            pre.removeAttribute('data-front-matter-collapsed');
+        });
 
         // Selection/caret indicators are view state, not document state. Leaving
         // them in the history fingerprint makes a cursor move look like an edit,

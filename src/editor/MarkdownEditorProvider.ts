@@ -100,7 +100,7 @@ class ImageImportError extends Error {
 
 export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     private static readonly viewType = 'manulDown.editor';
-    private static readonly builtInSlashCommandIds = new Set(['table', 'quote', 'callout', 'code', 'checkbox', 'link', 'toc', 'footnote', 'math', 'inline-math', 'export-html', 'export-pdf', 'export-word', 'export-zip', 'record', 'backlinks', 'settings']);
+    private static readonly builtInSlashCommandIds = new Set(['table', 'quote', 'callout', 'code', 'checkbox', 'frontmatter', 'link', 'toc', 'footnote', 'math', 'inline-math', 'export-html', 'export-pdf', 'export-word', 'export-zip', 'record', 'backlinks', 'settings']);
     private static readonly workspaceLinkRequestIdPattern = /^workspace-link-\d{1,16}-\d{1,10}$/;
     private static readonly workspaceLinkSuggestionRequestIdPattern =
         /^workspace-link-suggest-\d{1,16}-\d{1,10}$/;
@@ -6657,6 +6657,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         useVsCodeCtrlP: boolean;
         listDashStyle: boolean;
         tableDefaultHeaderRow: boolean;
+        frontMatterCollapsedByDefault: boolean;
         calloutDefaultService: CalloutService;
         allowRemoteImages: boolean;
         allowRemoteImageImport: boolean;
@@ -6670,6 +6671,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             useVsCodeCtrlP: true,
             listDashStyle: this.getBooleanSetting('list.dashStyle', false),
             tableDefaultHeaderRow: this.getBooleanSetting('table.defaultHeaderRow', true),
+            frontMatterCollapsedByDefault: this.getBooleanSetting('frontMatter.collapsedByDefault', true),
             calloutDefaultService: this.lastCalloutService ??
                 resolveCalloutService(vscode.workspace.getConfiguration('manulDown').get<unknown>('callout.defaultService')),
             allowRemoteImages: this.getBooleanSetting('security.allowRemoteImages', false),

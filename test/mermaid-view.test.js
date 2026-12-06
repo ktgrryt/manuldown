@@ -720,34 +720,50 @@ test('Mac Ctrl navigation, host cursorMove, and Escape exit focused code/Mermaid
     assert.ok(recorded.some(entry => entry.direction === 'right' && entry.fromCommand === false));
 });
 
-test('Front Matter copy button exits into code without selecting the non-editable label, and toolbar rebuild preserves button focus', async t => {
-    const f = await fixture(t, '<pre class="mdw-front-matter" data-mdw-front-matter="yaml"><code class="language-yaml">title: Test\n</code></pre>');
+test('Front Matter toggle and copy button navigate cleanly without selecting the non-editable label, and toolbar rebuild preserves button focus', async t => {
+    const f = await fixture(t, '<pre class="mdw-front-matter" data-mdw-front-matter="yaml"><code class="language-yaml">title: Test\ndate: 2026-12-06\n</code></pre>');
     const label = f.pre.querySelector('.code-block-language');
     const copy = f.pre.querySelector('.code-block-copy-btn');
+    const toggle = f.pre.querySelector('.front-matter-toggle');
+    assert.ok(toggle);
+    assert.equal(f.pre.getAttribute('data-front-matter-collapsed'), 'true');
+    assert.equal(f.pre.querySelector('.front-matter-preview').textContent, 'title, date');
     f.document.createRange = () => ({
         selectNode(node) { this.selectedNode = node; },
         setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
         collapse() {},
     });
+    f.manager.setFrontMatterCollapsed(f.pre, false);
     f.manager.focusCodeBlockAction(f.pre, copy);
 
     // Rebuilding controls while copy button is focused preserves focus on the replacement copy button.
     f.manager.addCodeBlockControls(f.pre, 'yaml');
     const rebuiltCopy = f.pre.querySelector('.code-block-copy-btn');
+    const rebuiltToggle = f.pre.querySelector('.front-matter-toggle');
     assert.notEqual(rebuiltCopy, copy);
     assert.equal(f.focused, rebuiltCopy);
+    assert.equal(f.pre.getAttribute('data-front-matter-collapsed'), 'false');
 
-    // ArrowLeft and Escape exit into YAML code without adding nav-selected to the Front Matter label.
+    // ArrowUp stays on copy button; ArrowLeft moves from copy button to toggle button, and ArrowLeft again stays on toggle.
+    f.dispatch(rebuiltCopy, 'keydown', { key: 'ArrowUp' });
+    assert.equal(f.focused, rebuiltCopy);
+    assert.equal(f.pre.querySelector('.code-block-language').classList.contains('nav-selected'), false);
+
     f.dispatch(rebuiltCopy, 'keydown', { key: 'ArrowLeft' });
-    assert.equal(f.focused, f.editor);
-    assert.equal(f.pre.querySelector('.code-block-language').classList.contains('nav-selected'), false);
-    assert.equal(f.pre.querySelector('code').contains(f.range.startContainer), true);
+    assert.equal(f.focused, rebuiltToggle);
+    f.dispatch(rebuiltToggle, 'keydown', { key: 'ArrowLeft' });
+    assert.equal(f.focused, rebuiltToggle);
+    f.dispatch(rebuiltToggle, 'keydown', { key: 'ArrowRight' });
+    assert.equal(f.focused, rebuiltCopy);
 
-    f.manager.focusCodeBlockAction(f.pre, rebuiltCopy);
-    f.dispatch(rebuiltCopy, 'keydown', { key: 'Escape' });
-    assert.equal(f.focused, f.editor);
-    assert.equal(f.pre.querySelector('.code-block-language').classList.contains('nav-selected'), false);
-    assert.equal(f.pre.querySelector('code').contains(f.range.startContainer), true);
+    // ArrowDown, ArrowRight (from copy), and Escape exit into YAML code without adding nav-selected to the Front Matter label.
+    for (const key of ['ArrowDown', 'ArrowRight', 'Escape']) {
+        f.manager.focusCodeBlockAction(f.pre, rebuiltCopy);
+        f.dispatch(rebuiltCopy, 'keydown', { key });
+        assert.equal(f.focused, f.editor);
+        assert.equal(f.pre.querySelector('.code-block-language').classList.contains('nav-selected'), false);
+        assert.equal(f.pre.querySelector('code').contains(f.range.startContainer), true);
+    }
     assert.equal(label.getAttribute('data-front-matter-label'), 'true');
 });
 

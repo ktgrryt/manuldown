@@ -814,6 +814,11 @@
           "default": true,
           "description": "Enable the top row as a header by default when creating a new table. Disable to create new tables without row or column headers."
         },
+        "manulDown.frontMatter.collapsedByDefault": {
+          "type": "boolean",
+          "default": true,
+          "description": "Collapse front matter blocks by default when opening a document. Disable to display front matter expanded."
+        },
         "manulDown.security.allowRemoteImages": {
           "type": "boolean",
           "scope": "application",

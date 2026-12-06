@@ -1349,14 +1349,120 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
     position: relative;
 }
 
-/* Non-editable header label for document metadata (YAML / TOML front matter). */
+/* Non-editable collapsible header for document metadata (YAML / TOML front matter). */
+#editor pre.mdw-front-matter {
+    margin-top: 0;
+}
+
+#editor pre.mdw-front-matter .front-matter-toolbar {
+    flex-wrap: nowrap;
+    gap: 6px;
+}
+
+#editor pre.mdw-front-matter .front-matter-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 24px;
+    margin: 0;
+    padding: 2px 4px;
+    border: 1px solid transparent;
+    border-radius: var(--md-ui-radius);
+    background: transparent;
+    color: var(--md-ui-muted);
+    font-family: var(--md-ui-font-family);
+    font-size: 11px;
+    line-height: 1.4;
+    text-align: left;
+    cursor: pointer;
+}
+
+#editor pre.mdw-front-matter .front-matter-toggle:hover {
+    color: var(--md-ui-foreground);
+}
+
+#editor pre.mdw-front-matter .front-matter-toggle:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
+}
+
+#editor pre.mdw-front-matter .front-matter-chevron {
+    width: 12px;
+    height: 12px;
+    opacity: 0.7;
+    flex-shrink: 0;
+}
+
 #editor pre.mdw-front-matter .code-block-language[data-front-matter-label="true"] {
-    cursor: default;
+    display: inline-block;
+    min-height: 0;
+    padding: 0;
+    color: inherit;
+    cursor: inherit;
     user-select: none;
+    flex-shrink: 0;
+    font-family: inherit;
+    font-size: 11px;
+    line-height: 1.4;
+    letter-spacing: 0.01em;
 }
 
 #editor pre.mdw-front-matter .code-block-language[data-front-matter-label="true"]:hover {
     background: transparent;
+}
+
+#editor pre.mdw-front-matter[data-front-matter-collapsed="true"] .front-matter-format {
+    display: none;
+}
+
+#editor pre.mdw-front-matter .front-matter-preview {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--md-ui-muted);
+    opacity: 0.72;
+}
+
+#editor pre.mdw-front-matter .front-matter-preview:not(:empty)::before {
+    content: "·";
+    margin-right: 6px;
+    opacity: 0.65;
+}
+
+#editor pre.mdw-front-matter:not([data-front-matter-collapsed="true"]) .front-matter-preview {
+    display: none;
+}
+
+#editor pre.mdw-front-matter[data-front-matter-collapsed="true"] {
+    padding: 0;
+    margin: 0 0 0.75em 0;
+    background-color: transparent;
+    border-color: color-mix(in srgb, var(--vscode-editorGroup-border) 55%, transparent);
+}
+
+#editor pre.mdw-front-matter[data-front-matter-collapsed="true"] > code {
+    display: none;
+}
+
+#editor pre.mdw-front-matter[data-front-matter-collapsed="true"] .front-matter-toolbar {
+    margin: 0;
+    padding: 2px 6px;
+    border-bottom: none;
+    min-height: 26px;
+}
+
+#editor pre.mdw-front-matter[data-front-matter-collapsed="true"] .code-block-copy-btn {
+    opacity: 0.55;
+}
+
+#editor pre.mdw-front-matter[data-front-matter-collapsed="true"]:hover .code-block-copy-btn,
+#editor pre.mdw-front-matter[data-front-matter-collapsed="true"]:focus-within .code-block-copy-btn {
+    opacity: 1;
 }
 
 /* Source forms that cannot be edited losslessly by the WYSIWYG DOM stay

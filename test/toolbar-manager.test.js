@@ -574,3 +574,72 @@ test('list commands preserve literal FEFF characters that are not transient care
 
     assert.equal(textBeforeExec, '\uFEFFcode1text2');
 });
+
+test('Front Matter code caret and toolbar focus disable every editing command while keeping document commands enabled', async (t) => {
+    const f = await inlineCodeFixture(
+        t,
+        '<pre class="mdw-front-matter" data-mdw-front-matter="yaml">' +
+        '<div class="code-block-toolbar front-matter-toolbar" contenteditable="false" data-exclude-from-markdown="true">' +
+        '<button type="button" class="front-matter-toggle"><span class="code-block-language" data-front-matter-label="true">Front Matter (YAML)</span></button>' +
+        '<div class="code-block-actions"><button type="button" class="code-block-copy-btn">Copy</button></div>' +
+        '</div><code class="language-yaml">title: Demo\n</code></pre><p>Body</p>'
+    );
+    const document = f.editor.ownerDocument;
+    const toolbar = document.createElement('div');
+    toolbar.className = 'toolbar';
+    document.body.insertBefore(toolbar, f.editor);
+    for (const command of [...editingCommands, 'settings']) {
+        const button = document.createElement('button');
+        button.className = 'toolbar-btn';
+        button.setAttribute('data-command', command);
+        toolbar.appendChild(button);
+    }
+    f.manager.setup();
+    let settingsOpened = 0;
+    let checkboxCalls = 0;
+    let quoteCalls = 0;
+    f.manager.onOpenSettings = () => { settingsOpened++; };
+    f.manager.onInsertCheckbox = () => { checkboxCalls++; };
+    f.manager.onInsertQuote = () => { quoteCalls++; };
+    const original = f.editor.innerHTML;
+
+    // 1. Caret inside Front Matter YAML code
+    f.select(f.editor.querySelector('pre.mdw-front-matter code').firstChild, 3);
+    f.manager.updateToolbarState();
+    for (const command of editingCommands) {
+        const button = f.manager.commandButtons.get(command);
+        assert.equal(button.disabled, true, `inside YAML code: ${command}`);
+        assert.equal(button.getAttribute('aria-disabled'), 'true', command);
+        f.manager.executeCommand(command);
+    }
+    assert.equal(f.manager.commandButtons.get('settings').disabled, false);
+    f.manager.executeCommand('settings');
+
+    // 2. Focus on Front Matter toggle button and copy button
+    for (const btn of [
+        f.editor.querySelector('.front-matter-toggle'),
+        f.editor.querySelector('.code-block-copy-btn'),
+    ]) {
+        f.focus(btn);
+        for (const command of editingCommands) {
+            assert.equal(f.manager.commandButtons.get(command).disabled, true, `focused ${btn.className}: ${command}`);
+            f.manager.executeCommand(command);
+            assert.equal(document.activeElement, btn);
+        }
+        assert.equal(f.manager.commandButtons.get('settings').disabled, false);
+        f.manager.executeCommand('settings');
+    }
+
+    assert.equal(settingsOpened, 3);
+    assert.equal(checkboxCalls, 0);
+    assert.equal(quoteCalls, 0);
+    assert.equal(f.savedStates.length, 0);
+    assert.equal(f.editor.innerHTML, original);
+
+    // 3. Moving caret to body paragraph re-enables editing commands
+    f.select(f.editor.querySelector('p').firstChild, 0);
+    f.manager.updateToolbarState();
+    for (const command of editingCommands) {
+        assert.equal(f.manager.commandButtons.get(command).disabled, false, `in body: ${command}`);
+    }
+});

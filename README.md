@@ -82,6 +82,7 @@ Type `/` at the start of a line or after whitespace (or `Control+/` on macOS / `
 | `/math` | Insert a math block |
 | `/inline-math` | Insert an inline formula |
 | `/checkbox` | Create a task list |
+| `/frontmatter` | Insert YAML front matter at the top of the document |
 | `/export-pdf` | Open the PDF export preview |
 | `/export-html` | Save as an HTML file |
 | `/export-word` | Save as a Word document (`.docx`) |
@@ -136,7 +137,7 @@ Select a range of cells, a row, or a column to apply toolbar formatting across t
 
 Open ManulDown settings via **… → Settings** in the toolbar or `/settings`. See VSCode Settings for all options and defaults.
 
-- **Display & editing**: Default editor (`manulDown.openByDefault`), toolbar layout (`manulDown.toolbar.items`), automatic table of contents (`manulDown.toc.enabled`), default callout dialect (`manulDown.callout.defaultService`), and list style (`manulDown.list.*`)
+- **Display & editing**: Default editor (`manulDown.openByDefault`), toolbar layout (`manulDown.toolbar.items`), automatic table of contents (`manulDown.toc.enabled`), front matter folding (`manulDown.frontMatter.collapsedByDefault`), default callout dialect (`manulDown.callout.defaultService`), and list style (`manulDown.list.*`)
 - **Files & export**: Image folder and document-move tracking (`manulDown.images.*`), transcription model and auto-save (`manulDown.transcription.*`), and Chrome/Edge executable path for PDF/Word rendering (`manulDown.pdf.browserPath`)
 - **Security (user settings only)**: Remote image display/import (`manulDown.security.allowRemoteImages` / `allowRemoteImageImport`) and out-of-workspace file links (`manulDown.security.allowFileLinks`) are disabled by default. Enable them only for Markdown you trust.
 

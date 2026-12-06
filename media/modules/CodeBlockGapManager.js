@@ -12,6 +12,13 @@ export class CodeBlockGapManager {
         );
     }
 
+    isFrontMatterBlock(node) {
+        return !!(node && node.nodeType === Node.ELEMENT_NODE && node.tagName === 'PRE' && (
+            node.hasAttribute('data-mdw-front-matter') ||
+            node.getAttribute('data-mdw-opaque-kind') === 'front-matter'
+        ));
+    }
+
     isEmpty(paragraph) {
         return (paragraph.textContent || '').replace(/[\u200B\u2060\uFEFF]/g, '') === '' &&
             !paragraph.querySelector('img,hr,table,pre,ul,ol,input,blockquote,[data-mdw-math],[data-mdw-footnote-ref],[data-mdw-opaque-source]');
@@ -85,6 +92,10 @@ export class CodeBlockGapManager {
     moveToGap(block, direction, selection, allowLabelSelection = false) {
         if (!this.isBoundaryBlock(block) || !this.editor.contains(block) ||
             !selection || (!selection.isCollapsed && !allowLabelSelection)) {
+            return false;
+        }
+        // Front matter is only valid at the very start of the document.
+        if (direction === 'up' && this.isFrontMatterBlock(block)) {
             return false;
         }
         const adjacent = this.adjacentNode(block, direction);

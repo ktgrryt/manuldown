@@ -54,6 +54,14 @@ import {
     getMarkdownHeadingLinkSuggestions
 } from './modules/MarkdownHeadingSlug.js';
 import { InlineTocManager } from './modules/InlineTocManager.js';
+import {
+    findLeadingFrontMatterBlock,
+    handleBeforeInputAboveFrontMatter,
+    insertFrontMatterAtTop,
+    isRangeBeforeLeadingFrontMatter,
+    normalizeCaretAboveFrontMatter,
+    placeCaretAtFrontMatterStart
+} from './modules/FrontMatterHelper.js';
 import { OpaqueSourceManager } from './modules/OpaqueSourceManager.js';
 import { FootnoteManager } from './modules/FootnoteManager.js';
 import { CalloutManager, resolveCalloutService } from './vendor/callout-manager.bundle.js';
@@ -164,6 +172,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         useVsCodeCtrlP: initialSettings.useVsCodeCtrlP !== false,
         listDashStyle: initialSettings.listDashStyle === true,
         tableDefaultHeaderRow: initialSettings.tableDefaultHeaderRow !== false,
+        frontMatterCollapsedByDefault: initialSettings.frontMatterCollapsedByDefault !== false,
         calloutDefaultService: resolveCalloutService(initialSettings.calloutDefaultService),
         allowRemoteImages: initialSettings.allowRemoteImages === true,
         allowRemoteImageImport: initialSettings.allowRemoteImageImport === true,
@@ -1823,6 +1832,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         moveToCodeBlockGap: (pre, direction, selection) =>
             codeBlockGapManager.moveToGap(pre, direction, selection),
         revealMathSource: (pre) => codeBlockManager.revealMathSource(pre),
+        focusFrontMatterControl: (pre) => focusFrontMatterToggle(pre),
         moveAcrossFootnoteReference: (selection, direction) =>
             inlineTocManager.moveAcross(selection, direction) ||
             opaqueSourceManager.moveAcross(selection, direction) ||
@@ -1839,7 +1849,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
     const codeBlockManager = new CodeBlockManager(editor, cursorManager, vscode, {
         shouldSuppressKeydownNav: (direction) => shouldSuppressKeydownNav(direction),
         recordCtrlNavHandled: (direction, fromCommand) => recordCtrlNavHandled(direction, fromCommand),
-        beforeChange: () => { typingUndoGroup.break(); stateManager.saveState(); }
+        beforeChange: () => { typingUndoGroup.break(); stateManager.saveState(); },
+        getFrontMatterCollapsedByDefault: () => settingsState.frontMatterCollapsedByDefault !== false,
+        moveBelowCollapsedFrontMatter: (pre) => moveCursorBelowCollapsedFrontMatter(pre)
     });
     const mermaidViewer = new MermaidViewer(editor, {
         isMac,
@@ -1859,6 +1871,10 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             child.getAttribute?.('data-exclude-from-markdown') !== 'true' &&
             child.getAttribute?.('contenteditable') !== 'false'
         );
+        if (firstBlock && firstBlock.tagName === 'PRE' &&
+            firstBlock.getAttribute('data-front-matter-collapsed') === 'true') {
+            return focusFrontMatterToggle(firstBlock);
+        }
         const target = firstBlock
             ? (getPreferredFirstTextNodeForElement(firstBlock) || firstBlock)
             : editor;
@@ -2369,8 +2385,14 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         if (typeof nextSettings.listDashStyle === 'boolean') {
             settingsState.listDashStyle = nextSettings.listDashStyle;
         }
+        const shouldSyncFrontMatterCollapsed =
+            typeof nextSettings.frontMatterCollapsedByDefault === 'boolean' &&
+            nextSettings.frontMatterCollapsedByDefault !== settingsState.frontMatterCollapsedByDefault;
         if (typeof nextSettings.tableDefaultHeaderRow === 'boolean') {
             settingsState.tableDefaultHeaderRow = nextSettings.tableDefaultHeaderRow;
+        }
+        if (typeof nextSettings.frontMatterCollapsedByDefault === 'boolean') {
+            settingsState.frontMatterCollapsedByDefault = nextSettings.frontMatterCollapsedByDefault;
         }
         if (Object.prototype.hasOwnProperty.call(nextSettings, 'calloutDefaultService')) {
             settingsState.calloutDefaultService = resolveCalloutService(nextSettings.calloutDefaultService);
@@ -2392,6 +2414,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         syncToolbarBulletLabel();
         toolbarManager.setToolbarItems(settingsState.toolbarItems);
         tocManager.setEnabled(settingsState.tocEnabled);
+        if (shouldSyncFrontMatterCollapsed) {
+            codeBlockManager.applyFrontMatterCollapsedDefault(settingsState.frontMatterCollapsedByDefault);
+        }
         transcriptPanel.setDateFormat(settingsState.dateFormat);
         if (shouldRefreshImagePolicy) {
             reapplyImageSecurityPolicy();
@@ -6319,14 +6344,32 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         return true;
     }
 
+    function isSelectionInFrontMatter() {
+        const active = document.activeElement;
+        if (active && editor.contains(active) &&
+            active.closest?.('pre[data-mdw-front-matter], pre[data-mdw-opaque-kind="front-matter"]')) {
+            return true;
+        }
+        const selection = window.getSelection();
+        if (!selection || !selection.rangeCount) return false;
+        const range = selection.getRangeAt(0);
+        for (const node of [range.startContainer, range.endContainer]) {
+            const el = node && (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement);
+            if (el?.closest?.('pre[data-mdw-front-matter], pre[data-mdw-opaque-kind="front-matter"]')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     function insertSlashQuote() {
-        if (isSelectionInListItem()) return;
+        if (isSelectionInListItem() || isSelectionInFrontMatter()) return;
         if (tryWrapQuoteAtCaret()) return;
         insertEmptyQuote();
     }
 
     function insertToolbarQuote() {
-        if (isSelectionInListItem()) return;
+        if (isSelectionInListItem() || isSelectionInFrontMatter()) return;
         if (tryWrapQuoteFromSelection()) return;
         if (tryWrapQuoteAtCaret()) return;
         insertEmptyQuote();
@@ -6381,6 +6424,54 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         newRange.collapse(true);
         selection.removeAllRanges();
         selection.addRange(newRange);
+    }
+
+    function insertSlashFrontMatter(options = {}) {
+        const selection = window.getSelection();
+        const originNode = options.originNode ||
+            (selection && selection.rangeCount ? selection.getRangeAt(0).startContainer : null);
+        const fromSlashText = options.fromSlashText === true;
+
+        let stateSaved = false;
+        const saveOnce = () => {
+            if (stateSaved) return;
+            stateSaved = true;
+            stateManager.saveState();
+        };
+
+        const result = insertFrontMatterAtTop(editor, {
+            format: 'yaml',
+            originNode,
+            fromSlashText,
+            beforeChange: saveOnce,
+            decorateBlock: (pre, format) => {
+                pre.setAttribute('data-front-matter-collapsed', 'false');
+                codeBlockManager.addCodeBlockControls(pre, format);
+            }
+        });
+        if (!result || !result.pre) return;
+        if (!result.isOpaque) {
+            codeBlockManager.setFrontMatterCollapsed(result.pre, false);
+        }
+
+        deferCaretPlacement(() => {
+            const sel = window.getSelection();
+            if (result.isOpaque) {
+                opaqueSourceManager.selectBlock(result.pre);
+            } else if (sel) {
+                const code = result.pre.querySelector('code');
+                if (code) {
+                    placeCaretAtCodeBlockStart(code, sel);
+                }
+            }
+            codeBlockGapManager.reconcile(window.getSelection(), false);
+            editor.focus();
+            editor.scrollTop = 0;
+            ensureCaretVisible(true);
+            if (result.created || result.mutated || fromSlashText) {
+                notifyChange();
+            }
+        });
     }
 
     function insertMathBlock() {
@@ -6487,6 +6578,10 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             return;
         }
         if (!isRangeInsideEditor(range)) return;
+        if (domUtils.getParentElement(range.startContainer, 'PRE') ||
+            domUtils.getParentElement(range.endContainer, 'PRE')) {
+            return;
+        }
 
         const consumeBreakAtInsertionPoint = (targetRange) => {
             if (!targetRange || !targetRange.collapsed) return;
@@ -6910,6 +7005,15 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         { id: 'math', source: 'builtin', description: 'Insert a math block ($$…$$)', action: insertMathBlock },
         { id: 'inline-math', source: 'builtin', description: 'Insert an inline formula ($…$)', action: () => mathManager.insert() },
         { id: 'checkbox', source: 'builtin', description: 'Create a checklist item', action: insertSlashCheckbox },
+        {
+            id: 'frontmatter',
+            source: 'builtin',
+            description: 'Insert YAML front matter at the top',
+            action: (context) => insertSlashFrontMatter({
+                fromSlashText: context?.fromSlashText === true,
+                originNode: context?.match?.textNode || null
+            })
+        },
         ...[
             ['export-pdf', 'exportPdf', 'Open the PDF export preview'],
             ['export-html', 'exportHtml', 'Export as HTML'],
@@ -7366,7 +7470,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         removeSlashCommandText(match);
         ensureSlashCommandSelectionInEditor(match.textNode, match.slashIndex);
         if (cmd.syncAfterRemoval) notifyChangeImmediate();
-        cmd.action();
+        cmd.action({ fromSlashText: true, match });
         // Capture the post-command snapshot so slash execution can be redone.
         requestAnimationFrame(() => {
             stateManager.commitStateAfterChange();
@@ -10050,6 +10154,8 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         });
     }
 
+    let pendingHistoryFrontMatterCollapsed = null;
+
     function syncUiAfterHistoryRestore() {
         mathManager.dismissEditor();
         dismissLinkPopoverForHistoryRestore();
@@ -10076,6 +10182,14 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         updateListItemClasses();
         tocManager.update();
         codeBlockManager.highlightCodeBlocks();
+        if (pendingHistoryFrontMatterCollapsed !== null) {
+            const restoredFrontMatter = editor.querySelector('pre[data-mdw-front-matter]');
+            if (restoredFrontMatter) {
+                codeBlockManager.setFrontMatterCollapsed(restoredFrontMatter, pendingHistoryFrontMatterCollapsed);
+            }
+            pendingHistoryFrontMatterCollapsed = null;
+        }
+        codeBlockManager.revealSelectionSource(window.getSelection());
         searchManager.refreshHighlights();
         scheduleEditorOverflowStateUpdate();
         notifyChangeDelayed();
@@ -10095,6 +10209,10 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             captureHistoryCaretViewportOffset();
         }
         let performed = false;
+        const currentFrontMatter = editor.querySelector('pre[data-mdw-front-matter]');
+        pendingHistoryFrontMatterCollapsed = currentFrontMatter
+            ? currentFrontMatter.getAttribute('data-front-matter-collapsed') === 'true'
+            : null;
         if (direction === 'undo') {
             performed = stateManager.performUndo(
                 syncUiAfterHistoryRestore,
@@ -10106,6 +10224,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 revealCaretAfterHistoryRestore
             );
         }
+        pendingHistoryFrontMatterCollapsed = null;
         if (!performed && !hadPendingViewportAnchor) {
             historyCaretViewportOffsetPending = null;
         }
@@ -12554,6 +12673,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         const element = node && (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement);
         const pre = element && element.closest('pre');
         if (!pre || !editor.contains(pre) || element.closest('.code-block-toolbar')) return false;
+        if (pre.getAttribute('data-front-matter-collapsed') === 'true') {
+            return focusFrontMatterToggle(pre);
+        }
         if (pre.getAttribute('data-math-view') !== 'preview' && pre.getAttribute('data-mermaid-view') !== 'diagram' &&
             pre.getAttribute('data-html-view') !== 'preview') {
             return false;
@@ -12630,6 +12752,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         if (!label) return false;
         const pre = label.closest('pre');
         if (!pre) return false;
+        if (pre.hasAttribute('data-mdw-front-matter')) {
+            return focusFrontMatterAction(pre);
+        }
         const selection = window.getSelection();
         if (!selection) return false;
         if (codeBlockGapManager.moveToGap(pre, 'up', selection, true)) {
@@ -12686,6 +12811,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         if (!label) return false;
         const pre = label.closest('pre');
         if (!pre) return false;
+        if (pre.hasAttribute('data-mdw-front-matter')) {
+            return focusFrontMatterAction(pre);
+        }
         const selection = window.getSelection();
         if (!selection) return false;
         if (codeBlockGapManager.moveToGap(pre, 'up', selection, true)) {
@@ -14579,6 +14707,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         if (!isEffectivelyEmptyBlock(currentBlock)) return false;
         const prevElement = getPreviousElementSibling(currentBlock);
         if (!prevElement || prevElement.tagName !== 'PRE') return false;
+        if (prevElement.getAttribute('data-front-matter-collapsed') === 'true') {
+            return focusFrontMatterToggle(prevElement) || focusFrontMatterAction(prevElement);
+        }
         const codeBlock = prevElement.querySelector('code');
         if (!codeBlock) return false;
 
@@ -14659,6 +14790,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
 
         const prevElement = getPreviousElementSibling(currentBlock);
         if (!prevElement || prevElement.tagName !== 'PRE') return false;
+        if (prevElement.getAttribute('data-front-matter-collapsed') === 'true') {
+            return focusFrontMatterAction(prevElement) || focusFrontMatterToggle(prevElement);
+        }
         const codeBlock = prevElement.querySelector('code');
         if (!codeBlock) return false;
 
@@ -15202,6 +15336,58 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         return null;
     }
 
+    function focusFrontMatterToggle(pre) {
+        if (!pre || !pre.hasAttribute('data-mdw-front-matter')) return false;
+        if (!codeBlockManager.focusFrontMatterToggle(pre)) return false;
+        if (typeof findLeadingFrontMatterBlock === 'function' && findLeadingFrontMatterBlock(editor) === pre) {
+            editor.scrollTop = 0;
+        }
+        return true;
+    }
+
+    function focusFrontMatterAction(pre) {
+        if (!pre || !pre.hasAttribute('data-mdw-front-matter')) return false;
+        if (!codeBlockManager.focusCodeBlockAction(pre)) return false;
+        if (typeof findLeadingFrontMatterBlock === 'function' && findLeadingFrontMatterBlock(editor) === pre) {
+            editor.scrollTop = 0;
+        }
+        return true;
+    }
+
+    function moveCursorBelowCollapsedFrontMatter(pre) {
+        if (!pre || !editor.contains(pre)) return false;
+        const selection = window.getSelection();
+        if (!selection) return false;
+        if (codeBlockGapManager.moveToGap(pre, 'down', selection, true)) {
+            setCodeBlockLanguageNavSelection(null);
+            editor.focus();
+            return true;
+        }
+        const next = getNextNavigableNodeAfter(pre);
+        if (!next) return false;
+        if (next.nodeType === Node.ELEMENT_NODE && next.tagName === 'PRE') {
+            if (next.hasAttribute('data-mdw-front-matter')) {
+                return focusFrontMatterToggle(next);
+            }
+            return selectCodeBlockLanguageLabel(next);
+        }
+        if (next.nodeType === Node.ELEMENT_NODE && next.tagName === 'HR') {
+            const range = document.createRange();
+            range.selectNode(next);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            setCodeBlockLanguageNavSelection(null);
+            editor.focus();
+            return true;
+        }
+        if (placeCursorAtElementBoundary(next, 'start')) {
+            setCodeBlockLanguageNavSelection(null);
+            editor.focus();
+            return true;
+        }
+        return false;
+    }
+
     function handleCodeBlockArrowUp(selection) {
         if (!selection || selection.rangeCount === 0) return null;
         const range = selection.getRangeAt(0);
@@ -15234,13 +15420,11 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         if (currentLineIndex <= 0) {
             cursorManager.resetCodeVerticalNavigation();
             if (preBlock.hasAttribute('data-mdw-front-matter')) {
-                const label = preBlock.querySelector('.code-block-language');
-                if (label && moveCursorAboveCodeBlockFromLabel(label)) {
+                if (focusFrontMatterToggle(preBlock) || focusFrontMatterAction(preBlock)) {
                     return { handled: true, moved: true };
                 }
-                if (codeBlockGapManager.moveToGap(preBlock, 'up', selection, true)) {
-                    return { handled: true, moved: true };
-                }
+                cursorManager.setCodeBlockCursorOffset(codeBlock, selection, 0);
+                return { handled: true, moved: false };
             }
             if (selectCodeBlockLanguageLabel(preBlock)) {
                 return { handled: true, moved: true };
@@ -15282,9 +15466,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         const normalizedText = text.replace(/[\u200B\u2060\u00A0\s]/g, '');
         if (normalizedText === '') {
             if (preBlock.hasAttribute('data-mdw-front-matter')) {
-                const label = preBlock.querySelector('.code-block-language');
-                if ((label && moveCursorAboveCodeBlockFromLabelToLineEnd(label)) ||
-                    codeBlockGapManager.moveToGap(preBlock, 'up', selection, true)) {
+                if (focusFrontMatterAction(preBlock) || focusFrontMatterToggle(preBlock)) {
                     return { handled: true, moved: true };
                 }
                 return { handled: true, moved: false };
@@ -15312,9 +15494,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         if (!atLineStart) return null;
 
         if (preBlock.hasAttribute('data-mdw-front-matter')) {
-            const label = preBlock.querySelector('.code-block-language');
-            if ((label && moveCursorAboveCodeBlockFromLabelToLineEnd(label)) ||
-                codeBlockGapManager.moveToGap(preBlock, 'up', selection, true)) {
+            if (focusFrontMatterAction(preBlock) || focusFrontMatterToggle(preBlock)) {
                 return { handled: true, moved: true };
             }
             return { handled: true, moved: false };
@@ -20257,6 +20437,11 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             // Compositions without a keydown (e.g. dictation) still have to
             // start where the previous edit put the caret.
             flushPendingCaretPlacement();
+            if (typeof normalizeCaretAboveFrontMatter === 'function') {
+                normalizeCaretAboveFrontMatter(editor, window.getSelection(), {
+                    selectOpaqueBlock: (el) => opaqueSourceManager.selectBlock(el)
+                });
+            }
             calloutManager.normalizeCaret();
             cursorManager.normalizeTextBlockCaret();
             typingUndoGroup.break();
@@ -20341,6 +20526,13 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             // Even harmless-looking cleanup can commit it or relocate its caret.
             if (isComposing || e.isComposing || e.inputType === 'insertCompositionText') {
                 pendingEmptyListItemInsert = null;
+                return;
+            }
+
+            if (typeof handleBeforeInputAboveFrontMatter === 'function' &&
+                handleBeforeInputAboveFrontMatter(editor, e, window.getSelection(), {
+                    selectOpaqueBlock: (el) => opaqueSourceManager.selectBlock(el)
+                })) {
                 return;
             }
 
@@ -23904,6 +24096,16 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 // Inline code holds literal text: paste only the plain text there,
                 // without Markdown, links, formatting or line breaks.
                 const pasteRange = selection && selection.rangeCount ? selection.getRangeAt(0) : null;
+                const leadingFrontMatter = typeof findLeadingFrontMatterBlock === 'function'
+                    ? findLeadingFrontMatterBlock(editor)
+                    : null;
+                if (leadingFrontMatter && isRangeBeforeLeadingFrontMatter(editor, leadingFrontMatter, pasteRange)) {
+                    e.preventDefault();
+                    placeCaretAtFrontMatterStart(editor, leadingFrontMatter, selection, {
+                        selectOpaqueBlock: (el) => opaqueSourceManager.selectBlock(el)
+                    });
+                    return;
+                }
                 if (isRangeInsideInlineCode(pasteRange)) {
                     e.preventDefault();
                     const inlineCodeText = (pastedText || '').replace(/\r\n?|\n/g, ' ');
@@ -24570,6 +24772,27 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 : elementAtPoint;
             if (!clickedElement || !editor.contains(clickedElement)) return;
 
+            if (!e.shiftKey && pointerTarget === editor && typeof findLeadingFrontMatterBlock === 'function') {
+                const leadingFrontMatter = findLeadingFrontMatterBlock(editor);
+                if (leadingFrontMatter) {
+                    const fmRect = leadingFrontMatter.getBoundingClientRect();
+                    if (fmRect && fmRect.height > 0 && y < fmRect.top) {
+                        e.preventDefault();
+                        if (document.activeElement !== editor) {
+                            try {
+                                editor.focus({ preventScroll: true });
+                            } catch (_focusError) {
+                                editor.focus();
+                            }
+                        }
+                        placeCaretAtFrontMatterStart(editor, leadingFrontMatter, window.getSelection(), {
+                            selectOpaqueBlock: (el) => opaqueSourceManager.selectBlock(el)
+                        });
+                        return;
+                    }
+                }
+            }
+
             if (!e.shiftKey) {
                 const imageHorizontalRange = getImageCaretRangeFromHorizontalClick(x, y, clickedElement);
                 if (imageHorizontalRange) {
@@ -24988,9 +25211,29 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
 
             editor.focus();
 
+            const leadingFrontMatter = typeof findLeadingFrontMatterBlock === 'function'
+                ? findLeadingFrontMatterBlock(editor)
+                : null;
+            if (leadingFrontMatter) {
+                const fmRect = leadingFrontMatter.getBoundingClientRect();
+                if (fmRect && fmRect.height > 0 && e.clientY < fmRect.top) {
+                    return;
+                }
+            }
+
             const moved = moveCaretToClientPoint(e.clientX, e.clientY);
             if (!moved) {
                 ensureSelectionAtEditorEnd();
+            }
+            if (leadingFrontMatter) {
+                const dropSel = window.getSelection();
+                const dropRange = dropSel && dropSel.rangeCount ? dropSel.getRangeAt(0) : null;
+                if (isRangeBeforeLeadingFrontMatter(editor, leadingFrontMatter, dropRange)) {
+                    placeCaretAtFrontMatterStart(editor, leadingFrontMatter, dropSel, {
+                        selectOpaqueBlock: (el) => opaqueSourceManager.selectBlock(el)
+                    });
+                    return;
+                }
             }
 
             if (imageFile) {
@@ -26574,6 +26817,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             if (label && editor.contains(label) && !label.classList.contains('editing')) {
                 if (label.getAttribute?.('data-front-matter-label') === 'true' ||
                     label.closest?.('pre')?.hasAttribute('data-mdw-front-matter')) {
+                    if (label.closest?.('.front-matter-toggle')) {
+                        return;
+                    }
                     e.preventDefault();
                     e.stopPropagation();
                     return;
@@ -26821,6 +27067,11 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         document.addEventListener('selectionchange', () => {
             if (!isUpdating && !isComposing && !compositionUpdateGate.composing &&
                 !dragSelectionScroll?.isSelectingWithPointer) {
+                if (typeof normalizeCaretAboveFrontMatter === 'function') {
+                    normalizeCaretAboveFrontMatter(editor, window.getSelection(), {
+                        selectOpaqueBlock: (el) => opaqueSourceManager.selectBlock(el)
+                    });
+                }
                 calloutManager.normalizeCaret();
                 footnoteManager.normalizeCaret();
                 mathManager.normalizeCaret();
@@ -27198,6 +27449,10 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 isUpdating = true;
                 const scrollTop = editor.scrollTop;
                 const savedSelection = stateManager.saveSelection();
+                const prevFrontMatter = editor.querySelector('pre[data-mdw-front-matter]');
+                const prevFrontMatterCollapsed = prevFrontMatter
+                    ? prevFrontMatter.getAttribute('data-front-matter-collapsed') === 'true'
+                    : null;
                 try {
                     replaceEditorContentFromHtml(message.content);
                     editor.scrollTop = scrollTop;
@@ -27214,10 +27469,17 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 updateListItemClasses();
                 tocManager.update();
                 codeBlockManager.highlightCodeBlocks();
+                if (prevFrontMatterCollapsed !== null) {
+                    const updatedFrontMatter = editor.querySelector('pre[data-mdw-front-matter]');
+                    if (updatedFrontMatter) {
+                        codeBlockManager.setFrontMatterCollapsed(updatedFrontMatter, prevFrontMatterCollapsed);
+                    }
+                }
                 // Normalization and syntax highlighting can rebuild the node that held
                 // the caret. Reapply the pre-update position after that DOM work so a
                 // VS Code-side Undo/Redo cannot leave the selection at document start.
                 stateManager.restoreSelection(savedSelection);
+                codeBlockManager.revealSelectionSource(window.getSelection());
                 editor.scrollTop = scrollTop;
                 stateManager.syncExternalUpdate();
                 scheduleEditorOverflowStateUpdate();
