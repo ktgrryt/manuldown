@@ -583,3 +583,53 @@ test('search bar lets undo and redo shortcuts bubble to VS Code while keeping ot
         assert.notEqual(received.at(-1), plain, 'ordinary keys stay local to the search bar');
     }
 });
+
+test('search bar prefers editor history right after replace until search inputs are edited', async () => {
+    const fixture = await createSearchBarFixture(true);
+    const { manager, window } = fixture;
+    const { document } = window;
+    manager.isOpen = true;
+    manager.query = 'cat';
+    manager.searchInput.value = 'cat';
+    manager.replaceInput.value = 'dog';
+    manager._replaceRange = () => createRange('caret');
+    manager._performSearch = () => {};
+
+    assert.equal(manager.shouldPreferEditorHistory(manager.replaceInput), false);
+
+    assert.equal(manager.replaceCurrent(), true);
+    assert.equal(manager.shouldPreferEditorHistory(manager.replaceInput), true);
+    assert.equal(manager.shouldPreferEditorHistory(manager.searchInput), true);
+
+    const received = [];
+    document.addEventListener('keydown', event => received.push(event));
+    const undoAfterReplace = fixture.key(manager.replaceInput, 'z', { metaKey: true });
+    assert.equal(received.at(-1), undoAfterReplace, 'Cmd+Z still bubbles to VS Code');
+    assert.equal(undoAfterReplace.defaultPrevented, true, 'native input undo is prevented while editor replace history is preferred');
+
+    // Editing replaceInput returns undo/redo control to the input itself.
+    manager.replaceInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    assert.equal(manager.shouldPreferEditorHistory(manager.replaceInput), false);
+    const undoWhileEditingInput = fixture.key(manager.replaceInput, 'z', { metaKey: true });
+    assert.equal(undoWhileEditingInput.defaultPrevented, false);
+
+    // Replace All also re-enables editor history preference; editing searchInput clears it.
+    assert.equal(manager.replaceAll(), 3);
+    assert.equal(manager.shouldPreferEditorHistory(manager.replaceInput), true);
+    manager.searchInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    assert.equal(manager.shouldPreferEditorHistory(manager.searchInput), false);
+});
+
+test('refreshHighlights clears a pending debounced refresh and runs search immediately', async () => {
+    const fixture = await createSearchBarFixture(true);
+    const { manager } = fixture;
+    manager.isOpen = true;
+    manager.query = 'alpha';
+    const searchCalls = [];
+    manager._performSearch = (options) => searchCalls.push(options);
+    manager._refreshDebounceTimer = setTimeout(() => {}, 1000);
+
+    manager.refreshHighlights();
+    assert.equal(manager._refreshDebounceTimer, null);
+    assert.deepEqual(searchCalls, [{ preserveCurrentMatch: true, scrollToCurrentMatch: false }]);
+});

@@ -721,3 +721,81 @@ test('dollar text that would not open as a formula stays text', async () => {
     const pasted = await convertAt('<p>$x$</p>', first, undefined, null);
     assert.doesNotMatch(pasted.html, /mdw-math/);
 });
+
+test('MarkdownConverter notifies beforeChange before DOM mutation and afterChange after conversion', async () => {
+    const { MarkdownConverter } = await markdownConverterModulePromise;
+    const { DOMUtils } = await domUtilsModulePromise;
+
+    const runWithHooks = (html, offset, insertedText) => {
+        const window = domino.createWindow(`<div id="editor">${html}</div>`, 'https://example.test/');
+        const { document } = window;
+        const editor = document.getElementById('editor');
+        const textNode = editor.querySelector('p').firstChild;
+        let activeRange = new CaretRange(textNode, offset === undefined ? textNode.textContent.length : offset);
+        const selection = {
+            get rangeCount() { return activeRange ? 1 : 0; },
+            getRangeAt: () => activeRange,
+            removeAllRanges: () => { activeRange = null; },
+            addRange: (range) => { activeRange = range; }
+        };
+        const events = [];
+        const previousGlobals = {
+            window: global.window,
+            document: global.document,
+            Node: global.Node,
+            NodeFilter: global.NodeFilter
+        };
+        global.window = { getSelection: () => selection };
+        global.document = {
+            createElement: (tag) => document.createElement(tag),
+            createTextNode: (text) => document.createTextNode(text),
+            createDocumentFragment: () => document.createDocumentFragment(),
+            createRange: () => new CaretRange(),
+            createTreeWalker: (root, whatToShow, filter) => document.createTreeWalker(root, whatToShow, filter)
+        };
+        global.Node = window.Node;
+        global.NodeFilter = window.NodeFilter;
+        try {
+            const converter = new MarkdownConverter(editor, new DOMUtils(editor), {
+                beforeChange: () => events.push({ kind: 'before', html: editor.innerHTML }),
+                afterChange: () => events.push({ kind: 'after', html: editor.innerHTML })
+            });
+            const converted = converter.convertMarkdownSyntax(
+                () => events.push({ kind: 'notify', html: editor.innerHTML }),
+                { insertedText }
+            );
+            return { converted, events, html: editor.innerHTML };
+        } finally {
+            global.window = previousGlobals.window;
+            global.document = previousGlobals.document;
+            global.Node = previousGlobals.Node;
+            global.NodeFilter = previousGlobals.NodeFilter;
+        }
+    };
+
+    const bold = runWithHooks('<p>hello **bold**</p>', undefined, '*');
+    assert.equal(bold.converted, true);
+    assert.deepEqual(bold.events.map(e => e.kind), ['before', 'notify', 'after']);
+    assert.equal(bold.events[0].html, '<p>hello **bold**</p>');
+    assert.equal(bold.events[2].html, '<p>hello <strong>bold</strong> </p>');
+
+    const code = runWithHooks('<p>run `ls`</p>', undefined, '`');
+    assert.equal(code.converted, true);
+    assert.deepEqual(code.events.map(e => e.kind), ['before', 'notify', 'after']);
+    assert.equal(code.events[0].html, '<p>run `ls`</p>');
+    assert.match(code.events[2].html, /<code>ls<\/code>/);
+
+    const heading = runWithHooks('<p># Title</p>', 3, 'T');
+    assert.equal(heading.converted, true);
+    assert.deepEqual(heading.events.map(e => e.kind), ['before', 'notify', 'after']);
+    assert.equal(heading.events[0].html, '<p># Title</p>');
+    assert.equal(heading.events[2].html, '<h1>Title</h1>');
+
+    const unsafeLink = runWithHooks('<p>[click](javascript:alert(1))</p>', undefined, ')');
+    assert.equal(unsafeLink.converted, false);
+    assert.deepEqual(unsafeLink.events, []);
+
+    const plainText = runWithHooks('<p>hello world</p>', undefined, 'd');
+    assert.equal(plainText.converted, false);
+    assert.deepEqual(plainText.events, []);
+});

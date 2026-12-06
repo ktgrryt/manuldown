@@ -34,6 +34,7 @@ export class SearchManager {
         this.matchOffsets = [];     // Clean-text offsets corresponding to matches
         this.currentMatchIndex = -1;
         this.caseSensitive = false;
+        this._preferEditorHistory = false;
 
         // DOM references
         this.searchBar = null;
@@ -108,6 +109,7 @@ export class SearchManager {
 
         const wasOpen = this.isOpen;
         this.isOpen = true;
+        this._preferEditorHistory = false;
         this.searchBar.style.display = 'flex';
         this._scheduleReservedSpaceUpdate();
 
@@ -138,6 +140,7 @@ export class SearchManager {
         const { scrollTop, scrollLeft } = this.editor;
         const paddingTop = parseFloat(window.getComputedStyle(this.editor).paddingTop) || 0;
         this.isOpen = false;
+        this._preferEditorHistory = false;
         this.searchBar.style.display = 'none';
         this._setReservedSpace(0);
 
@@ -227,6 +230,7 @@ export class SearchManager {
         }
 
         this.savedSelection = caretRange.cloneRange();
+        this._preferEditorHistory = true;
         this._notifyDidReplace(caretRange);
         this._performSearch({
             targetOffset: matchOffset + replacementText.length,
@@ -275,12 +279,27 @@ export class SearchManager {
             caretRange.collapse(true);
         }
         this.savedSelection = caretRange.cloneRange();
+        this._preferEditorHistory = true;
         this._notifyDidReplace(caretRange);
         this._performSearch({ scrollToCurrentMatch: false });
         return replacedCount;
     }
 
+    shouldPreferEditorHistory(activeElement = document.activeElement) {
+        return !!(
+            this.isOpen &&
+            this._preferEditorHistory &&
+            activeElement &&
+            this.searchBar &&
+            this.searchBar.contains(activeElement)
+        );
+    }
+
     refreshHighlights() {
+        if (this._refreshDebounceTimer) {
+            clearTimeout(this._refreshDebounceTimer);
+            this._refreshDebounceTimer = null;
+        }
         if (this.isOpen && this.query) {
             this._performSearch({
                 preserveCurrentMatch: true,
@@ -412,12 +431,17 @@ export class SearchManager {
         this._trackInputComposition(this.replaceInput);
 
         this.searchInput.addEventListener('input', () => {
+            this._preferEditorHistory = false;
             this.query = this.searchInput.value;
             clearTimeout(this._inputDebounceTimer);
             this._inputDebounceTimer = setTimeout(() => {
                 this._inputDebounceTimer = null;
                 this._performSearch();
             }, 100);
+        });
+
+        this.replaceInput.addEventListener('input', () => {
+            this._preferEditorHistory = false;
         });
 
         this.searchInput.addEventListener('keydown', (e) => {
@@ -472,6 +496,11 @@ export class SearchManager {
                 (!this._isMac && e.ctrlKey && !e.metaKey && !e.shiftKey && key === 'y')
             );
             if (isClipboardShortcut || isHistoryShortcut) {
+                if (isHistoryShortcut && this.shouldPreferEditorHistory(e.target)) {
+                    // Prevent native text-input undo/redo from mutating the replace
+                    // box when the user is undoing/redoing the document replacement.
+                    e.preventDefault();
+                }
                 // The webview host listens on window and dispatches clipboard and
                 // history commands back to the focused input. Stopping propagation
                 // here prevents those commands from running in desktop VS Code.

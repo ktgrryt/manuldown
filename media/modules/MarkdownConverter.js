@@ -11,6 +11,21 @@ export class MarkdownConverter {
         this.applyImageSourcePolicy = typeof options.applyImageSourcePolicy === 'function'
             ? options.applyImageSourcePolicy
             : null;
+        this.beforeChange = typeof options.beforeChange === 'function'
+            ? options.beforeChange
+            : null;
+        this.afterChange = typeof options.afterChange === 'function'
+            ? options.afterChange
+            : null;
+    }
+
+    notifyBeforeChange() {
+        this.beforeChange?.();
+    }
+
+    notifyAfterChange(notifyCallback) {
+        if (notifyCallback) notifyCallback();
+        this.afterChange?.();
     }
 
     isIgnorableText(text) {
@@ -450,6 +465,7 @@ export class MarkdownConverter {
         fragment.appendChild(literal);
         const after = document.createTextNode(rawText.slice(cursorOffset));
         fragment.appendChild(after);
+        this.notifyBeforeChange();
         textNode.replaceWith(fragment);
 
         const range = document.createRange();
@@ -458,7 +474,7 @@ export class MarkdownConverter {
         selection.removeAllRanges();
         selection.addRange(range);
 
-        if (notifyCallback) notifyCallback();
+        this.notifyAfterChange(notifyCallback);
         return true;
     }
 
@@ -576,13 +592,14 @@ export class MarkdownConverter {
             fragment.appendChild(spacer);
             const afterText = rawText.slice(cursorOffset);
             if (afterText) fragment.appendChild(document.createTextNode(afterText));
+            this.notifyBeforeChange();
             textNode.replaceWith(fragment);
             const newRange = document.createRange();
             newRange.setStart(spacer, 0);
             newRange.collapse(true);
             selection.removeAllRanges();
             selection.addRange(newRange);
-            if (notifyCallback) notifyCallback();
+            this.notifyAfterChange(notifyCallback);
             return true;
         }
         if (this.applySingleCharacterEscapeAtCursor(textNode, cursorOffset, selection, notifyCallback)) {
@@ -638,6 +655,7 @@ export class MarkdownConverter {
             const heading = document.createElement(headingTag);
             const textContent = document.createTextNode(content);
             heading.appendChild(textContent);
+            this.notifyBeforeChange();
             this.moveLineContentAfter(textNode, heading);
 
             this.replaceLineWithBlock(textNode, heading);
@@ -653,7 +671,7 @@ export class MarkdownConverter {
                 selection.addRange(newRange);
             }
 
-            if (notifyCallback) notifyCallback();
+            this.notifyAfterChange(notifyCallback);
             return true;
         }
 
@@ -688,6 +706,7 @@ export class MarkdownConverter {
                 const spacer = document.createTextNode(' ');
                 fragment.appendChild(spacer);
 
+                this.notifyBeforeChange();
                 textNode.parentNode.replaceChild(fragment, textNode);
 
                 // 太字テキストの後にカーソルを設定
@@ -698,7 +717,7 @@ export class MarkdownConverter {
                 selection.removeAllRanges();
                 selection.addRange(newRange);
 
-                if (notifyCallback) notifyCallback();
+                this.notifyAfterChange(notifyCallback);
                 return true;
             }
         }
@@ -731,6 +750,7 @@ export class MarkdownConverter {
                 const spacer = document.createTextNode(' ');
                 fragment.appendChild(spacer);
 
+                this.notifyBeforeChange();
                 textNode.parentNode.replaceChild(fragment, textNode);
 
                 // イタリックテキストの後にカーソルを設定
@@ -741,7 +761,7 @@ export class MarkdownConverter {
                 selection.removeAllRanges();
                 selection.addRange(newRange);
 
-                if (notifyCallback) notifyCallback();
+                this.notifyAfterChange(notifyCallback);
                 return true;
             }
         }
@@ -782,6 +802,7 @@ export class MarkdownConverter {
                     fragment.appendChild(document.createTextNode(afterText));
                 }
 
+                this.notifyBeforeChange();
                 textNode.parentNode.replaceChild(fragment, textNode);
 
                 // 取り消し線テキストの後にカーソルを設定
@@ -791,7 +812,7 @@ export class MarkdownConverter {
                 selection.removeAllRanges();
                 selection.addRange(newRange);
 
-                if (notifyCallback) notifyCallback();
+                this.notifyAfterChange(notifyCallback);
                 return true;
             }
         }
@@ -825,6 +846,7 @@ export class MarkdownConverter {
             if (afterText) {
                 fragment.appendChild(document.createTextNode(afterText));
             }
+            this.notifyBeforeChange();
             textNode.parentNode.replaceChild(fragment, textNode);
 
             const newRange = document.createRange();
@@ -833,7 +855,7 @@ export class MarkdownConverter {
             selection.removeAllRanges();
             selection.addRange(newRange);
 
-            if (notifyCallback) notifyCallback();
+            this.notifyAfterChange(notifyCallback);
             return true;
         }
 
@@ -843,6 +865,7 @@ export class MarkdownConverter {
         if (!isInTableCell && !isInListItem && !isInHeading && hrMatch && blockMarkerTyped(/^-{3,}$/)) {
             const hr = document.createElement('hr');
 
+            this.notifyBeforeChange();
             this.replaceLineWithBlock(textNode, hr);
 
             // 水平線の後に新しい段落を作成してカーソルを移動
@@ -860,7 +883,7 @@ export class MarkdownConverter {
             selection.removeAllRanges();
             selection.addRange(newRange);
 
-            if (notifyCallback) notifyCallback();
+            this.notifyAfterChange(notifyCallback);
             return true;
         }
 
@@ -908,6 +931,7 @@ export class MarkdownConverter {
             const parent = textNode.parentElement;
             let ul = this.domUtils.getParentElement(textNode, 'UL');
 
+            this.notifyBeforeChange();
             if (!ul) {
                 // OLの中にいる場合、リストタイプを変換する（ネストしない）
                 const existingOl = this.domUtils.getParentElement(textNode, 'OL');
@@ -963,7 +987,7 @@ export class MarkdownConverter {
                 selection.addRange(newRange);
             }
 
-            if (notifyCallback) notifyCallback();
+            this.notifyAfterChange(notifyCallback);
             return true;
         }
 
@@ -993,6 +1017,7 @@ export class MarkdownConverter {
             let ol = this.domUtils.getParentElement(textNode, 'OL');
             const isNewList = !ol;
 
+            this.notifyBeforeChange();
             if (!ol) {
                 // ULの中にいる場合、リストタイプを変換する（ネストしない）
                 const existingUl = this.domUtils.getParentElement(textNode, 'UL');
@@ -1052,7 +1077,7 @@ export class MarkdownConverter {
                 selection.addRange(newRange);
             }
 
-            if (notifyCallback) notifyCallback();
+            this.notifyAfterChange(notifyCallback);
             return true;
         }
 
@@ -1067,6 +1092,7 @@ export class MarkdownConverter {
             const p = document.createElement('p');
             const textContentNode = document.createTextNode(content);
             p.appendChild(textContentNode);
+            this.notifyBeforeChange();
             this.moveLineContentAfter(textNode, p);
             blockquote.appendChild(p);
 
@@ -1084,7 +1110,7 @@ export class MarkdownConverter {
                 selection.addRange(newRange);
             }
 
-            if (notifyCallback) notifyCallback();
+            this.notifyAfterChange(notifyCallback);
             return true;
         }
 
@@ -1144,6 +1170,7 @@ export class MarkdownConverter {
                             fragment.appendChild(trailingTextNode);
                         }
 
+                        this.notifyBeforeChange();
                         textNode.parentNode.replaceChild(fragment, textNode);
 
                         // カーソルを画像の直後（後続テキストがあればその先頭）へ設定
@@ -1157,7 +1184,7 @@ export class MarkdownConverter {
                         selection.removeAllRanges();
                         selection.addRange(newRange);
 
-                        if (notifyCallback) notifyCallback();
+                        this.notifyAfterChange(notifyCallback);
                         return true;
                     }
                 }
@@ -1222,6 +1249,7 @@ export class MarkdownConverter {
                             fragment.appendChild(trailingTextNode);
                         }
 
+                        this.notifyBeforeChange();
                         textNode.parentNode.replaceChild(fragment, textNode);
 
                         // カーソルをリンクの直後（後続テキストがあればその先頭）へ設定
@@ -1235,7 +1263,7 @@ export class MarkdownConverter {
                         selection.removeAllRanges();
                         selection.addRange(newRange);
 
-                        if (notifyCallback) notifyCallback();
+                        this.notifyAfterChange(notifyCallback);
                         return true;
                     }
                 }
@@ -1274,6 +1302,7 @@ export class MarkdownConverter {
                     fragment.appendChild(document.createTextNode(afterCursorText));
                 }
 
+                this.notifyBeforeChange();
                 textNode.parentNode.replaceChild(fragment, textNode);
 
                 // カーソルをスペースの後に設定
@@ -1283,7 +1312,7 @@ export class MarkdownConverter {
                 selection.removeAllRanges();
                 selection.addRange(newRange);
 
-                if (notifyCallback) notifyCallback();
+                this.notifyAfterChange(notifyCallback);
                 return true;
             }
         }

@@ -1832,7 +1832,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
     });
     const listManager = new ListManager(editor, domUtils, { deferCaretPlacement });
     const markdownConverter = new MarkdownConverter(editor, domUtils, {
-        applyImageSourcePolicy
+        applyImageSourcePolicy,
+        beforeChange: () => { typingUndoGroup.break(); stateManager.saveState(); },
+        afterChange: () => { stateManager.commitStateAfterChange(); }
     });
     const codeBlockManager = new CodeBlockManager(editor, cursorManager, vscode, {
         shouldSuppressKeydownNav: (direction) => shouldSuppressKeydownNav(direction),
@@ -2070,6 +2072,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
     const searchManager = new SearchManager(editor, {
         onDidClose: preserveViewportAfterSearchClose,
         onWillReplace: (range) => {
+            typingUndoGroup.break();
             stateManager.beginChangeAtSelection(stateManager.saveRange(range));
         },
         onDidReplace: (range) => {
@@ -10073,6 +10076,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         updateListItemClasses();
         tocManager.update();
         codeBlockManager.highlightCodeBlocks();
+        searchManager.refreshHighlights();
         scheduleEditorOverflowStateUpdate();
         notifyChangeDelayed();
     }
@@ -25972,6 +25976,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
 
             const activeElement = document.activeElement;
             if (!activeElement) return false;
+            if (searchManager.shouldPreferEditorHistory(activeElement)) {
+                return false;
+            }
             const tagName = String(activeElement.tagName || '').toUpperCase();
             const inputType = tagName === 'INPUT'
                 ? String(activeElement.getAttribute('type') || 'text').toLowerCase()
