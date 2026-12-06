@@ -6700,6 +6700,9 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         <button class="toolbar-btn" data-command="inlinecode" title="Inline Code" aria-label="Inline Code">
             <span class="md-icon md-icon--code" aria-hidden="true"></span>
         </button>
+        <button class="toolbar-btn toolbar-btn-icon" data-command="math" title="Insert Inline Math ($…$)" aria-label="Insert Inline Math" hidden>
+            <span class="md-icon md-icon--function-math" aria-hidden="true"></span>
+        </button>
         <div class="toolbar-separator"></div>
         <button class="toolbar-btn" data-command="h1" title="Heading 1">H1</button>
         <button class="toolbar-btn" data-command="h2" title="Heading 2">H2</button>
@@ -6724,38 +6727,36 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         <button class="toolbar-btn" data-command="codeblock" title="Insert Code Block">
             Code
         </button>
+        <button class="toolbar-btn" data-command="mathblock" title="Insert Math Block ($$…$$)" aria-label="Insert Math Block" hidden>
+            Math
+        </button>
         <button class="toolbar-btn" data-command="table" title="Insert Table">
             Table
         </button>
         <div class="toolbar-separator"></div>
-        <button class="toolbar-btn" data-command="link" data-shortcut-key="K" title="Insert Link" hidden>
-            Link
+        <button class="toolbar-btn toolbar-btn-icon" data-command="link" data-shortcut-key="K" title="Insert Link" aria-label="Insert Link" hidden>
+            <span class="md-icon md-icon--link" aria-hidden="true"></span>
         </button>
-        <button class="toolbar-btn" data-command="image" title="Insert Image" hidden>
-            Image
+        <button class="toolbar-btn toolbar-btn-icon" data-command="image" title="Insert Image" aria-label="Insert Image" hidden>
+            <span class="md-icon md-icon--image" aria-hidden="true"></span>
         </button>
         <button class="toolbar-btn" data-command="footnote" title="Insert Footnote" aria-label="Insert Footnote" hidden>
             Footnote
         </button>
         <div class="toolbar-separator"></div>
-        <button class="toolbar-btn" data-command="math" title="Insert Inline Math ($…$)" aria-label="Insert Inline Math" hidden>
-            Math
-        </button>
-        <button class="toolbar-btn" data-command="mathblock" title="Insert Math Block ($$…$$)" aria-label="Insert Math Block" hidden>
-            Math Block
-        </button>
-        <div class="toolbar-separator"></div>
         ${transcription.button}
         ${backlinks.button}
-        <button class="toolbar-btn" data-command="export" data-overflow-only title="Export" hidden>
-            Export
+        <div class="toolbar-separator"></div>
+        <button class="toolbar-btn toolbar-btn-icon toolbar-btn-dropdown" data-command="export" data-overflow-only title="Export" aria-label="Export" hidden>
+            <span class="md-icon md-icon--export" aria-hidden="true"></span>
+            <span class="md-icon md-icon--chevron--down toolbar-btn-caret" aria-hidden="true"></span>
         </button>
-        <button class="toolbar-btn" data-command="cleanupImages" data-overflow-only title="Clean Up Unused Images…" aria-label="Unused Images…" hidden>
-            Unused Images…
+        <button class="toolbar-btn toolbar-btn-icon" data-command="cleanupImages" data-overflow-only title="Clean Up Unused Images…" aria-label="Unused Images…" hidden>
+            <span class="md-icon md-icon--clean" aria-hidden="true"></span>
         </button>
         <div class="toolbar-separator"></div>
-        <button class="toolbar-btn" data-command="settings" data-overflow-only title="Settings" hidden>
-            Settings
+        <button class="toolbar-btn toolbar-btn-icon" data-command="settings" data-overflow-only title="Settings" aria-label="Settings" hidden>
+            <span class="md-icon md-icon--settings" aria-hidden="true"></span>
         </button>
         <button class="toolbar-btn toolbar-overflow-toggle" type="button" title="More tools" aria-label="More tools" aria-haspopup="menu" aria-expanded="false" aria-controls="toolbar-overflow-menu" hidden>
             <span class="md-icon md-icon--overflow-menu--horizontal" aria-hidden="true"></span>

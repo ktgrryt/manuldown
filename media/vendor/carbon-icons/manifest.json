@@ -17,6 +17,7 @@
     "arrow--down": "svg/16/arrow--down.svg",
     "chevron--left": "svg/16/chevron--left.svg",
     "chevron--right": "svg/16/chevron--right.svg",
+    "chevron--down": "svg/16/chevron--down.svg",
     "add": "svg/32/add.svg",
     "subtract": "svg/32/subtract.svg",
     "information": "svg/16/information.svg",
@@ -36,6 +37,12 @@
     "play--filled": "svg/16/play--filled.svg",
     "stop--filled": "svg/16/stop--filled.svg",
     "text-link": "svg/32/text-link.svg",
-    "trash-can": "svg/32/trash-can.svg"
+    "trash-can": "svg/32/trash-can.svg",
+    "export": "svg/16/export.svg",
+    "settings": "svg/16/settings.svg",
+    "link": "svg/32/link.svg",
+    "function-math": "svg/32/function-math.svg",
+    "image": "svg/32/image.svg",
+    "clean": "svg/32/clean.svg"
   }
 }

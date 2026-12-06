@@ -1,4 +1,6 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 const {
     toolbarItemDefaults,
@@ -73,4 +75,51 @@ test('hasVisibleToolbarItems returns false only when every item is hidden', () =
     assert.equal(hasVisibleToolbarItems(allHidden), false);
     assert.equal(hasVisibleToolbarItems({ ...allHidden, settings: 'menu' }), true);
     assert.equal(hasVisibleToolbarItems({ ...allHidden, transcribe: 'toolbar' }), true);
+});
+
+test('toolbar markup separates side-panel buttons from export/cleanup and uses icons for Export and Settings', () => {
+    const providerSource = fs.readFileSync(
+        path.join(__dirname, '..', 'src', 'editor', 'MarkdownEditorProvider.ts'),
+        'utf8'
+    );
+    const iconsCss = fs.readFileSync(
+        path.join(__dirname, '..', 'media', 'vendor', 'carbon-icons', 'icons.css'),
+        'utf8'
+    );
+
+    assert.match(
+        providerSource,
+        /data-command="inlinecode"[\s\S]*?<\/button>\s*<button[^>]*data-command="math"[^>]*aria-label="Insert Inline Math"[\s\S]*?md-icon--function-math/
+    );
+    assert.match(
+        providerSource,
+        /data-command="codeblock"[\s\S]*?<\/button>\s*<button[^>]*data-command="mathblock"[^>]*aria-label="Insert Math Block"[^>]*>\s*Math\s*<\/button>\s*<button[^>]*data-command="table"/
+    );
+    assert.match(
+        providerSource,
+        /\$\{transcription\.button\}\s*\$\{backlinks\.button\}\s*<div class="toolbar-separator"><\/div>\s*<button[^>]*data-command="export" data-overflow-only[^>]*aria-label="Export"/
+    );
+    assert.match(
+        providerSource,
+        /data-command="link"[^>]*aria-label="Insert Link"[\s\S]*?md-icon--link/
+    );
+    assert.match(
+        providerSource,
+        /data-command="image"[^>]*aria-label="Insert Image"[\s\S]*?md-icon--image/
+    );
+    assert.match(
+        providerSource,
+        /data-command="export"[\s\S]*?md-icon--export[\s\S]*?md-icon--chevron--down/
+    );
+    assert.match(
+        providerSource,
+        /data-command="cleanupImages" data-overflow-only[^>]*aria-label="Unused Images…"[\s\S]*?md-icon--clean/
+    );
+    assert.match(
+        providerSource,
+        /data-command="settings" data-overflow-only[^>]*aria-label="Settings"[\s\S]*?md-icon--settings/
+    );
+    for (const icon of ['function-math', 'link', 'image', 'clean', 'export', 'settings', 'chevron--down']) {
+        assert.match(iconsCss, new RegExp(`\\.md-icon--${icon}\\b`), `icons.css includes ${icon}`);
+    }
 });

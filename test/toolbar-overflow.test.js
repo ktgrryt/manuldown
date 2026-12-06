@@ -578,3 +578,85 @@ test('toolbar overflow and export menus support macOS Emacs Ctrl+P/N/B/F and hos
     assert.equal(f.manager.handleCursorMove('left'), true);
     assert.equal(f.manager.exportMenu.hidden, true);
 });
+
+test('icon-only Export and Settings buttons keep accessible menu labels and group separation', async t => {
+    const window = domino.createWindow(`
+        <div class="toolbar">
+            <button class="toolbar-btn" data-command="bold" title="Bold">B</button>
+            <button class="toolbar-btn toolbar-btn-icon" data-command="math" title="Insert Inline Math ($…$)" aria-label="Insert Inline Math" hidden><span class="md-icon md-icon--function-math"></span></button>
+            <div class="toolbar-separator"></div>
+            <button class="toolbar-btn" data-command="codeblock" title="Insert Code Block">Code</button>
+            <button class="toolbar-btn" data-command="mathblock" title="Insert Math Block ($$…$$)" aria-label="Insert Math Block" hidden>Math</button>
+            <button class="toolbar-btn" data-command="table" title="Insert Table">Table</button>
+            <div class="toolbar-separator"></div>
+            <button class="toolbar-btn toolbar-btn-icon" data-command="link" data-shortcut-key="K" title="Insert Link" aria-label="Insert Link" hidden><span class="md-icon md-icon--link"></span></button>
+            <button class="toolbar-btn toolbar-btn-icon" data-command="image" title="Insert Image" aria-label="Insert Image" hidden><span class="md-icon md-icon--image"></span></button>
+            <div class="toolbar-separator"></div>
+            <button class="toolbar-btn" data-command="transcribe" title="Transcription" aria-label="Transcription"><span class="md-icon md-icon--microphone"></span></button>
+            <button class="toolbar-btn" data-command="backlinks" data-overflow-only title="Backlinks" aria-label="Backlinks" hidden><span class="md-icon md-icon--text-link"></span></button>
+            <div class="toolbar-separator" data-test-sep="after-panels"></div>
+            <button class="toolbar-btn toolbar-btn-icon toolbar-btn-dropdown" data-command="export" data-overflow-only title="Export" aria-label="Export" hidden><span class="md-icon md-icon--export"></span><span class="md-icon md-icon--chevron--down toolbar-btn-caret"></span></button>
+            <button class="toolbar-btn toolbar-btn-icon" data-command="cleanupImages" data-overflow-only title="Clean Up Unused Images…" aria-label="Unused Images…" hidden><span class="md-icon md-icon--clean"></span></button>
+            <div class="toolbar-separator" data-test-sep="before-settings"></div>
+            <button class="toolbar-btn toolbar-btn-icon" data-command="settings" data-overflow-only title="Settings" aria-label="Settings" hidden><span class="md-icon md-icon--settings"></span></button>
+            <button class="toolbar-btn toolbar-overflow-toggle" hidden><span class="md-icon md-icon--overflow-menu--horizontal"></span></button>
+            <div class="toolbar-overflow-menu" hidden></div>
+        </div>
+        <div id="editor" contenteditable="true"><p>text</p></div>
+    `);
+    const document = window.document;
+    const editor = document.getElementById('editor');
+    const toolbar = document.querySelector('.toolbar');
+    Object.defineProperty(toolbar, 'clientWidth', { get: () => 2000 });
+    window.innerWidth = 800;
+    window.innerHeight = 600;
+    window.getSelection = () => ({ rangeCount: 0 });
+    Object.defineProperty(window, 'getComputedStyle', { value: element => ({
+        paddingLeft: '12px', paddingRight: '12px', columnGap: '4px',
+        marginLeft: element.classList.contains('toolbar-separator') ? '4px' : '0px',
+        marginRight: element.classList.contains('toolbar-separator') ? '4px' : '0px',
+    }) });
+    for (const element of Array.from(document.querySelectorAll('.toolbar, .toolbar > *'))) {
+        element.getBoundingClientRect = () => ({
+            width: element.hidden ? 0 : element.classList.contains('toolbar-separator') ? 1 : 30,
+            bottom: 40, right: 120,
+        });
+    }
+    const originals = {};
+    for (const [key, value] of Object.entries({ window, document, Node: window.Node, NodeFilter: window.NodeFilter, ResizeObserver: undefined })) {
+        originals[key] = global[key];
+        global[key] = value;
+    }
+    t.after(() => {
+        for (const [key, value] of Object.entries(originals)) {
+            if (value === undefined) delete global[key];
+            else global[key] = value;
+        }
+    });
+    const { ToolbarManager } = await modulePromise;
+    const manager = new ToolbarManager(editor, { saveState() {} }, { toolbarItems: toolbarItemDefaults });
+    manager.setup();
+
+    const afterPanelsSep = toolbar.querySelector('[data-test-sep="after-panels"]');
+    const beforeSettingsSep = toolbar.querySelector('[data-test-sep="before-settings"]');
+
+    // Defaults: no trailing separator after Transcription on the bar; overflow keeps clear labels and group separators.
+    assert.equal(afterPanelsSep.hidden, true);
+    assert.equal(beforeSettingsSep.hidden, true);
+    assert.equal(manager.overflowButtons.get('export').textContent, 'Export');
+    assert.equal(manager.overflowButtons.get('settings').textContent, 'Settings');
+    assert.equal(manager.overflowSeparators.get(afterPanelsSep).hidden, false);
+    assert.equal(manager.overflowSeparators.get(beforeSettingsSep).hidden, false);
+
+    // Placing Export and Settings on the bar shows separators between side panels, export, and settings.
+    manager.setToolbarItems({ ...toolbarItemDefaults, math: 'menu', mathblock: 'menu', link: 'menu', image: 'menu', export: 'toolbar', settings: 'toolbar' });
+    assert.equal(afterPanelsSep.hidden, false);
+    assert.equal(beforeSettingsSep.hidden, false);
+    assert.equal(manager.commandButtons.get('export').hidden, false);
+    assert.equal(manager.commandButtons.get('settings').hidden, false);
+    assert.equal(manager.overflowButtons.get('math').textContent, 'Inline Math');
+    assert.equal(manager.overflowButtons.get('mathblock').textContent, 'Math Block');
+    assert.equal(manager.overflowButtons.get('link').textContent, 'Link');
+    assert.equal(manager.overflowButtons.get('image').textContent, 'Image');
+    assert.equal(manager.overflowButtons.get('cleanupImages').textContent, 'Unused Images…');
+});

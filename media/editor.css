@@ -169,12 +169,24 @@ body.toc-resizing {
     line-height: 15px;
 }
 
+.toolbar-btn-icon,
 .toolbar-overflow-toggle {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     min-width: 30px;
     padding: 6px;
+}
+
+.toolbar-btn-dropdown {
+    gap: 2px;
+    padding: 6px 7px;
+}
+
+.toolbar-btn-dropdown .toolbar-btn-caret {
+    width: 12px;
+    height: 12px;
+    opacity: 0.75;
 }
 
 .toolbar-overflow-menu,
