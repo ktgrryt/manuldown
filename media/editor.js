@@ -26740,6 +26740,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             case 'transcriptionTime':
                 transcriptPanel.tick(message.elapsedMs);
                 break;
+            case 'transcriptionLevel':
+                transcriptPanel.setLevel(message.level);
+                break;
             case 'clipboardWriteResult':
                 transcriptPanel.clipboardResult(message);
                 break;

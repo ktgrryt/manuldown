@@ -5,6 +5,8 @@ import { applyResult, Session } from './Sessions';
 export type Phase = 'starting' | 'recording' | 'pausing' | 'paused' | 'stopping' | 'ended';
 type CaptureFactory = (data: (bytes: Buffer) => void, failure: (message: string) => void) => Pick<Capture, 'stop' | 'dispose'>;
 type TrackWindow = AudioWindow & { source: InputSource };
+const LEVEL_EMIT_INTERVAL_MS = 85;
+const LEVEL_STEPS = 10;
 
 export class Recording {
     phase: Phase = 'starting';
@@ -16,22 +18,44 @@ export class Recording {
     private transition?: Promise<void>;
     private engineFailed = false;
     private disposed = false;
+    private lastLevelEmit = 0;
+    private lastEmittedLevel = 0;
     get busy() { return !!this.processing; }
     constructor(readonly session: Session, private engine: Pick<Recognizer, 'decode' | 'dispose'>,
-        private open: CaptureFactory, private save: (session: Session) => Promise<void>, private changed: () => void) {
+        private open: CaptureFactory, private save: (session: Session) => Promise<void>, private changed: () => void,
+        private onLevel?: (level: number) => void) {
         const sources: InputSource[] = session.source === 'both' ? ['mic', 'system'] : [session.source];
         this.audio = sources.map(source => new AudioWindows(job => this.enqueue({ ...job, source })));
     }
     resume() {
         if (this.disposed || (this.phase !== 'starting' && this.phase !== 'paused') || this.capture) { return; }
         this.phase = 'starting';
+        this.lastLevelEmit = 0;
+        this.lastEmittedLevel = 0;
         this.changed();
         this.capture = this.open(bytes => {
             if (this.disposed) { return; }
             this.receive(bytes);
             this.session.elapsedMs = this.audio[0].elapsedMs;
             if (this.phase === 'starting') { this.phase = 'recording'; this.changed(); }
+            this.emitLevel();
         }, message => this.interrupt(message));
+    }
+    private emitLevel() {
+        if (!this.onLevel || this.disposed || this.phase !== 'recording') { return; }
+        const now = Date.now();
+        if (this.lastLevelEmit !== 0 && now - this.lastLevelEmit < LEVEL_EMIT_INTERVAL_MS) { return; }
+        let peak = -1;
+        for (const track of this.audio) {
+            const level = track.takeLevel();
+            if (level !== undefined && level > peak) { peak = level; }
+        }
+        if (peak < 0) { return; }
+        const quantized = peak <= 0 ? 0 : Math.min(1, Math.ceil(peak * LEVEL_STEPS) / LEVEL_STEPS);
+        this.lastLevelEmit = now;
+        if (quantized === this.lastEmittedLevel) { return; }
+        this.lastEmittedLevel = quantized;
+        this.onLevel(quantized);
     }
     private receive(bytes: Buffer) {
         if (this.audio.length === 1) {
@@ -101,6 +125,8 @@ export class Recording {
         this.capture = undefined;
         await capture?.stop();
         this.remainder = Buffer.alloc(0);
+        this.lastLevelEmit = 0;
+        this.lastEmittedLevel = 0;
         for (const audio of this.audio) { audio.flush(); }
         await this.processing;
     }

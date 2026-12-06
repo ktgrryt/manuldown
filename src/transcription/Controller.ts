@@ -527,7 +527,7 @@ export class TranscriptionController {
             this.selected.set(doc, session);
             const recording = new Recording(session, new Recognizer(resources.runtime, resources.file),
                 (data, failure) => new Capture(resources.command, data, failure), draft => this.persist(draft),
-                () => this.changed(doc));
+                () => this.changed(doc), level => this.sendLevel(doc, level));
             this.active = recording;
             this.reminderBaseMs = 0;
             this.reminderPrompt = undefined;
@@ -554,6 +554,10 @@ export class TranscriptionController {
                 throw error;
             }
         } finally { this.setup = undefined; this.setupDoc = undefined; this.snapshot(doc); }
+    }
+    private sendLevel(doc: string, level: number) {
+        if (this.disposed || this.active?.session.document !== doc || this.active.phase !== 'recording') { return; }
+        this.send(doc, { type: 'transcriptionLevel', level });
     }
     private changed(doc: string) {
         if (this.disposed) { return; }

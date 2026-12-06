@@ -54,6 +54,8 @@ export class TranscriptPanel {
         this.list = document.getElementById('transcript-entries');
         this.status = document.getElementById('transcript-status');
         this.microphone = document.querySelector('.toolbar > [data-command="transcribe"]');
+        this.micMeter = this.microphone?.querySelector('.md-mic-meter') || null;
+        this.micLevel = 0;
         this.clock = document.getElementById('transcript-clock');
         this.empty = document.getElementById('transcript-empty');
         this.footer = document.getElementById('transcript-selection');
@@ -977,6 +979,9 @@ export class TranscriptPanel {
         const wasActive = this.microphone.hasAttribute('data-recording-phase');
         if (active) this.microphone.dataset.recordingPhase = phase;
         else delete this.microphone.dataset.recordingPhase;
+        if (phase !== 'recording' || sessionChanged) {
+            this.setLevel(0, true);
+        }
         this.onPhaseChange?.(phase);
         if (this.status.textContent !== heading) this.status.textContent = heading;
         this.clock.hidden = !showRecordingControls;
@@ -1039,5 +1044,14 @@ export class TranscriptPanel {
 
     tick(elapsedMs) {
         if (!this.clock.hidden) this.clock.textContent = timeLabel(elapsedMs);
+    }
+
+    setLevel(level, force = false) {
+        const next = (!force && this.phase !== 'recording')
+            ? 0
+            : Math.max(0, Math.min(1, Number.isFinite(level) ? level : 0));
+        if (next === this.micLevel) return;
+        this.micLevel = next;
+        this.micMeter?.style.setProperty('--md-mic-level', String(next));
     }
 }

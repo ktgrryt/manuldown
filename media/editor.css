@@ -155,8 +155,57 @@ body.toc-resizing {
     border-color: var(--vscode-editorGroup-border);
 }
 
-.toolbar-btn[data-recording-phase="recording"] .md-icon {
-    color: var(--vscode-manulDown-recordingForeground, #d9534f);
+.md-mic-meter {
+    position: relative;
+    display: inline-block;
+    width: var(--md-ui-icon-size, 16px);
+    height: var(--md-ui-icon-size, 16px);
+    flex-shrink: 0;
+    vertical-align: middle;
+    pointer-events: none;
+}
+
+.md-mic-meter > .md-icon--microphone {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 1;
+}
+
+.md-mic-meter-capsule {
+    position: absolute;
+    left: 37.5%;
+    width: 25%;
+    top: 9.375%;
+    height: 56.25%;
+    border-radius: 999px;
+    overflow: hidden;
+    z-index: 0;
+    pointer-events: none;
+    forced-color-adjust: none;
+}
+
+.md-mic-meter-fill {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 100%;
+    background-color: currentColor;
+    transform-origin: bottom center;
+    transform: scaleY(var(--md-mic-level, 0));
+    opacity: 0;
+    transition: transform 75ms ease-out;
+    forced-color-adjust: none;
+}
+
+.toolbar-btn[data-recording-phase="recording"] .md-mic-meter-capsule {
+    background-color: color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.toolbar-btn[data-recording-phase="recording"] .md-mic-meter-fill {
+    opacity: 1;
 }
 
 .toolbar-btn-list {
@@ -4182,7 +4231,8 @@ body.image-resizing * {
     .code-block-preview-track,
     .code-block-preview-thumb,
     .md-table-header-track,
-    .md-table-header-thumb {
+    .md-table-header-thumb,
+    .md-mic-meter-fill {
         transition: none;
     }
 }

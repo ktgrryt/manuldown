@@ -5,7 +5,17 @@ const step = 200; // 4 seconds between updates
 // sooner, so that someone who has just pressed record sees words appear and
 // knows it is really listening. The updates after it are `step` apart.
 const firstStep = 100; // 2 seconds
+const minLevelDb = -52; // just below the quiet-frame threshold (rms ~105 -> -50 dBFS)
+const maxLevelDb = -8; // loud speaking voice fills the meter
 export interface AudioWindow { startMs: number; endMs: number; final: boolean; pcm: Buffer; }
+
+export function normalizeAudioLevel(rms: number): number {
+    if (!Number.isFinite(rms) || rms <= 0) { return 0; }
+    const db = 20 * Math.log10(rms / 32768);
+    if (db <= minLevelDb) { return 0; }
+    if (db >= maxLevelDb) { return 1; }
+    return (db - minLevelDb) / (maxLevelDb - minLevelDb);
+}
 
 // Pending audio is decoded again with more right-hand context. Only commit at
 // a quiet interval, explicit flush, or a low-energy cut in continuous speech.
@@ -16,8 +26,17 @@ export class AudioWindows {
     private untilUpdate = firstStep;
     private startSample = 0;
     private bytes = 0;
+    private recentRms = 0;
+    private hasRecentFrame = false;
     constructor(private emit: (window: AudioWindow) => void) {}
     get elapsedMs() { return Math.floor(this.bytes * 500 / sampleRate); }
+    takeLevel(): number | undefined {
+        if (!this.hasRecentFrame) { return undefined; }
+        const rms = this.recentRms;
+        this.recentRms = 0;
+        this.hasRecentFrame = false;
+        return normalizeAudioLevel(rms);
+    }
     push(bytes: Buffer) {
         this.bytes += bytes.length;
         const data = this.remainder.length ? Buffer.concat([this.remainder, bytes]) : bytes;
@@ -32,7 +51,10 @@ export class AudioWindows {
         this.frames.push(frame);
         let sum = 0;
         for (let i = 0; i < frame.length; i += 2) { sum += frame.readInt16LE(i) ** 2; }
-        this.energy.push(Math.sqrt(sum / (frame.length / 2)));
+        const rms = Math.sqrt(sum / (frame.length / 2));
+        this.energy.push(rms);
+        this.hasRecentFrame = true;
+        if (rms > this.recentRms) { this.recentRms = rms; }
     }
     private update() {
         let quiet = 0;
@@ -69,6 +91,8 @@ export class AudioWindows {
         const size = this.remainder.length & ~1;
         if (size) { this.append(this.remainder.subarray(0, size)); }
         this.remainder = Buffer.alloc(0);
+        this.recentRms = 0;
+        this.hasRecentFrame = false;
         if (this.frames.length) { this.output(this.frames.length, true); }
         // Recording may resume after this (pause), and then the first update is quick again.
         this.untilUpdate = firstStep;

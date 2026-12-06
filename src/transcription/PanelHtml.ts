@@ -1,5 +1,6 @@
 export function transcriptionHtml() {
     const icon = (name: string) => `<span class="md-icon md-icon--${name}" aria-hidden="true"></span>`;
+    const micMeter = `<span class="md-mic-meter" aria-hidden="true"><span class="md-mic-meter-capsule"><span class="md-mic-meter-fill"></span></span>${icon('microphone')}</span>`;
     const sourceTrigger = 'aria-haspopup="menu" aria-controls="transcript-popup" aria-expanded="false"';
     const dialogTrigger = 'aria-haspopup="dialog" aria-controls="transcript-popup" aria-expanded="false"';
     const iconButton = (action: string, name: string, label: string, extra = '') =>
@@ -7,7 +8,7 @@ export function transcriptionHtml() {
     const title = 'Transcription';
     return {
         button: `<button type="button" class="toolbar-btn" data-command="transcribe" aria-controls="transcript-panel" aria-expanded="false" title="${title}" aria-label="${title}">
-            ${icon('microphone')}
+            ${micMeter}
         </button>`,
         panel: `<section id="transcript-panel" tabindex="-1" aria-labelledby="transcript-title" hidden>
             <div class="transcript-header">

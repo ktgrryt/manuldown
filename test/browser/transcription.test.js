@@ -65,6 +65,8 @@ test('transcription keeps its own panel width, preserves editing and copies sele
     assert.equal(await evaluate(width), 300);
     await expectPanelStatus('REC');
     assert.notEqual(await evaluate("getComputedStyle(document.querySelector('#transcript-title'), '::before').content"), 'none');
+    await evaluate("window.postMessage({type:'transcriptionLevel',level:0.8},'*')");
+    await waitFor("document.querySelector('.toolbar > [data-command=transcribe] .md-mic-meter').style.getPropertyValue('--md-mic-level') === '0.8'");
     assert.ok(await evaluate(clock + '.checkVisibility()'));
     assert.equal(await evaluate(clock + '.innerText'), '0:08');
     await evaluate("document.querySelector('#toc-resizer').dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowLeft', bubbles: true}))");
@@ -93,6 +95,7 @@ test('transcription keeps its own panel width, preserves editing and copies sele
     assert.ok(await evaluate(button('pause') + '.disabled'));
     await state('paused', session);
     await waitFor(button('pause') + ".title === 'Resume'");
+    assert.equal(await evaluate("document.querySelector('.toolbar > [data-command=transcribe] .md-mic-meter').style.getPropertyValue('--md-mic-level')"), '0');
     assert.equal(await evaluate(sidebarStatus + '.innerText'), 'Paused');
     assert.ok(await evaluate(clock + '.checkVisibility()'));
     assert.equal(await evaluate(mic + '.title'), 'Hide transcription panel');

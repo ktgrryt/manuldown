@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { randomUUID } = require('node:crypto');
-const { AudioWindows, wave } = require('../out/transcription/Audio');
+const { AudioWindows, normalizeAudioLevel, wave } = require('../out/transcription/Audio');
 const {
     applyResult,
     discardWorkspaceTranscript,
@@ -33,6 +33,82 @@ async function temp(t) {
     t.after(() => fs.rm(dir, { recursive: true, force: true }));
     return dir;
 }
+
+test('normalizeAudioLevel and Recording level streaming track peak volume across single and dual sources', async () => {
+    assert.equal(normalizeAudioLevel(0), 0);
+    assert.equal(normalizeAudioLevel(-5), 0);
+    assert.equal(normalizeAudioLevel(Number.NaN), 0);
+    assert.equal(normalizeAudioLevel(70), 0);
+    const soft = normalizeAudioLevel(300);
+    const normal = normalizeAudioLevel(1500);
+    const loud = normalizeAudioLevel(8000);
+    assert.ok(soft > 0 && soft < normal && normal < loud && loud < 1,
+        `expected strictly increasing levels: ${soft}, ${normal}, ${loud}`);
+    assert.equal(normalizeAudioLevel(20000), 1);
+
+    const stream = new AudioWindows(() => {});
+    // Partial chunk under 20 ms (640 bytes) has no complete frame yet.
+    stream.push(tone(10));
+    assert.equal(stream.takeLevel(), undefined);
+    stream.push(tone(10));
+    const firstLevel = stream.takeLevel();
+    assert.ok(typeof firstLevel === 'number' && firstLevel > 0.3 && firstLevel < 0.8);
+    assert.equal(stream.takeLevel(), undefined);
+    stream.push(Buffer.alloc(20 * 32));
+    assert.equal(stream.takeLevel(), 0);
+    stream.push(tone(20));
+    stream.flush();
+    assert.equal(stream.takeLevel(), undefined);
+
+    // Stereo ('both') emits the louder track's level, throttles rapid chunks, and emits 0 on silence.
+    const session = { ...draft('file:///meter.md'), source: 'both' };
+    const stereo = (mic, system) => {
+        const frames = Buffer.alloc(mic.length * 2);
+        for (let i = 0; i < mic.length; i += 2) {
+            frames.writeInt16LE(mic.readInt16LE(i), i * 2);
+            frames.writeInt16LE(system.readInt16LE(i), i * 2 + 2);
+        }
+        return frames;
+    };
+    const emitted = [];
+    let feed;
+    const origNow = Date.now;
+    let fakeNow = 1000;
+    Date.now = () => fakeNow;
+    try {
+        const recorder = new Recording(
+            session,
+            { async decode() { return ''; }, dispose() {} },
+            send => { feed = send; return { async stop() {}, dispose() {} }; },
+            async () => {},
+            () => {},
+            level => emitted.push(level)
+        );
+        recorder.resume();
+        // Mic silent, system active -> emits quantized step level.
+        feed(stereo(Buffer.alloc(40 * 32), tone(40)));
+        assert.equal(emitted.length, 1);
+        assert.ok(emitted[0] > 0 && emitted[0] <= 1 && Math.abs(emitted[0] * 10 - Math.round(emitted[0] * 10)) < 1e-9);
+
+        // Within throttle window (50 ms < 85 ms) -> suppressed.
+        fakeNow += 50;
+        feed(stereo(Buffer.alloc(40 * 32), Buffer.alloc(40 * 32)));
+        assert.equal(emitted.length, 1);
+
+        // Past throttle window with silence -> emits 0 once, then suppresses repeated 0s.
+        fakeNow += 50;
+        feed(stereo(Buffer.alloc(40 * 32), Buffer.alloc(40 * 32)));
+        assert.equal(emitted.at(-1), 0);
+        const countAtZero = emitted.length;
+        fakeNow += 100;
+        feed(stereo(Buffer.alloc(40 * 32), Buffer.alloc(40 * 32)));
+        assert.equal(emitted.length, countAtZero);
+
+        await recorder.stop();
+    } finally {
+        Date.now = origNow;
+    }
+});
 
 test('continuous speech is visible before stop and every input sample belongs to exactly one final window', () => {
     const source = tone(17531);
