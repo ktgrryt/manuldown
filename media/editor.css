@@ -44,6 +44,10 @@ body {
         var(--vscode-editorGroup-border, var(--vscode-editor-foreground)) 74%,
         var(--vscode-editor-foreground) 26%
     );
+    --md-blockquote-border: var(--md-divider-color);
+    --md-blockquote-border: color-mix(in srgb, var(--vscode-editor-foreground) 34%, var(--vscode-editor-background));
+    --md-blockquote-background: var(--md-block-background);
+    --md-blockquote-foreground: color-mix(in srgb, var(--vscode-editor-foreground) 78%, var(--vscode-editor-background));
 }
 
 body.vscode-light,
@@ -78,6 +82,9 @@ body.vscode-high-contrast,
 body.vscode-high-contrast-light {
     --md-divider-color: var(--vscode-contrastBorder, var(--vscode-editor-foreground));
     --md-table-header-background: color-mix(in srgb, var(--vscode-editor-foreground) 12%, var(--vscode-editor-background));
+    --md-blockquote-border: var(--vscode-contrastBorder, var(--vscode-editor-foreground));
+    --md-blockquote-background: transparent;
+    --md-blockquote-foreground: var(--vscode-editor-foreground);
 }
 
 body.toc-resizing {
@@ -1871,12 +1878,12 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
 }
 
 #editor blockquote {
-    border-left: 4px solid var(--vscode-editorGroup-border);
-    background-color: var(--vscode-textCodeBlock-background, rgba(127, 127, 127, 0.12));
-    border-radius: 0 4px 4px 0;
+    border-left: 3px solid var(--md-blockquote-border);
+    background-color: var(--md-blockquote-background);
+    border-radius: 0 3px 3px 0;
     padding: 0.35em 0.9em;
     margin: 0.65em 0;
-    color: var(--vscode-editor-foreground);
+    color: var(--md-blockquote-foreground);
 }
 
 #editor blockquote > :first-child {
