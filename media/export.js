@@ -57,7 +57,7 @@ window.manulPdfReady = (async () => {
     }
     await deadline(document.fonts.ready, 'Font loading');
     if (window.mermaid && typeof window.mermaid.initialize === 'function' && typeof window.mermaid.render === 'function') {
-        window.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'default',
+        window.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true, theme: 'default',
             fontFamily: window.getComputedStyle(document.body).fontFamily });
         let sequence = 0;
         const allocateMermaidId = () => {

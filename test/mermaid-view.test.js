@@ -779,3 +779,45 @@ test('editing a code block language label handles host cursorMove for suggestion
     assert.equal(f.manager.handleCursorMove('left'), 'handled');
     assert.deepEqual(caret, [0, 0]);
 });
+
+test('Mermaid initializes with suppressErrorRendering and cleans up body error artifacts on render failure', async t => {
+    const f = await fixture(t);
+    assert.equal(f.initializations.length, 1);
+    assert.equal(f.initializations[0].suppressErrorRendering, true);
+
+    const code = f.pre.querySelector('code');
+    const appendLeakedArtifacts = (id) => {
+        for (const leakedId of [id, `d${id}`, `i${id}`]) {
+            const div = f.document.createElement('div');
+            div.id = leakedId;
+            div.textContent = 'Syntax error in text';
+            f.document.body.appendChild(div);
+        }
+    };
+
+    // Async rejection (Mermaid v10+ behavior)
+    window.mermaid.render = async (id) => {
+        appendLeakedArtifacts(id);
+        throw new Error('Parse error on line 1');
+    };
+    code.textContent = 'invalid mermaid syntax';
+    f.manager._renderMermaid(f.pre, code);
+    await new Promise(resolve => setImmediate(resolve));
+
+    const preview = f.pre.querySelector('.mermaid-preview');
+    assert.equal(preview.classList.contains('mermaid-error'), true);
+    assert.match(preview.textContent, /Mermaid render error: Parse error on line 1/);
+    assert.deepEqual(Array.from(f.document.body.children), [f.editor]);
+
+    // Synchronous throw
+    window.mermaid.render = (id) => {
+        appendLeakedArtifacts(id);
+        throw new Error('Sync parse error');
+    };
+    code.textContent = 'another invalid diagram';
+    f.manager._renderMermaid(f.pre, code);
+
+    assert.equal(preview.classList.contains('mermaid-error'), true);
+    assert.match(preview.textContent, /Mermaid render error: Sync parse error/);
+    assert.deepEqual(Array.from(f.document.body.children), [f.editor]);
+});

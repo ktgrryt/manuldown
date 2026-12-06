@@ -276,6 +276,7 @@ export class CodeBlockManager {
             window.mermaid.initialize({
                 startOnLoad: false,
                 securityLevel: 'strict',
+                suppressErrorRendering: true,
                 theme: 'base',
                 themeVariables: this._getMermaidThemeVariables()
             });
@@ -669,6 +670,18 @@ export class CodeBlockManager {
         }
     }
 
+    _cleanupMermaidRenderArtifacts(renderId) {
+        if (typeof document === 'undefined' || !renderId) {
+            return;
+        }
+        for (const id of [renderId, `d${renderId}`, `i${renderId}`]) {
+            const element = document.getElementById(id);
+            if (element && (!this.editor || !this.editor.contains(element))) {
+                element.remove();
+            }
+        }
+    }
+
     _renderMermaid(pre, codeBlock) {
         this._initMermaid();
         if (typeof window === 'undefined' || !window.mermaid) {
@@ -712,6 +725,7 @@ export class CodeBlockManager {
         try {
             result = window.mermaid.render(renderId, code);
         } catch (error) {
+            this._cleanupMermaidRenderArtifacts(renderId);
             const preview = this._ensureMermaidPreview(pre);
             preview.classList.add('mermaid-error');
             preview.textContent = `Mermaid render error: ${error.message || error}`;
@@ -729,15 +743,18 @@ export class CodeBlockManager {
         };
 
         if (typeof result === 'string') {
+            this._cleanupMermaidRenderArtifacts(renderId);
             applyResult(result, null);
         } else if (result && typeof result.then === 'function') {
             result.then((payload) => {
+                this._cleanupMermaidRenderArtifacts(renderId);
                 if (!payload) {
                     throw new Error('Mermaid render returned empty result');
                 }
                 const svg = payload.svg || payload;
                 applyResult(svg, payload.bindFunctions);
             }).catch((error) => {
+                this._cleanupMermaidRenderArtifacts(renderId);
                 if (!pre.isConnected || !this.editor.contains(pre) || this.mermaidRenderTokens.get(pre) !== token) {
                     return;
                 }
@@ -746,8 +763,10 @@ export class CodeBlockManager {
                 preview.textContent = `Mermaid render error: ${error.message || error}`;
             });
         } else if (result && result.svg) {
+            this._cleanupMermaidRenderArtifacts(renderId);
             applyResult(result.svg, result.bindFunctions);
         } else {
+            this._cleanupMermaidRenderArtifacts(renderId);
             const preview = this._ensureMermaidPreview(pre);
             preview.classList.add('mermaid-error');
             preview.textContent = 'Mermaid render error: unexpected result.';
