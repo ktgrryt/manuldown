@@ -94,8 +94,8 @@ test('Word styles preserve Markdown alignments, callouts, code whitespace and sy
     assert.match(body, /<w:cantSplit\b/);
     assert.match(body, /<w:jc w:val="right"\/>[\s\S]*?右列/);
     assert.match(body, /<w:jc w:val="center"\/>[\s\S]*?123/);
-    assert.match(body, /w:fill="FFFBED"/i);
-    assert.match(body, /w:color="BF8700"/i);
+    assert.match(body, /w:fill=\"FDFAF0\"/i);
+    assert.match(body, /w:color=\"EADBA6\"/i);
     assert.match(body, /w:val="CF222E"[\s\S]*?>if<\//i);
     assert.match(body, /<w:br\/>[\s\S]*?xml:space="preserve"> {4}/);
     const styles = xml('word/styles.xml');

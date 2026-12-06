@@ -1805,9 +1805,9 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
     --mdw-callout-accent: var(--vscode-editorInfo-foreground, #3794ff);
     --mdw-callout-icon: var(--md-icon-information);
     position: relative;
-    border-left: 2px solid color-mix(in srgb, var(--mdw-callout-accent) 65%, var(--md-ui-border));
-    border-radius: var(--md-ui-radius);
-    background: var(--md-block-background);
+    border: 1px solid color-mix(in srgb, var(--mdw-callout-accent) 28%, var(--vscode-editorGroup-border));
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--mdw-callout-accent) 8%, var(--md-block-background));
     margin: 0.65em 0;
     padding: 10px 12px;
     color: var(--vscode-editor-foreground);
