@@ -6,6 +6,15 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [2.6.10] - 2026-12-07
+
+### Changed
+- Store PDF page breaks in a bounded LRU store and clean up legacy keys.
+
+### Fixed
+- Clear empty headings (`H1`–`H6`) into normal paragraphs on Backspace, including above blank lines or math blocks and when containing invisible characters or empty inline wrappers.
+- Fix brief blue selection flash when clicking an image.
+
 ## [2.6.9] - 2026-12-07
 
 ### Added
