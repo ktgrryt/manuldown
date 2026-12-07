@@ -137,7 +137,7 @@ OS別の動作条件・権限設定・モデルの詳細は [リアルタイム�
 
 ツールバーの **… → Settings** または `/settings` でManulDownの設定を開けます。全項目と既定値はVSCodeの設定画面から確認できます。
 
-- **表示・編集**: 既定エディタ（`manulDown.openByDefault`）、ツールバー項目の表示位置（`manulDown.toolbar.items`）、自動目次（`manulDown.toc.enabled`）、フロントマターの折りたたみ（`manulDown.frontMatter.collapsedByDefault`）、コールアウト既定形式（`manulDown.callout.defaultService`）、リスト書式（`manulDown.list.*`）
+- **表示・編集**: 既定エディタ（`manulDown.openByDefault`）、ツールバー項目の表示位置（`manulDown.toolbar.items`）、自動目次（`manulDown.toc.*`）、フロントマターの折りたたみ（`manulDown.frontMatter.collapsedByDefault`）、コールアウト既定形式（`manulDown.callout.defaultService`）、リスト書式（`manulDown.list.*`）
 - **ファイル・出力**: 画像の保存先と文書追随（`manulDown.images.*`）、文字起こしモデルと自動保存（`manulDown.transcription.*`）、PDF/Word描画用ブラウザー（`manulDown.pdf.browserPath`）
 - **セキュリティ（ユーザー設定のみ）**: リモート画像の表示・取り込み（`manulDown.security.allowRemoteImages` / `allowRemoteImageImport`）やワークスペース外リンクの許可（`manulDown.security.allowFileLinks`）は既定で無効です。信頼できるMarkdownを使う場合にのみ有効にしてください。
 

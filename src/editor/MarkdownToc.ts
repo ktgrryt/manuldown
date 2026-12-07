@@ -2,13 +2,55 @@ import { marked } from 'marked';
 
 const { createWindow } = require('@mixmark-io/domino');
 
+export const DEFAULT_INLINE_TOC_MAX_LEVEL = 3;
+export const MIN_INLINE_TOC_MAX_LEVEL = 1;
+export const MAX_INLINE_TOC_MAX_LEVEL = 6;
 export const markdownTocStart = '<!-- manuldown:toc -->';
 export const markdownTocEnd = '<!-- /manuldown:toc -->';
 
+const MARKDOWN_TOC_OPENING_LINE_PATTERN = /^ {0,3}<!--\s*manuldown:toc(?:\s+([^\r\n]*?))?\s*-->[ \t]*\n/i;
+
+export function normalizeInlineTocMaxLevel(value: unknown): number {
+    if (typeof value === 'number' && Number.isInteger(value) &&
+        value >= MIN_INLINE_TOC_MAX_LEVEL && value <= MAX_INLINE_TOC_MAX_LEVEL) {
+        return value;
+    }
+    if (typeof value === 'string' && /^[1-6]$/.test(value.trim())) {
+        return Number(value.trim());
+    }
+    return DEFAULT_INLINE_TOC_MAX_LEVEL;
+}
+
+export function formatMarkdownTocStart(maxLevel: number = DEFAULT_INLINE_TOC_MAX_LEVEL): string {
+    const normalized = normalizeInlineTocMaxLevel(maxLevel);
+    return normalized === DEFAULT_INLINE_TOC_MAX_LEVEL
+        ? markdownTocStart
+        : `<!-- manuldown:toc max-level="${normalized}" -->`;
+}
+
+function parseTocOpeningMaxLevel(rawAttrs: string | undefined): number | null {
+    const trimmed = (rawAttrs ?? '').trim();
+    if (!trimmed) {
+        return DEFAULT_INLINE_TOC_MAX_LEVEL;
+    }
+    if (trimmed.includes('-->')) {
+        return null;
+    }
+    const attrMatch = /^max-level\s*=\s*(?:"([1-6])"|'([1-6])')$/i.exec(trimmed);
+    if (!attrMatch) {
+        return null;
+    }
+    return Number(attrMatch[1] || attrMatch[2]);
+}
+
 /** A generated list has one Markdown link item per line and no literal code. */
-export function matchMarkdownTocBlock(source: string): string | undefined {
-    const opening = /^ {0,3}<!-- manuldown:toc -->[ \t]*\n/.exec(source);
+export function parseMarkdownTocBlock(source: string): { raw: string; maxLevel: number } | undefined {
+    const opening = MARKDOWN_TOC_OPENING_LINE_PATTERN.exec(source);
     if (!opening) {
+        return undefined;
+    }
+    const maxLevel = parseTocOpeningMaxLevel(opening[1]);
+    if (maxLevel === null) {
         return undefined;
     }
     const closing = /^ {0,3}<!-- \/manuldown:toc -->[ \t]*(?:\n|$)/gm;
@@ -24,13 +66,18 @@ export function matchMarkdownTocBlock(source: string): string | undefined {
     if (lines.some(line => line.trim() !== '' && !/^[ \t]*[-+*][ \t]+\[/.test(line))) {
         return undefined;
     }
-    return source.slice(0, closing.lastIndex);
+    return { raw: source.slice(0, closing.lastIndex), maxLevel };
+}
+
+/** A generated list has one Markdown link item per line and no literal code. */
+export function matchMarkdownTocBlock(source: string): string | undefined {
+    return parseMarkdownTocBlock(source)?.raw;
 }
 
 /** Recognize only actual top-level comment blocks, never code or raw HTML text. */
 export function markdownTocRanges(source: string): Array<{ start: number; end: number }> {
     const ranges: Array<{ start: number; end: number }> = [];
-    if (!source.includes(markdownTocStart)) {
+    if (!/<!--\s*manuldown:toc\b/i.test(source)) {
         return ranges;
     }
     // Marked normalizes CRLF before tokenizing. Retain original source offsets
@@ -60,8 +107,12 @@ export function markdownTocRanges(source: string): Array<{ start: number; end: n
     return ranges;
 }
 
-export function emptyMarkdownTocHtml(): string {
-    return '<div class="mdw-toc-block" data-mdw-toc="true" contenteditable="false" tabindex="0" role="group" aria-label="Table of contents"></div>\n';
+export function emptyMarkdownTocHtml(maxLevel: number = DEFAULT_INLINE_TOC_MAX_LEVEL): string {
+    const normalized = normalizeInlineTocMaxLevel(maxLevel);
+    const maxLevelAttr = normalized === DEFAULT_INLINE_TOC_MAX_LEVEL
+        ? ''
+        : ` data-mdw-toc-max-level="${normalized}"`;
+    return `<div class="mdw-toc-block" data-mdw-toc="true" contenteditable="false" tabindex="0" role="group" aria-label="Table of contents"${maxLevelAttr}></div>\n`;
 }
 
 function headings(root: any): Array<{ level: number; text: string; id: string }> {
@@ -118,9 +169,11 @@ export function renderMarkdownTocs(html: string): string {
     const root = createWindow(`<div id="mdw-toc-root">${html}</div>`).document.getElementById('mdw-toc-root');
     const items = headings(root);
     for (const block of Array.from<any>(root.querySelectorAll('div[data-mdw-toc="true"]'))) {
+        const maxLevel = normalizeInlineTocMaxLevel(block.getAttribute('data-mdw-toc-max-level'));
+        const filtered = items.filter(item => item.level <= maxLevel);
         block.innerHTML = '';
-        if (items.length) {
-            block.appendChild(generatedList(items, root.ownerDocument));
+        if (filtered.length) {
+            block.appendChild(generatedList(filtered, root.ownerDocument));
         } else {
             const empty = root.ownerDocument.createElement('p');
             empty.className = 'mdw-toc-empty';
@@ -129,6 +182,23 @@ export function renderMarkdownTocs(html: string): string {
         }
     }
     return root.innerHTML;
+}
+
+function generateTocMarkdown(items: ReturnType<typeof headings>, maxLevel: number): string {
+    const normalized = normalizeInlineTocMaxLevel(maxLevel);
+    const filtered = items.filter(heading => heading.level <= normalized);
+    const levels: number[] = [];
+    const lines = filtered.map(heading => {
+        while (levels.length && levels[levels.length - 1] >= heading.level) {
+            levels.pop();
+        }
+        const text = heading.text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/([\\`*_{}\[\]()#+.!|>~-])/g, '\\$1');
+        const line = `${'  '.repeat(levels.length)}- [${text}](#${heading.id})`;
+        levels.push(heading.level);
+        return line;
+    });
+    return [formatMarkdownTocStart(normalized), ...lines, ...(lines.length ? [''] : []), markdownTocEnd].join('\n');
 }
 
 /** Protect generated Markdown before source reuse can resurrect an obsolete list. */
@@ -140,31 +210,20 @@ export function protectMarkdownTocs(html: string, namespace: string): {
     }
     const root = createWindow(`<div id="mdw-toc-root">${html}</div>`).document.getElementById('mdw-toc-root');
     const items = headings(root);
-    const levels: number[] = [];
-    const lines = items.map(heading => {
-        while (levels.length && levels[levels.length - 1] >= heading.level) {
-            levels.pop();
-        }
-        const text = heading.text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-            .replace(/([\\`*_{}\[\]()#+.!|>~-])/g, '\\$1');
-        const line = `${'  '.repeat(levels.length)}- [${text}](#${heading.id})`;
-        levels.push(heading.level);
-        return line;
-    });
-    const markdown = [markdownTocStart, ...lines, ...(lines.length ? [''] : []), markdownTocEnd].join('\n');
-    const markers: string[] = [];
+    const entries: Array<{ marker: string; markdown: string }> = [];
     for (const block of Array.from<any>(root.querySelectorAll('div[data-mdw-toc="true"]'))) {
-        const marker = `${namespace}TOC${markers.length}END`;
-        markers.push(marker);
+        const marker = `${namespace}TOC${entries.length}END`;
+        const maxLevel = normalizeInlineTocMaxLevel(block.getAttribute('data-mdw-toc-max-level'));
+        entries.push({ marker, markdown: generateTocMarkdown(items, maxLevel) });
         const replacement = root.ownerDocument.createElement('p');
         replacement.textContent = marker;
         block.replaceWith(replacement);
     }
     return {
         html: root.innerHTML,
-        markers,
+        markers: entries.map(entry => entry.marker),
         restore: value => {
-            for (const marker of markers) {
+            for (const { marker, markdown } of entries) {
                 const offset = value.indexOf(marker);
                 if (offset < 0) {
                     continue;

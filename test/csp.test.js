@@ -148,6 +148,7 @@ test('Webview CSP always keeps img-src restricted to local resources and data UR
 test('non-boolean settings fall back to their defaults', () => {
     const provider = loadProviderWithConfiguration({
         'toc.enabled': '</script><img src=https://evil.example/p.png>',
+        'toc.maxLevel': '</script><img src=https://evil.example/p.png>',
         'security.allowRemoteImages': 'true',
         'security.allowRemoteImageImport': 1,
         'security.allowFileLinks': 'yes',
@@ -158,10 +159,26 @@ test('non-boolean settings fall back to their defaults', () => {
     assert.equal(getImageSources(html), 'https://*.vscode-cdn.net data:');
     const settings = getInlineSettings(html);
     assert.equal(settings.tocEnabled, true);
+    assert.equal(settings.tocMaxLevel, 3);
     assert.equal(settings.allowRemoteImages, false);
     assert.equal(settings.allowRemoteImageImport, false);
     assert.equal(settings.allowFileLinks, false);
     assert.doesNotMatch(providerSource, /get<boolean>\('security\./);
+});
+
+test('toc.maxLevel accepts integers 1 through 6 and falls back to 3 for invalid values', () => {
+    for (const valid of [1, 2, 3, 4, 5, 6]) {
+        const html = renderWebviewHtml(loadProviderWithConfiguration({
+            'toc.maxLevel': valid,
+        }));
+        assert.equal(getInlineSettings(html).tocMaxLevel, valid);
+    }
+    for (const invalid of [0, 7, -1, 2.5, Number.NaN, '4', true, null, undefined]) {
+        const html = renderWebviewHtml(loadProviderWithConfiguration({
+            'toc.maxLevel': invalid,
+        }));
+        assert.equal(getInlineSettings(html).tocMaxLevel, 3);
+    }
 });
 
 test('inline settings cannot close their script element', () => {

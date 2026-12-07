@@ -126,6 +126,9 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     private static readonly defaultTocPanelWidthPx = 150;
     private static readonly minTocPanelWidthPx = 0;
     private static readonly maxTocPanelWidthPx = 480;
+    private static readonly defaultTocMaxLevel = 3;
+    private static readonly minTocMaxLevel = 1;
+    private static readonly maxTocMaxLevel = 6;
     private _turndownService?: TurndownService;
     private get turndownService(): TurndownService {
         if (!this._turndownService) {
@@ -6650,9 +6653,23 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         return typeof value === 'boolean' ? value : defaultValue;
     }
 
+    private getTocMaxLevelSetting(): number {
+        const value = vscode.workspace.getConfiguration('manulDown').get<unknown>('toc.maxLevel');
+        if (
+            typeof value === 'number' &&
+            Number.isInteger(value) &&
+            value >= MarkdownEditorProvider.minTocMaxLevel &&
+            value <= MarkdownEditorProvider.maxTocMaxLevel
+        ) {
+            return value;
+        }
+        return MarkdownEditorProvider.defaultTocMaxLevel;
+    }
+
     private getWebviewSettings(): {
         toolbarItems: ToolbarItems;
         tocEnabled: boolean;
+        tocMaxLevel: number;
         tocPanelWidth: number;
         useVsCodeCtrlP: boolean;
         listDashStyle: boolean;
@@ -6667,6 +6684,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         return {
             toolbarItems: resolveToolbarItems(vscode.workspace.getConfiguration('manulDown').get<unknown>('toolbar.items')),
             tocEnabled: this.getBooleanSetting('toc.enabled', true),
+            tocMaxLevel: this.getTocMaxLevelSetting(),
             tocPanelWidth: this.tocPanelWidthPx,
             useVsCodeCtrlP: true,
             listDashStyle: this.getBooleanSetting('list.dashStyle', false),

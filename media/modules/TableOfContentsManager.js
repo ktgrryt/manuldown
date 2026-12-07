@@ -6,6 +6,22 @@ import { assignStableHeadingIds } from './MarkdownHeadingSlug.js';
  * 目次の表示、更新、ナビゲーション機能を提供
  */
 
+export const DEFAULT_TOC_MAX_LEVEL = 3;
+export const MIN_TOC_MAX_LEVEL = 1;
+export const MAX_TOC_MAX_LEVEL = 6;
+
+export function normalizeTocMaxLevel(level) {
+    if (
+        typeof level === 'number' &&
+        Number.isInteger(level) &&
+        level >= MIN_TOC_MAX_LEVEL &&
+        level <= MAX_TOC_MAX_LEVEL
+    ) {
+        return level;
+    }
+    return DEFAULT_TOC_MAX_LEVEL;
+}
+
 export class TableOfContentsManager {
     constructor(editor, tocContainer, tocContent, tocEmpty, options = {}) {
         this.editor = editor;
@@ -14,6 +30,7 @@ export class TableOfContentsManager {
         this.tocEmpty = tocEmpty;
         this.tocUpdateTimeout = null;
         this.enabled = options.enabled !== false;
+        this.maxLevel = normalizeTocMaxLevel(options.maxLevel);
         this.observer = null;
         this.headings = [];
         this.tocItems = [];
@@ -90,6 +107,20 @@ export class TableOfContentsManager {
     }
 
     /**
+     * 目次に表示する見出しの最大レベルを設定する（1〜6）
+     * @param {number} maxLevel - 表示する最大見出しレベル
+     */
+    setMaxLevel(maxLevel) {
+        const nextMaxLevel = normalizeTocMaxLevel(maxLevel);
+        if (this.maxLevel === nextMaxLevel) return;
+        this.maxLevel = nextMaxLevel;
+        if (!this.enabled && !this.transcriptVisible) {
+            return;
+        }
+        this.update();
+    }
+
+    /**
      * 目次を非表示にする（Transcription / Backlinks などのサイドパネル表示時）
      */
     setToolPanelVisible(visible) {
@@ -127,9 +158,13 @@ export class TableOfContentsManager {
 
         const allHeadings = Array.from(this.editor.querySelectorAll('h1, h2, h3, h4, h5, h6'))
             .filter(heading => !heading.closest?.('[data-mdw-toc="true"], [data-mdw-opaque-source], [data-exclude-from-markdown="true"]'));
-        const nonEmptyHeadings = allHeadings.filter(heading => heading.textContent.trim().length > 0);
-        
-        if (nonEmptyHeadings.length === 0) {
+        assignStableHeadingIds(allHeadings);
+        const visibleHeadings = allHeadings.filter(heading => {
+            const level = parseInt(heading.tagName.substring(1), 10);
+            return level <= this.maxLevel && heading.textContent.trim().length > 0;
+        });
+
+        if (visibleHeadings.length === 0) {
             this.tocContent.innerHTML = '<div id="toc-empty">No headings yet</div>';
             this.tocContainer.classList.add('no-headings');
             this.tocContainer.classList.add('hidden');
@@ -156,10 +191,9 @@ export class TableOfContentsManager {
         this.headings = [];
         this.tocItems = [];
         this.headingTops = [];
-        assignStableHeadingIds(allHeadings);
-        
-        nonEmptyHeadings.forEach((heading) => {
-            const level = parseInt(heading.tagName.substring(1));
+
+        visibleHeadings.forEach((heading) => {
+            const level = parseInt(heading.tagName.substring(1), 10);
             const text = heading.textContent.trim();
 
             const tocItem = document.createElement('div');

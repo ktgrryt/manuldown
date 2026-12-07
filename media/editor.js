@@ -73,7 +73,7 @@ import { FootnoteManager } from './modules/FootnoteManager.js';
 import { CalloutManager, resolveCalloutService } from './vendor/callout-manager.bundle.js';
 import { MathManager } from './modules/MathManager.js';
 import { DragSelectionScroll } from './modules/DragSelectionScroll.js';
-import { TableOfContentsManager } from './modules/TableOfContentsManager.js';
+import { TableOfContentsManager, normalizeTocMaxLevel } from './modules/TableOfContentsManager.js';
 import { DOMUtils } from './modules/DOMUtils.js';
 import { TableManager } from './modules/TableManager.js';
 import { CodeBlockManager } from './modules/CodeBlockManager.js';
@@ -175,6 +175,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
     const settingsState = {
         toolbarItems: initialSettings.toolbarItems,
         tocEnabled: initialSettings.tocEnabled !== false,
+        tocMaxLevel: normalizeTocMaxLevel(initialSettings.tocMaxLevel),
         useVsCodeCtrlP: initialSettings.useVsCodeCtrlP !== false,
         listDashStyle: initialSettings.listDashStyle === true,
         tableDefaultHeaderRow: initialSettings.tableDefaultHeaderRow !== false,
@@ -1878,6 +1879,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
     });
     const tocManager = new TableOfContentsManager(editor, tocContainer, tocContent, tocEmpty, {
         enabled: settingsState.tocEnabled,
+        maxLevel: settingsState.tocMaxLevel,
         scrollDuration: TOC_SCROLL_DURATION_MS
     });
     function placeCaretAtEditorStart(selectionOverride = null) {
@@ -2023,6 +2025,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
     }
     const inlineTocManager = new InlineTocManager(editor, {
         isMac,
+        isComposing: () => isComposing || compositionUpdateGate.composing,
+        shouldSuppressKeydownNav: (direction) => shouldSuppressKeydownNav(direction),
+        recordCtrlNavHandled: (direction, fromCommand) => recordCtrlNavHandled(direction, fromCommand),
         getCaretRect: range => cursorManager._getCaretRect(range),
         beforeChange: () => { typingUndoGroup.break(); stateManager.saveState(); },
         onChange: () => { notifyChange(); stateManager.commitStateAfterChange(); },
@@ -2412,6 +2417,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         if (typeof nextSettings.tocEnabled === 'boolean') {
             settingsState.tocEnabled = nextSettings.tocEnabled;
         }
+        if (Object.prototype.hasOwnProperty.call(nextSettings, 'tocMaxLevel')) {
+            settingsState.tocMaxLevel = normalizeTocMaxLevel(nextSettings.tocMaxLevel);
+        }
         if (typeof nextSettings.tocPanelWidth === 'number') {
             outlineLayout.preferredWidth = normalizeTocPanelWidth(nextSettings.tocPanelWidth);
         }
@@ -2450,6 +2458,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         syncToolbarBulletLabel();
         toolbarManager.setToolbarItems(settingsState.toolbarItems);
         tocManager.setEnabled(settingsState.tocEnabled);
+        tocManager.setMaxLevel(settingsState.tocMaxLevel);
         if (shouldSyncFrontMatterCollapsed) {
             codeBlockManager.applyFrontMatterCollapsedDefault(settingsState.frontMatterCollapsedByDefault);
         }
@@ -22532,8 +22541,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                     let id = `mdw-toc-copy-${Date.now()}-${tocPlaceholders.length}`;
                     while (tocTemplate.content.querySelector(`[id="${id}"]`)) id += '-x';
                     placeholder.id = id;
+                    const maxLevel = block.getAttribute('data-mdw-toc-max-level');
                     block.replaceWith(placeholder);
-                    tocPlaceholders.push(id);
+                    tocPlaceholders.push({ id, maxLevel });
                 });
             }
             let frontMatterSpec = null;
@@ -22793,8 +22803,8 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             importedFootnotes.forEach(note => calloutManager.restoreClipboardImport(note, preparedCallouts));
             domUtils.normalizeBlockNesting(container, range.startContainer);
             importedFootnotes.forEach(note => domUtils.normalizeBlockNesting(note));
-            for (const id of tocPlaceholders) {
-                container.querySelector(`[id="${id}"]`)?.replaceWith(inlineTocManager.createBlock());
+            for (const { id, maxLevel } of tocPlaceholders) {
+                container.querySelector(`[id="${id}"]`)?.replaceWith(inlineTocManager.createBlock({ maxLevel }));
             }
             if (frontMatterSpec) {
                 const candidate = container.querySelector(`pre[id="${frontMatterSpec.id}"]`);
@@ -28346,6 +28356,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 if (
                     mermaidViewer.handleCursorMove(message.direction) ||
                     calloutManager.handleCursorMove(message.direction) ||
+                    inlineTocManager.handleCursorMove?.(message.direction) ||
                     toolbarManager.handleCursorMove(message.direction) ||
                     handleLinkPopoverCursorMove(message.direction) ||
                     handleTocResizerCursorMove(message.direction)

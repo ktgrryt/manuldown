@@ -39,6 +39,15 @@ async function fixture(html = '', options = {}) {
     const window = domino.createWindow(`<div id="editor" contenteditable="true">${html}</div>`);
     const document = window.document;
     const editor = document.getElementById('editor');
+    let activeElement = editor;
+    Object.defineProperty(document, 'activeElement', { configurable: true, get: () => activeElement });
+    Object.defineProperty(editor, 'focus', { configurable: true, value() { activeElement = editor; } });
+    const rawCreateElement = document.createElement.bind(document);
+    document.createElement = (...args) => {
+        const element = rawCreateElement(...args);
+        Object.defineProperty(element, 'focus', { configurable: true, value() { activeElement = element; } });
+        return element;
+    };
     let range = null;
     const selection = {
         get rangeCount() { return range ? 1 : 0; },
@@ -149,6 +158,8 @@ for (const [description, html, selector] of [
         const event = keyEvent('ArrowDown');
         assert.equal(f.manager.handleKeyDown(event), true);
         assert.equal(event.defaultPrevented, true);
+        assert.equal(f.manager.getFocusedOptionsButton() === block.querySelector('.mdw-toc-options-toggle'), true);
+        assert.equal(f.manager.handleKeyDown(keyEvent('ArrowDown')), true);
         assert.equal(f.manager.getFocusedItem().getAttribute('href'), '#target');
         assert.equal(f.saved.length, 0);
         assert.equal(f.notifications.length, 0);
@@ -166,6 +177,8 @@ test('Down stays inside earlier wrapped lines and enters the TOC only from the l
     assert.equal(f.range().startOffset, 3);
     f.caret(text, 14); installLineGeometry(f, new Map([[text, lines]]));
     assert.equal(f.manager.handleKeyDown(keyEvent('ArrowDown')), true);
+    assert.equal(f.manager.getFocusedOptionsButton() === block.querySelector('.mdw-toc-options-toggle'), true);
+    assert.equal(f.manager.handleKeyDown(keyEvent('ArrowDown')), true);
     assert.equal(f.manager.getFocusedItem().textContent, 'Target');
 });
 
@@ -177,6 +190,8 @@ test('a real BR-separated final line enters the TOC without skipping it', async 
     installLineGeometry(f, new Map([[first, Array(first.length).fill(0)], [last, Array(last.length).fill(25)]]),
         new Map([[paragraph.querySelector('br'), 0]]));
     assert.equal(f.manager.handleKeyDown(keyEvent('ArrowDown')), true);
+    assert.equal(f.manager.getFocusedOptionsButton() === block.querySelector('.mdw-toc-options-toggle'), true);
+    assert.equal(f.manager.handleKeyDown(keyEvent('ArrowDown')), true);
     assert.equal(f.manager.getFocusedItem().textContent, 'Target');
 });
 
@@ -185,6 +200,8 @@ test('root text created by native editing enters the following TOC from its fina
     const text = f.editor.firstChild;
     const block = f.manager.createBlock(); f.editor.insertBefore(block, text.nextSibling);
     f.caret(text, 3); installLineGeometry(f, new Map([[text, Array(text.length).fill(20)]]));
+    assert.equal(f.manager.handleKeyDown(keyEvent('ArrowDown')), true);
+    assert.equal(f.manager.getFocusedOptionsButton() === block.querySelector('.mdw-toc-options-toggle'), true);
     assert.equal(f.manager.handleKeyDown(keyEvent('ArrowDown')), true);
     assert.equal(f.manager.getFocusedItem().textContent, 'Target');
 });
@@ -222,7 +239,10 @@ test('empty paragraphs can enter the TOC, while selections, Shift navigation and
     assert.equal(f.manager.handleKeyDown(keyEvent('ArrowDown', {shiftKey: true})), false);
     assert.equal(f.manager.handleKeyDown(keyEvent('ArrowDown', {isComposing: true})), false);
     assert.equal(f.manager.handleKeyDown(keyEvent('ArrowDown')), true);
+    assert.equal(f.manager.getFocusedOptionsButton() === block.querySelector('.mdw-toc-options-toggle'), true);
+    assert.equal(f.manager.handleKeyDown(keyEvent('ArrowDown')), true);
     assert.equal(f.manager.getFocusedItem().textContent, 'Target');
+    f.editor.focus();
     f.caret(paragraph, 0); f.range().setEnd(paragraph, 1);
     assert.equal(f.manager.handleKeyDown(keyEvent('ArrowDown')), false);
 });
@@ -243,6 +263,8 @@ for (const tag of ['p', 'div']) {
         f.caret(paragraph, paragraph.childNodes.length); installLineGeometry(f, new Map([[text, lines]]));
         assert.equal(f.manager.handleKeyDown(keyEvent('ArrowDown')), true,
             'the element boundary at the actual text end is on the final line');
+        assert.equal(f.manager.getFocusedOptionsButton() === block.querySelector('.mdw-toc-options-toggle'), true);
+        assert.equal(f.manager.handleKeyDown(keyEvent('ArrowDown')), true);
         assert.equal(f.manager.getFocusedItem().textContent, 'Target');
     });
 }
@@ -280,6 +302,8 @@ test('element-boundary carets traverse multiple blank BR rows before entering th
     f.caret(paragraph, 3);
     installLineGeometry(f, new Map([[text, Array(text.length).fill(0)]]), breakLines);
     assert.equal(f.manager.handleKeyDown(keyEvent('ArrowDown')), true, 'the final empty row can enter the TOC');
+    assert.equal(f.manager.getFocusedOptionsButton() === block.querySelector('.mdw-toc-options-toggle'), true);
+    assert.equal(f.manager.handleKeyDown(keyEvent('ArrowDown')), true);
     assert.equal(f.manager.getFocusedItem().textContent, 'Target');
 });
 
@@ -309,6 +333,8 @@ test('Down moves through each native blank BR row before entering the neighborin
     const event = keyEvent('ArrowDown');
     assert.equal(f.manager.handleKeyDown(event), true);
     assert.equal(event.defaultPrevented, true);
+    assert.equal(f.manager.getFocusedOptionsButton() === block.querySelector('.mdw-toc-options-toggle'), true);
+    assert.equal(f.manager.handleKeyDown(keyEvent('ArrowDown')), true);
     assert.equal(f.manager.getFocusedItem().textContent, 'Target');
     assert.deepEqual(movements, [['move', 'forward', 'line'], ['move', 'forward', 'line']]);
     assert.deepEqual(Array.from(f.editor.childNodes).filter(node => node !== block).map(node => node.outerHTML), original);
@@ -317,7 +343,7 @@ test('Down moves through each native blank BR row before entering the neighborin
     assert.equal(f.notifications.length, 0);
 });
 
-test('native line movement that crosses the readonly TOC stops on its first item', async () => {
+test('native line movement that crosses the readonly TOC stops on its options button', async () => {
     const f = await fixture('<p id="before"><br><br><br></p><h1>Target</h1><p id="after">After</p>');
     const paragraph = f.editor.querySelector('#before'), after = f.editor.querySelector('#after').firstChild;
     const block = f.manager.createBlock(); f.editor.insertBefore(block, paragraph.nextSibling);
@@ -332,6 +358,8 @@ test('native line movement that crosses the readonly TOC stops on its first item
     const event = keyEvent('ArrowDown');
     assert.equal(f.manager.handleKeyDown(event), true);
     assert.equal(event.defaultPrevented, true);
+    assert.equal(f.manager.getFocusedOptionsButton() === block.querySelector('.mdw-toc-options-toggle'), true);
+    assert.equal(f.manager.handleKeyDown(keyEvent('ArrowDown')), true);
     assert.equal(f.manager.getFocusedItem().textContent, 'Target');
     assert.deepEqual(Array.from(f.editor.childNodes).filter(node => node !== block).map(node => node.outerHTML), original);
     assert.deepEqual(links(block), [['Target', '#target']]);
@@ -760,4 +788,182 @@ test('drag and composition selections are left alone until they finish, and Shif
     dispatch(block, 'click', {shiftKey: true});
     assert.equal(f.range().endContainer, paragraph.firstChild);
     assert.equal(f.range().endOffset, 2);
+});
+
+test('inline TOC defaults to H1-H3 and exposes an options menu to change max heading level per block', async () => {
+    const f = await fixture('<h1>One</h1><h2>Two</h2><h3>Three</h3><h4>Four</h4><h5>Five</h5><h6>Six</h6>');
+    const first = f.insertBlock();
+    const second = f.insertBlock();
+    f.manager.setup();
+
+    assert.deepEqual(links(first), [['One', '#one'], ['Two', '#two'], ['Three', '#three']]);
+    const button = first.querySelector('.mdw-toc-options-toggle');
+    assert.ok(button);
+    assert.equal(button.getAttribute('data-exclude-from-markdown'), 'true');
+    assert.equal(button.getAttribute('contenteditable'), 'false');
+    assert.equal(button.getAttribute('aria-haspopup'), 'listbox');
+    assert.equal(button.getAttribute('aria-expanded'), 'false');
+    assert.equal(button.getAttribute('aria-label'), 'Heading levels: H1–H3');
+
+    const click = target => {
+        const event = f.document.createEvent('MouseEvents');
+        event.initEvent('click', true, true);
+        target.dispatchEvent(event);
+    };
+    click(button);
+    const picker = f.document.body.querySelector('.mdw-toc-level-picker');
+    assert.ok(picker);
+    assert.equal(picker.getAttribute('role'), 'listbox');
+    assert.equal(button.getAttribute('aria-expanded'), 'true');
+    const options = Array.from(picker.querySelectorAll('.mdw-toc-level-option'));
+    assert.deepEqual(options.map(option => option.textContent), ['H1', 'H1–H2', 'H1–H3', 'H1–H4', 'H1–H5', 'H1–H6']);
+    assert.equal(options[2].getAttribute('aria-selected'), 'true');
+
+    // Selecting the same level closes the picker without recording history.
+    click(options[2]);
+    assert.ok(!f.document.body.querySelector('.mdw-toc-level-picker'));
+    assert.equal(f.saved.length, 0);
+    assert.equal(f.notifications.length, 0);
+
+    // Changing level updates only the target block and records one undo step.
+    click(button);
+    click(f.document.body.querySelector('.mdw-toc-level-option[data-toc-max-level="5"]'));
+    assert.ok(!f.document.body.querySelector('.mdw-toc-level-picker'));
+    assert.equal(first.getAttribute('data-mdw-toc-max-level'), '5');
+    assert.equal(button.getAttribute('aria-label'), 'Heading levels: H1–H5');
+    assert.deepEqual(links(first), [['One', '#one'], ['Two', '#two'], ['Three', '#three'], ['Four', '#four'], ['Five', '#five']]);
+    assert.deepEqual(links(second), [['One', '#one'], ['Two', '#two'], ['Three', '#three']]);
+    assert.equal(f.saved.length, 1);
+    assert.equal(f.notifications.length, 1);
+    assert.equal(f.manager.refresh(), false, 'options button and unchanged content must not re-render');
+
+    // Resetting to default 3 removes the attribute.
+    click(button);
+    click(f.document.body.querySelector('.mdw-toc-level-option[data-toc-max-level="3"]'));
+    assert.equal(first.getAttribute('data-mdw-toc-max-level'), null);
+    assert.deepEqual(links(first), [['One', '#one'], ['Two', '#two'], ['Three', '#three']]);
+    assert.equal(f.saved.length, 2);
+});
+
+test('inline TOC options picker supports keyboard navigation, outside click dismissal, and deep-only headings', async () => {
+    const f = await fixture('<h4>Detail</h4><h5>Subdetail</h5>', { isMac: true });
+    const block = f.insertBlock();
+    f.manager.setup();
+    assert.ok(block.querySelector('.mdw-toc-empty'));
+
+    let active = f.editor;
+    Object.defineProperty(f.document, 'activeElement', { configurable: true, get: () => active });
+    const button = block.querySelector('.mdw-toc-options-toggle');
+    Object.defineProperty(button, 'focus', { configurable: true, value: () => { active = button; } });
+    const dispatchKey = (target, key, opts = {}) => {
+        const event = f.document.createEvent('HTMLEvents');
+        event.initEvent('keydown', true, true);
+        Object.assign(event, { key, ctrlKey: false, shiftKey: false, metaKey: false, altKey: false, ...opts });
+        target.dispatchEvent(event);
+        return event;
+    };
+
+    active = button;
+    dispatchKey(button, 'Enter');
+    const picker = f.document.body.querySelector('.mdw-toc-level-picker');
+    assert.ok(picker);
+    const options = Array.from(picker.querySelectorAll('.mdw-toc-level-option'));
+    options.forEach(option => {
+        Object.defineProperty(option, 'focus', { configurable: true, value: () => { active = option; } });
+    });
+    active = options[2]; // H1-H3
+
+    // Move down once to H1-H4 and select with Enter.
+    assert.equal(f.manager.handleCursorMove('down'), true);
+    assert.equal(active === options[3], true);
+    dispatchKey(picker, 'Enter');
+    assert.ok(!f.document.body.querySelector('.mdw-toc-level-picker'));
+    assert.equal(block.getAttribute('data-mdw-toc-max-level'), '4');
+    assert.deepEqual(links(block), [['Detail', '#detail']]);
+
+    // Reopen and dismiss via Escape, then reopen and dismiss via outside mousedown.
+    active = button;
+    dispatchKey(button, ' ');
+    assert.ok(f.document.body.querySelector('.mdw-toc-level-picker'));
+    dispatchKey(f.document.body.querySelector('.mdw-toc-level-picker'), 'Escape');
+    assert.ok(!f.document.body.querySelector('.mdw-toc-level-picker'));
+
+    dispatchKey(button, 'Enter');
+    assert.ok(f.document.body.querySelector('.mdw-toc-level-picker'));
+    const outside = f.document.createEvent('MouseEvents');
+    outside.initEvent('mousedown', true, true);
+    f.editor.querySelector('h4').dispatchEvent(outside);
+    assert.ok(!f.document.body.querySelector('.mdw-toc-level-picker'));
+
+    // Removing the block closes an open picker cleanly.
+    dispatchKey(button, 'Enter');
+    assert.ok(f.document.body.querySelector('.mdw-toc-level-picker'));
+    f.manager.removeBlock(block);
+    assert.ok(!f.document.body.querySelector('.mdw-toc-level-picker'));
+});
+
+test('cursor navigates smoothly across options button, TOC items, and surrounding paragraphs in all directions', async () => {
+    const f = await fixture('<p id="before">Before</p><h1>First</h1><h2>Second</h2><p id="after">After</p>', { isMac: true });
+    const before = f.editor.querySelector('#before');
+    const after = f.editor.querySelector('#after');
+    const block = f.manager.createBlock();
+    f.editor.insertBefore(block, after);
+    const button = block.querySelector('.mdw-toc-options-toggle');
+
+    // From below: Up traverses items, reaches the options button, then exits to the preceding heading.
+    f.caret(after.firstChild, 0);
+    assert.equal(f.manager.handleKeyDown(keyEvent('ArrowUp')), true);
+    assert.equal(f.manager.getFocusedItem().textContent, 'Second');
+    assert.equal(f.manager.handleKeyDown(keyEvent('ArrowUp')), true);
+    assert.equal(f.manager.getFocusedItem().textContent, 'First');
+    assert.equal(f.manager.handleKeyDown(keyEvent('ArrowUp')), true);
+    assert.equal(f.manager.getFocusedOptionsButton() === button, true);
+    assert.equal(f.selection.rangeCount, 0);
+    assert.equal(f.manager.handleKeyDown(keyEvent('ArrowUp')), true);
+    assert.equal(f.manager.getFocusedOptionsButton(), null);
+    assert.equal(f.range().startContainer === f.editor.querySelector('h2'), true);
+
+    // Host cursorMove commands traverse the same path: button -> First -> Second -> After, and back.
+    f.manager.focusOptionsButton(block);
+    assert.equal(f.manager.handleCursorMove('down'), true);
+    assert.equal(f.manager.getFocusedItem().textContent, 'First');
+    assert.equal(f.manager.handleCursorMove('left'), true);
+    assert.equal(f.manager.getFocusedOptionsButton() === button, true);
+    assert.equal(f.manager.handleCursorMove('right'), true);
+    assert.equal(f.manager.getFocusedItem().textContent, 'First');
+    assert.equal(f.manager.handleCursorMove('right'), true);
+    assert.equal(f.manager.getFocusedItem().textContent, 'Second');
+    assert.equal(f.manager.handleCursorMove('down'), true);
+    assert.equal(f.range().startContainer === after, true);
+
+    // Backspace/Escape on the focused options button selects the whole block without modifying it;
+    // modified shortcuts like Ctrl+Z are left unhandled for the editor.
+    f.manager.focusOptionsButton(block);
+    const shortcut = keyEvent('z', { ctrlKey: true });
+    assert.equal(f.manager.handleKeyDown(shortcut), false);
+    assert.equal(shortcut.defaultPrevented, false);
+    assert.equal(f.manager.handleKeyDown(keyEvent('Backspace')), true);
+    assert.equal(f.manager.getSelectedBlock() === block, true);
+    assert.equal(f.saved.length, 0);
+    assert.equal(f.notifications.length, 0);
+
+    // On an empty TOC, vertical navigation enters the options button from either side and exits cleanly.
+    const emptyFix = await fixture('<p id="before">Before</p><p id="after">After</p>');
+    const emptyBlock = emptyFix.manager.createBlock();
+    const emptyBefore = emptyFix.editor.querySelector('#before');
+    const emptyAfter = emptyFix.editor.querySelector('#after');
+    emptyFix.editor.insertBefore(emptyBlock, emptyAfter);
+    const emptyButton = emptyBlock.querySelector('.mdw-toc-options-toggle');
+
+    emptyFix.caret(emptyBefore.firstChild, emptyBefore.firstChild.length);
+    assert.equal(emptyFix.manager.handleKeyDown(keyEvent('ArrowDown')), true);
+    assert.equal(emptyFix.manager.getFocusedOptionsButton() === emptyButton, true);
+    assert.equal(emptyFix.manager.handleKeyDown(keyEvent('ArrowDown')), true);
+    assert.equal(emptyFix.range().startContainer === emptyAfter, true);
+
+    emptyFix.caret(emptyAfter.firstChild, 0);
+    assert.equal(emptyFix.manager.handleKeyDown(keyEvent('ArrowUp')), true);
+    assert.equal(emptyFix.manager.getFocusedOptionsButton() === emptyButton, true);
+    assert.equal(emptyFix.manager.handleKeyDown(keyEvent('ArrowUp')), true);
+    assert.equal(emptyFix.range().startContainer === emptyBefore, true);
 });

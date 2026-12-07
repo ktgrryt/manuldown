@@ -4,7 +4,7 @@ import { getNonce } from '../utils/getNonce';
 import { closingBracket } from '../utils/markdownImagePaths';
 import { MAX_EDITABLE_FOOTNOTE_DEPTH, numberFootnotes, parseFootnoteDefinition } from './Footnotes';
 import { MarkdownSourceBlock } from './MarkdownSource';
-import { emptyMarkdownTocHtml, markdownTocRanges, matchMarkdownTocBlock, renderMarkdownTocs } from './MarkdownToc';
+import { emptyMarkdownTocHtml, markdownTocRanges, parseMarkdownTocBlock, renderMarkdownTocs } from './MarkdownToc';
 import { calloutRanges, parseCallout, renderCallout, unsupportedCalloutSource } from './Callouts';
 import { boundedBlockquote, markdownNesting, MAX_CALLOUT_DEPTH, MAX_QUOTE_DEPTH, withMarkdownNesting } from './MarkdownNesting';
 import { matchTableHeaderCommentPrefix, renderConfiguredTableHtml, TableHeaderConfig } from './TableHeaders';
@@ -163,10 +163,10 @@ marked.use({
             name: 'markdownToc',
             level: 'block',
             tokenizer(source: string) {
-                const raw = matchMarkdownTocBlock(source);
-                return raw ? { type: 'markdownToc', raw } : undefined;
+                const parsed = parseMarkdownTocBlock(source);
+                return parsed ? { type: 'markdownToc', raw: parsed.raw, maxLevel: parsed.maxLevel } : undefined;
             },
-            renderer() { return emptyMarkdownTocHtml(); }
+            renderer(token: any) { return emptyMarkdownTocHtml(token.maxLevel); }
         },
         {
             name: 'manuldownTable',
@@ -1431,7 +1431,9 @@ export class MarkdownDocument {
                 let restoredHtml = html;
                 for (const block of protectedBlocks) {
                     const escapedMarker = block.marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                    const opaqueHtml = block.kind === 'toc' ? emptyMarkdownTocHtml() : block.kind === 'footnote-definition'
+                    const opaqueHtml = block.kind === 'toc'
+                        ? emptyMarkdownTocHtml(parseMarkdownTocBlock(block.source)?.maxLevel)
+                        : block.kind === 'footnote-definition'
                         ? this.renderFootnoteDefinition(block.source)
                         : block.kind === 'callout' ? this.renderCalloutBlock(block.source)
                         : block.kind === 'front-matter' ? renderFrontMatter(block.source)

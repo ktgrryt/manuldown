@@ -44,6 +44,12 @@ function fingerprint(node: any): string {
         (node.textContent === '' || node.textContent === '…') && !node.children.length) {
         return '';
     }
+    if (tag === 'BUTTON' && node.classList.contains('mdw-toc-options-toggle') &&
+        node.parentElement?.getAttribute('data-mdw-toc') === 'true' &&
+        node.getAttribute('data-exclude-from-markdown') === 'true' && node.getAttribute('contenteditable') === 'false' &&
+        node.textContent === '' && !node.children.length) {
+        return '';
+    }
     if (node.hasAttribute('data-mdw-footnote-backref') && node.closest('[data-mdw-footnote-definition]')) {
         return '';
     }
@@ -63,6 +69,7 @@ function fingerprint(node: any): string {
         'data-mdw-math-delimiter', 'data-mdw-front-matter', 'data-mdw-front-matter-close',
         'data-mdw-callout', 'data-mdw-callout-format',
         'data-mdw-callout-type', 'data-mdw-callout-header', 'data-mdw-callout-footer',
+        'data-mdw-toc', 'data-mdw-toc-max-level',
         'data-mdw-header-row', 'data-mdw-header-col'];
     const values = attributes.map(name => {
         let value = node.getAttribute(name);

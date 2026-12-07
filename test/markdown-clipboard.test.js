@@ -189,10 +189,13 @@ function clipboardPasteFixture({ editor, document, window, range, copy, calloutM
         codeBlockManager: { addCodeBlockControls() {} },
         inlineTocManager: {
             refresh() {},
-            createBlock() {
+            createBlock(options = {}) {
                 const block = document.createElement('div');
                 block.setAttribute('data-mdw-toc', 'true');
                 block.setAttribute('contenteditable', 'false');
+                if (options?.maxLevel && /^[1-6]$/.test(String(options.maxLevel)) && String(options.maxLevel) !== '3') {
+                    block.setAttribute('data-mdw-toc-max-level', String(options.maxLevel));
+                }
                 return block;
             },
         },
@@ -1115,7 +1118,7 @@ test('copying a file-backed image with an embedded display source reuses its Mar
 });
 
 test('a trusted local copy preserves a live TOC as one noneditable object', async () => {
-    await withFixture('<div data-mdw-toc="true" contenteditable="false"><ul><li><a href="#one">One</a></li></ul></div>', f => {
+    await withFixture('<div data-mdw-toc="true" contenteditable="false" data-mdw-toc-max-level="5"><ul><li><a href="#one">One</a></li></ul></div>', f => {
         const clipboard = clipboardPasteFixture(f);
         assert.equal(clipboard.copy().defaultPrevented, true);
         f.editor.innerHTML = '<p><br></p>';
@@ -1123,6 +1126,7 @@ test('a trusted local copy preserves a live TOC as one noneditable object', asyn
         const block = f.editor.querySelector('[data-mdw-toc="true"]');
         assert.ok(block);
         assert.equal(block.getAttribute('contenteditable'), 'false');
+        assert.equal(block.getAttribute('data-mdw-toc-max-level'), '5');
         assert.equal(f.editor.querySelectorAll('[data-mdw-toc]').length, 1);
     });
 });

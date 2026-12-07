@@ -124,17 +124,38 @@ export function getMarkdownHeadingLinkSuggestions(headings, value = '', limit = 
     }).slice(0, limit);
 }
 
-export function createMarkdownTableOfContents(headings, ownerDocument) {
+export const DEFAULT_INLINE_TOC_MAX_LEVEL = 3;
+export const MIN_INLINE_TOC_MAX_LEVEL = 1;
+export const MAX_INLINE_TOC_MAX_LEVEL = 6;
+
+export function normalizeInlineTocMaxLevel(value) {
+    if (
+        typeof value === 'number' &&
+        Number.isInteger(value) &&
+        value >= MIN_INLINE_TOC_MAX_LEVEL &&
+        value <= MAX_INLINE_TOC_MAX_LEVEL
+    ) {
+        return value;
+    }
+    if (typeof value === 'string' && /^[1-6]$/.test(value.trim())) {
+        return Number(value.trim());
+    }
+    return DEFAULT_INLINE_TOC_MAX_LEVEL;
+}
+
+export function createMarkdownTableOfContents(headings, ownerDocument, options = {}) {
     const items = Array.from(headings || []).filter(isDocumentHeading);
     assignStableHeadingIds(items);
+    const maxLevel = normalizeInlineTocMaxLevel(options?.maxLevel);
     const list = ownerDocument.createElement('ul');
     const ancestors = [];
     for (const heading of items) {
         if (!/^H[1-6]$/.test(heading?.tagName || '')) continue;
+        const level = Number(heading.tagName.slice(1));
+        if (level > maxLevel) continue;
         const text = String(heading.textContent || '').replace(/\s+/g, ' ').trim();
         if (!text) continue;
         const headingId = getDocumentHeadingId(heading);
-        const level = Number(heading.tagName.slice(1));
         while (ancestors.length && ancestors[ancestors.length - 1].level >= level) {
             ancestors.pop();
         }

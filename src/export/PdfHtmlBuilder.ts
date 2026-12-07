@@ -12,7 +12,10 @@ function sourceSignature(node: any): string {
     if (node.nodeType === 3) { return JSON.stringify(node.nodeValue.replace(/\s+/g, ' ')); }
     if (node.nodeType !== 1) { return ''; }
     if (node.hasAttribute('data-mdw-caret-anchor') || node.hasAttribute('data-mdw-image-hardbreak-placeholder')) { return ''; }
-    for (const key of ['data-mdw-toc', 'data-mdw-footnote-definition', 'data-mdw-footnote-ref']) {
+    if (node.hasAttribute('data-mdw-toc')) {
+        return `data-mdw-toc:${node.getAttribute('data-mdw-toc')}:${node.getAttribute('data-mdw-toc-max-level') || ''}`;
+    }
+    for (const key of ['data-mdw-footnote-definition', 'data-mdw-footnote-ref']) {
         if (node.hasAttribute(key)) { return `${key}:${node.getAttribute(key)}`; }
     }
     const attributes = ['src', 'href', 'alt', 'data-mdw-math', 'data-mdw-opaque-kind', 'data-mdw-front-matter', 'data-mdw-header-row', 'data-mdw-header-col'];

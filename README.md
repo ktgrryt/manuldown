@@ -137,7 +137,7 @@ Select a range of cells, a row, or a column to apply toolbar formatting across t
 
 Open ManulDown settings via **… → Settings** in the toolbar or `/settings`. See VSCode Settings for all options and defaults.
 
-- **Display & editing**: Default editor (`manulDown.openByDefault`), toolbar layout (`manulDown.toolbar.items`), automatic table of contents (`manulDown.toc.enabled`), front matter folding (`manulDown.frontMatter.collapsedByDefault`), default callout dialect (`manulDown.callout.defaultService`), and list style (`manulDown.list.*`)
+- **Display & editing**: Default editor (`manulDown.openByDefault`), toolbar layout (`manulDown.toolbar.items`), automatic table of contents (`manulDown.toc.*`), front matter folding (`manulDown.frontMatter.collapsedByDefault`), default callout dialect (`manulDown.callout.defaultService`), and list style (`manulDown.list.*`)
 - **Files & export**: Image folder and document-move tracking (`manulDown.images.*`), transcription model and auto-save (`manulDown.transcription.*`), and Chrome/Edge executable path for PDF/Word rendering (`manulDown.pdf.browserPath`)
 - **Security (user settings only)**: Remote image display/import (`manulDown.security.allowRemoteImages` / `allowRemoteImageImport`) and out-of-workspace file links (`manulDown.security.allowFileLinks`) are disabled by default. Enable them only for Markdown you trust.
 

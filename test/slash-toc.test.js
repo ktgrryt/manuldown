@@ -7,11 +7,11 @@ const domino = require('@mixmark-io/domino');
 const source = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', 'MarkdownHeadingSlug.js'), 'utf8');
 const modulePromise = import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
-async function createToc(html) {
+async function createToc(html, options = {}) {
     const { createMarkdownTableOfContents } = await modulePromise;
     const document = domino.createWindow(`<div id="editor">${html}</div>`).document;
     const headings = document.querySelectorAll('h1, h2, h3, h4, h5, h6');
-    return { headings: Array.from(headings), toc: createMarkdownTableOfContents(headings, document) };
+    return { headings: Array.from(headings), toc: createMarkdownTableOfContents(headings, document, options) };
 }
 
 function hierarchy(list) {
@@ -21,8 +21,20 @@ function hierarchy(list) {
     }));
 }
 
-test('/toc preserves heading order and nesting, including skipped levels', async () => {
-    const { toc } = await createToc('<h2>First</h2><h4>Child</h4><h5>Deep</h5><h3>Sibling</h3><h2>Second</h2><h1>Last</h1>');
+test('/toc defaults to heading levels H1 through H3 while keeping stable IDs for deeper headings', async () => {
+    const { headings, toc } = await createToc('<h1>One</h1><h2>Two</h2><h3>Three</h3><h4>Four</h4><h5>Five</h5><h6>Six</h6><h4>Four</h4>');
+    assert.deepEqual(hierarchy(toc), [
+        { text: 'One', children: [
+            { text: 'Two', children: [{ text: 'Three', children: [] }] }
+        ] }
+    ]);
+    assert.equal(headings[3].getAttribute('data-mdw-heading-id'), 'four');
+    assert.equal(headings[6].getAttribute('data-mdw-heading-id'), 'four-1');
+    assert.equal((await createToc('<h4>Deep only</h4>')).toc, null);
+});
+
+test('/toc preserves heading order and nesting, including skipped levels, up to the chosen maxLevel', async () => {
+    const { toc } = await createToc('<h2>First</h2><h4>Child</h4><h5>Deep</h5><h3>Sibling</h3><h2>Second</h2><h1>Last</h1>', { maxLevel: 6 });
     assert.deepEqual(hierarchy(toc), [
         { text: 'First', children: [
             { text: 'Child', children: [{ text: 'Deep', children: [] }] },
@@ -30,6 +42,14 @@ test('/toc preserves heading order and nesting, including skipped levels', async
         ] },
         { text: 'Second', children: [] },
         { text: 'Last', children: [] }
+    ]);
+
+    const { toc: h1Only } = await createToc('<h1>One</h1><h2>Two</h2><h3>Three</h3>', { maxLevel: 1 });
+    assert.deepEqual(hierarchy(h1Only), [{ text: 'One', children: [] }]);
+
+    const { toc: fallback } = await createToc('<h1>One</h1><h2>Two</h2><h3>Three</h3><h4>Four</h4>', { maxLevel: 99 });
+    assert.deepEqual(hierarchy(fallback), [
+        { text: 'One', children: [{ text: 'Two', children: [{ text: 'Three', children: [] }] }] }
     ]);
 });
 

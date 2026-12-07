@@ -208,6 +208,54 @@ test('live TOCs inside footnotes retain definition indentation and reopen as obj
     }
 });
 
+test('live TOCs default to H1-H3 and round-trip explicit max-level attributes per block', () => {
+    const provider = new MarkdownEditorProvider({});
+    const headings = '# H1\n\n## H2\n\n### H3\n\n#### H4\n\n##### H5\n\n###### H6\n';
+    const source = [
+        '<!-- manuldown:toc -->',
+        '- [Old](#old)',
+        '',
+        '<!-- /manuldown:toc -->',
+        '',
+        '<!-- manuldown:toc max-level="2" -->',
+        '- [Old](#old)',
+        '',
+        '<!-- /manuldown:toc -->',
+        '',
+        '<!-- manuldown:toc max-level="5" -->',
+        '- [Old](#old)',
+        '',
+        '<!-- /manuldown:toc -->',
+        '',
+        headings
+    ].join('\n');
+
+    const converted = convert(source);
+    assert.match(converted.markdown, /<!-- manuldown:toc -->\n- \[H1\]\(#h1\)\n  - \[H2\]\(#h2\)\n    - \[H3\]\(#h3\)\n\n<!-- \/manuldown:toc -->/);
+    assert.match(converted.markdown, /<!-- manuldown:toc max-level="2" -->\n- \[H1\]\(#h1\)\n  - \[H2\]\(#h2\)\n\n<!-- \/manuldown:toc -->/);
+    assert.match(converted.markdown, /<!-- manuldown:toc max-level="5" -->\n- \[H1\]\(#h1\)\n  - \[H2\]\(#h2\)\n    - \[H3\]\(#h3\)\n      - \[H4\]\(#h4\)\n        - \[H5\]\(#h5\)\n\n<!-- \/manuldown:toc -->/);
+    assert.doesNotMatch(converted.markdown, /\[H6\]/);
+    assert.equal(convert(converted.markdown).markdown, converted.markdown);
+
+    // Webview options button markup must not leak into saved Markdown or clipboard Markdown.
+    const tocFragmentWithButton = '<div class="mdw-toc-block" data-mdw-toc="true" contenteditable="false" data-mdw-toc-max-level="4">' +
+        '<button type="button" class="mdw-toc-options-toggle" contenteditable="false" data-exclude-from-markdown="true"></button>' +
+        '<ul><li><a href="#h1">H1</a></li></ul></div>';
+    const saved = provider.htmlToMarkdown(`${tocFragmentWithButton}<h1>H1</h1><h4>H4</h4><h5>H5</h5>`, createTextDocument(''));
+    assert.match(saved, /<!-- manuldown:toc max-level="4" -->\n- \[H1\]\(#h1\)\n  - \[H4\]\(#h4\)\n\n<!-- \/manuldown:toc -->/);
+    const clipboard = provider.htmlToClipboardMarkdown(tocFragmentWithButton, createTextDocument(''));
+    assert.equal(clipboard, '* [H1](#h1)');
+
+    // Invalid TOC attributes are not treated as live TOC blocks.
+    for (const invalid of [
+        '<!-- manuldown:toc max-level="7" -->\n- [H1](#h1)\n<!-- /manuldown:toc -->\n\n# H1\n',
+        '<!-- manuldown:toc unknown="2" -->\n- [H1](#h1)\n<!-- /manuldown:toc -->\n\n# H1\n',
+    ]) {
+        const result = convert(invalid);
+        assert.doesNotMatch(result.html, /data-mdw-toc="true"/);
+    }
+});
+
 test('empty external tables cannot block saving the rest of the document', () => {
     const provider = new MarkdownEditorProvider({});
     for (const table of ['<table></table>', '<table><colgroup><col></colgroup></table>']) {

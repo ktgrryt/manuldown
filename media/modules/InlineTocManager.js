@@ -1,8 +1,23 @@
 // @ts-nocheck
-import { createMarkdownTableOfContents } from './MarkdownHeadingSlug.js';
+import {
+    createMarkdownTableOfContents,
+    DEFAULT_INLINE_TOC_MAX_LEVEL,
+    normalizeInlineTocMaxLevel
+} from './MarkdownHeadingSlug.js';
 
 const TOC_SELECTOR = '[data-mdw-toc="true"]';
+const TOC_MAX_LEVEL_ATTR = 'data-mdw-toc-max-level';
+const TOC_OPTIONS_BUTTON_CLASS = 'mdw-toc-options-toggle';
+const TOC_LEVEL_OPTIONS = [
+    { value: 1, label: 'H1' },
+    { value: 2, label: 'H1–H2' },
+    { value: 3, label: 'H1–H3' },
+    { value: 4, label: 'H1–H4' },
+    { value: 5, label: 'H1–H5' },
+    { value: 6, label: 'H1–H6' },
+];
 const isEmptyText = value => /^[\s\u200b\u2060\ufeff]*$/.test(value || '');
+const childElements = node => Array.from(node?.childNodes || []).filter(child => child.nodeType === 1);
 
 /** A generated, indivisible table of contents inside the editable document. */
 export class InlineTocManager {
@@ -11,11 +26,20 @@ export class InlineTocManager {
         this.beforeChange = options.beforeChange || (() => {});
         this.onChange = options.onChange || (() => {});
         this.onNavigate = options.onNavigate || null;
+        this.isComposing = options.isComposing || (() => false);
         this.getCaretRect = options.getCaretRect || (range => range.getBoundingClientRect?.());
         this.isMac = !!options.isMac;
+        this.shouldSuppressKeydownNav = typeof options.shouldSuppressKeydownNav === 'function'
+            ? options.shouldSuppressKeydownNav : null;
+        this.recordCtrlNavHandled = typeof options.recordCtrlNavHandled === 'function'
+            ? options.recordCtrlNavHandled : null;
         this.initialized = false;
         this.pointerSelecting = false;
         this.composing = false;
+        this.levelPicker = null;
+        this.pickerBlock = null;
+        this.pickerIndex = 0;
+        this.pickerMoveOption = null;
     }
 
     get document() { return this.editor.ownerDocument; }
@@ -31,6 +55,287 @@ export class InlineTocManager {
         const element = node?.nodeType === 1 ? node : node?.parentElement;
         const link = element?.closest?.('a[href]');
         return link && this.getBlock(link) ? link : null;
+    }
+
+    getOptionsButton(node) {
+        const element = node?.nodeType === 1 ? node : node?.parentElement;
+        const button = element?.closest?.(`.${TOC_OPTIONS_BUTTON_CLASS}`);
+        return button && this.getBlock(button) ? button : null;
+    }
+
+    getFocusedOptionsButton() {
+        const button = this.document.activeElement;
+        return button?.classList?.contains(TOC_OPTIONS_BUTTON_CLASS) && this.editor.contains(button) ? button : null;
+    }
+
+    getMaxLevel(block) {
+        return normalizeInlineTocMaxLevel(block?.getAttribute?.(TOC_MAX_LEVEL_ATTR));
+    }
+
+    getMaxLevelLabel(level) {
+        const normalized = normalizeInlineTocMaxLevel(level);
+        return TOC_LEVEL_OPTIONS.find(option => option.value === normalized)?.label || 'H1–H3';
+    }
+
+    setBlockMaxLevelAttribute(block, maxLevel) {
+        const normalized = normalizeInlineTocMaxLevel(maxLevel);
+        if (normalized === DEFAULT_INLINE_TOC_MAX_LEVEL) {
+            if (block.hasAttribute?.(TOC_MAX_LEVEL_ATTR)) block.removeAttribute(TOC_MAX_LEVEL_ATTR);
+        } else if (block.getAttribute?.(TOC_MAX_LEVEL_ATTR) !== String(normalized)) {
+            block.setAttribute(TOC_MAX_LEVEL_ATTR, String(normalized));
+        }
+    }
+
+    ensureOptionsButton(block) {
+        let button = childElements(block).find(child => child.classList?.contains(TOC_OPTIONS_BUTTON_CLASS));
+        if (!button) {
+            button = this.document.createElement('button');
+            button.type = 'button';
+            button.className = TOC_OPTIONS_BUTTON_CLASS;
+            button.setAttribute('contenteditable', 'false');
+            button.setAttribute('data-exclude-from-markdown', 'true');
+            button.setAttribute('aria-haspopup', 'listbox');
+            block.insertBefore(button, block.firstChild);
+        }
+        if (button.textContent) button.textContent = '';
+        const description = `Heading levels: ${this.getMaxLevelLabel(this.getMaxLevel(block))}`;
+        if (button.title !== description) button.title = description;
+        if (button.getAttribute('aria-label') !== description) button.setAttribute('aria-label', description);
+        const expanded = this.levelPicker && this.pickerBlock === block ? 'true' : 'false';
+        if (button.getAttribute('aria-expanded') !== expanded) button.setAttribute('aria-expanded', expanded);
+        return button;
+    }
+
+    focusOptionsButton(block) {
+        if (!block || !this.editor.contains(block)) return false;
+        const button = this.ensureOptionsButton(block);
+        button.focus?.({ preventScroll: true });
+        this.window.getSelection?.()?.removeAllRanges();
+        this.syncSelection();
+        button.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        return true;
+    }
+
+    getNavDirection(event) {
+        if (!event || event.shiftKey || event.metaKey || event.altKey) return null;
+        if (!event.ctrlKey) {
+            return {
+                ArrowUp: { navDirection: 'up', isCtrlNav: false },
+                ArrowDown: { navDirection: 'down', isCtrlNav: false },
+                ArrowLeft: { navDirection: 'left', isCtrlNav: false },
+                ArrowRight: { navDirection: 'right', isCtrlNav: false },
+            }[event.key] || null;
+        }
+        if (!this.isMac) return null;
+        const key = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+        const code = typeof event.code === 'string' ? event.code.toLowerCase() : '';
+        const keyCode = typeof event.keyCode === 'number' ? event.keyCode
+            : (typeof event.which === 'number' ? event.which : null);
+        if (key === 'p' || code === 'keyp' || keyCode === 80) return { navDirection: 'up', isCtrlNav: true };
+        if (key === 'n' || code === 'keyn' || keyCode === 78) return { navDirection: 'down', isCtrlNav: true };
+        if (key === 'b' || code === 'keyb' || keyCode === 66) return { navDirection: 'left', isCtrlNav: true };
+        if (key === 'f' || code === 'keyf' || keyCode === 70) return { navDirection: 'right', isCtrlNav: true };
+        return null;
+    }
+
+    handleCursorMove(direction) {
+        if (this.levelPicker) {
+            if (direction === 'up' || direction === 'down') {
+                this.pickerMoveOption?.(direction === 'down' ? 1 : -1);
+            }
+            return true;
+        }
+        const button = this.getFocusedOptionsButton();
+        if (button) {
+            const block = this.getBlock(button);
+            if (!block) return false;
+            if (direction === 'up' || direction === 'left') {
+                this.placeBeside(block, true);
+            } else if (direction === 'down' || direction === 'right') {
+                if (!this.focusItem(block, 0)) this.placeBeside(block, false);
+            }
+            return true;
+        }
+        const item = this.getFocusedItem();
+        if (item) {
+            if (direction === 'up' || direction === 'left') {
+                this.moveItem(item, -1);
+            } else if (direction === 'down' || direction === 'right') {
+                this.moveItem(item, 1);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    handleOptionsButtonKeyDown(button, event, { stopImmediate = false } = {}) {
+        const block = this.getBlock(button);
+        if (!block) return false;
+        const key = String(event.key || '').toLowerCase();
+        const control = event.ctrlKey && this.isMac;
+        const nav = this.getNavDirection(event);
+        if (nav) {
+            if (nav.isCtrlNav && this.shouldSuppressKeydownNav?.(nav.navDirection)) {
+                event.preventDefault();
+                if (stopImmediate) event.stopImmediatePropagation();
+                else event.stopPropagation();
+                return true;
+            }
+            const moved = (nav.navDirection === 'up' || nav.navDirection === 'left')
+                ? this.placeBeside(block, true)
+                : (this.focusItem(block, 0) || this.placeBeside(block, false));
+            if (moved) {
+                event.preventDefault();
+                if (nav.isCtrlNav) this.recordCtrlNavHandled?.(nav.navDirection, false);
+            }
+            if (stopImmediate) event.stopImmediatePropagation();
+            else if (moved) event.stopPropagation();
+            return moved;
+        }
+        if (event.ctrlKey && !(control && key === 'h')) return false;
+        let handled = false;
+        if (!event.shiftKey && !event.ctrlKey && (event.key === 'Enter' || event.key === ' ')) {
+            handled = this.openLevelPicker(block);
+        } else if (!event.shiftKey && (['Backspace', 'Delete', 'Escape'].includes(event.key) || (control && key === 'h'))) {
+            handled = this.select(block);
+        } else if (event.key === 'Tab' && !event.ctrlKey) {
+            handled = event.shiftKey
+                ? this.placeBeside(block, true)
+                : (this.focusItem(block, 0) || this.placeBeside(block, false));
+        } else if (event.key === 'Home' && !event.ctrlKey) {
+            handled = this.focusOptionsButton(block);
+        } else if (event.key === 'End' && !event.ctrlKey) {
+            handled = this.focusItem(block, Number.MAX_SAFE_INTEGER) || this.focusOptionsButton(block);
+        } else if (!event.ctrlKey) {
+            handled = true;
+        }
+        if (handled) {
+            event.preventDefault();
+            if (stopImmediate) event.stopImmediatePropagation();
+            else event.stopPropagation();
+        }
+        return handled;
+    }
+
+    changeMaxLevel(block, nextLevel) {
+        if (!block || !this.editor.contains(block) || this.composing || this.isComposing()) return false;
+        const normalized = normalizeInlineTocMaxLevel(nextLevel);
+        if (this.getMaxLevel(block) === normalized) return false;
+        this.beforeChange();
+        this.setBlockMaxLevelAttribute(block, normalized);
+        this.renderBlock(block, this.getHeadings());
+        this.onChange();
+        return true;
+    }
+
+    openLevelPicker(block) {
+        if (!block || !this.editor.contains(block) || this.composing || this.isComposing()) return false;
+        if (!this.focusOptionsButton(block)) return false;
+        this.closeLevelPicker(false);
+        const currentLevel = this.getMaxLevel(block);
+        const picker = this.document.createElement('div');
+        picker.className = 'mdw-toc-level-picker';
+        picker.setAttribute('role', 'listbox');
+        picker.setAttribute('aria-label', 'Table of contents heading level');
+        this.levelPicker = picker;
+        this.pickerBlock = block;
+        const choose = value => {
+            this.changeMaxLevel(block, value);
+            this.closeLevelPicker(true);
+        };
+        this.pickerIndex = Math.max(0, TOC_LEVEL_OPTIONS.findIndex(option => option.value === currentLevel));
+        const activateOption = (index, focus = false) => {
+            this.pickerIndex = index;
+            const optionList = childElements(picker);
+            optionList.forEach((option, position) => option.classList.toggle('active', position === index));
+            if (focus && this.document.activeElement !== optionList[index]) optionList[index]?.focus?.();
+        };
+        TOC_LEVEL_OPTIONS.forEach(({ value, label }, index) => {
+            const option = this.document.createElement('button');
+            option.type = 'button';
+            option.className = 'mdw-toc-level-option';
+            option.textContent = label;
+            option.setAttribute('role', 'option');
+            option.setAttribute('data-toc-max-level', String(value));
+            option.setAttribute('aria-selected', value === currentLevel ? 'true' : 'false');
+            option.addEventListener('mousedown', event => event.preventDefault());
+            option.addEventListener('click', event => { event.preventDefault(); choose(value); });
+            option.addEventListener('focus', () => activateOption(index));
+            option.addEventListener('mouseenter', () => activateOption(index, true));
+            option.addEventListener('mousemove', () => activateOption(index, true));
+            picker.appendChild(option);
+        });
+        this.pickerMoveOption = (delta) => {
+            const options = childElements(picker);
+            if (!options.length) return;
+            const focused = options.indexOf(this.document.activeElement);
+            const current = focused < 0 ? this.pickerIndex : focused;
+            const index = (Math.max(0, current) + delta + options.length) % options.length;
+            activateOption(index, true);
+        };
+        picker.addEventListener('keydown', event => {
+            if (event.isComposing || event.keyCode === 229) return;
+            const options = childElements(picker);
+            const focused = options.indexOf(this.document.activeElement);
+            const current = focused < 0 ? this.pickerIndex : focused;
+            const nav = this.getNavDirection(event);
+            if (event.key === 'Escape') {
+                event.preventDefault(); event.stopPropagation();
+                this.closeLevelPicker(true);
+            } else if (nav && (nav.navDirection === 'up' || nav.navDirection === 'down')) {
+                event.preventDefault(); event.stopPropagation();
+                if (nav.isCtrlNav && this.shouldSuppressKeydownNav?.(nav.navDirection)) return;
+                this.pickerMoveOption(nav.navDirection === 'down' ? 1 : -1);
+                if (nav.isCtrlNav) this.recordCtrlNavHandled?.(nav.navDirection, false);
+            } else if (nav && nav.isCtrlNav) {
+                event.preventDefault(); event.stopPropagation();
+                this.recordCtrlNavHandled?.(nav.navDirection, false);
+            } else if (event.key === 'Home' || event.key === 'End') {
+                event.preventDefault(); event.stopPropagation();
+                activateOption(event.key === 'Home' ? 0 : options.length - 1, true);
+            } else if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault(); event.stopPropagation();
+                const option = options[Math.max(0, current)];
+                if (option) choose(Number(option.getAttribute('data-toc-max-level')));
+            } else if (event.key === 'Tab') {
+                event.preventDefault(); event.stopPropagation();
+                this.closeLevelPicker(false);
+                if (event.shiftKey) this.focusOptionsButton(block);
+                else if (!this.focusItem(block, 0)) this.placeBeside(block, false);
+            }
+        });
+        this.document.body.appendChild(picker);
+        const anchor = this.ensureOptionsButton(block);
+        const rect = anchor?.getBoundingClientRect?.();
+        const view = this.document.defaultView;
+        if (rect) {
+            const viewportWidth = view.innerWidth || 800;
+            const viewportHeight = view.innerHeight || 600;
+            const measured = picker.getBoundingClientRect?.();
+            const width = measured?.width || 120;
+            const height = measured?.height || Math.min(220, TOC_LEVEL_OPTIONS.length * 28 + 10);
+            const below = rect.bottom + 4;
+            const top = below + height <= viewportHeight - 8 ? below : rect.top - height - 4;
+            picker.style.left = `${Math.max(8, Math.min(rect.right - width, viewportWidth - width - 8))}px`;
+            picker.style.top = `${Math.max(8, Math.min(top, viewportHeight - height - 8))}px`;
+        }
+        this.ensureOptionsButton(block);
+        activateOption(this.pickerIndex, true);
+        return true;
+    }
+
+    closeLevelPicker(restoreFocus = true) {
+        if (!this.levelPicker) return false;
+        const block = this.pickerBlock;
+        this.levelPicker.remove();
+        this.levelPicker = null;
+        this.pickerBlock = null;
+        this.pickerMoveOption = null;
+        if (block && this.editor.contains(block)) {
+            this.ensureOptionsButton(block);
+            if (restoreFocus) this.focusOptionsButton(block);
+        }
+        return true;
     }
 
     getFocusedItem() {
@@ -95,13 +400,17 @@ export class InlineTocManager {
         const block = this.getBlock(item);
         const items = Array.from(block.querySelectorAll('a[href]'));
         const index = items.indexOf(item) + step;
-        return index < 0 || index >= items.length
-            ? this.placeBeside(block, index < 0) : this.focusItem(block, index);
+        if (index < 0) return this.focusOptionsButton(block);
+        if (index >= items.length) return this.placeBeside(block, false);
+        return this.focusItem(block, index);
     }
 
-    createBlock() {
+    createBlock(options = {}) {
         const block = this.document.createElement('div');
         this.prepareBlock(block);
+        if (Object.prototype.hasOwnProperty.call(options || {}, 'maxLevel')) {
+            this.setBlockMaxLevelAttribute(block, options.maxLevel);
+        }
         this.renderBlock(block, this.getHeadings());
         return block;
     }
@@ -123,23 +432,32 @@ export class InlineTocManager {
     }
 
     renderBlock(block, headings) {
+        const button = this.ensureOptionsButton(block);
         const activeItem = this.getFocusedItem();
         const activeIndex = activeItem && block.contains(activeItem)
             ? Array.from(block.querySelectorAll('a[href]')).indexOf(activeItem) : -1;
         const activeHref = activeIndex >= 0 ? activeItem.getAttribute('href') : null;
-        let contents = createMarkdownTableOfContents(headings, this.document);
+        const maxLevel = this.getMaxLevel(block);
+        let contents = createMarkdownTableOfContents(headings, this.document, { maxLevel });
         if (!contents) {
             contents = this.document.createElement('p');
             contents.className = 'mdw-toc-empty';
             contents.textContent = 'No headings yet';
         }
         Array.from(contents.querySelectorAll('a[href]')).forEach(item => item.setAttribute('tabindex', '-1'));
-        const comparable = block.cloneNode(true);
+        const comparable = this.document.createElement('div');
+        for (const child of Array.from(block.childNodes)) {
+            if (child === button) continue;
+            comparable.appendChild(child.cloneNode(true));
+        }
         Array.from(comparable.querySelectorAll('a[href]')).forEach(item => item.setAttribute('tabindex', '-1'));
         if (comparable.innerHTML === contents.outerHTML) return false;
         // The selection stays on the object's outer boundaries; replacing its
         // derived list does not change the caret or create an undo step.
-        block.innerHTML = contents.outerHTML;
+        for (const child of Array.from(block.childNodes)) {
+            if (child !== button) child.remove();
+        }
+        block.appendChild(contents);
         if (activeIndex >= 0) {
             const nextIndex = Array.from(block.querySelectorAll('a[href]'))
                 .findIndex(item => item.getAttribute('href') === activeHref);
@@ -149,6 +467,9 @@ export class InlineTocManager {
     }
 
     refresh() {
+        if (this.levelPicker && !this.editor.contains(this.pickerBlock)) {
+            this.closeLevelPicker(false);
+        }
         const headings = this.getHeadings();
         let changed = false;
         for (const block of Array.from(this.editor.querySelectorAll(TOC_SELECTOR))) {
@@ -163,6 +484,12 @@ export class InlineTocManager {
         if (this.initialized) return;
         this.initialized = true;
         this.editor.addEventListener('mousedown', event => {
+            const button = this.getOptionsButton(event.target);
+            if (button && event.button === 0) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                return;
+            }
             if (event.button === 0) this.pointerSelecting = true;
             const block = this.getBlock(event.target);
             if (!block || event.button !== 0 || event.shiftKey) return;
@@ -175,6 +502,15 @@ export class InlineTocManager {
             else this.select(block);
         }, true);
         this.editor.addEventListener('click', event => {
+            const button = this.getOptionsButton(event.target);
+            if (button) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                const targetBlock = this.getBlock(button);
+                if (this.levelPicker && this.pickerBlock === targetBlock) this.closeLevelPicker(true);
+                else this.openLevelPicker(targetBlock);
+                return;
+            }
             const block = this.getBlock(event.target);
             if (!block) return;
             const link = event.target.closest?.('a[href]');
@@ -190,9 +526,16 @@ export class InlineTocManager {
                 else this.focusItem(block, Array.from(block.querySelectorAll('a[href]')).indexOf(link));
             } else this.select(block);
         }, true);
+        this.editor.addEventListener('keydown', event => {
+            const button = this.getFocusedOptionsButton();
+            if (!button || event.isComposing || event.keyCode === 229 || this.composing || this.isComposing() ||
+                event.metaKey || event.altKey) return;
+            this.handleOptionsButtonKeyDown(button, event, { stopImmediate: true });
+        }, true);
         this.editor.addEventListener('focusin', event => {
+            if (this.getOptionsButton(event.target)) return;
             if (event.target.matches?.(TOC_SELECTOR)) {
-                if (!this.focusItem(event.target)) this.select(event.target);
+                if (!this.focusOptionsButton(event.target)) this.select(event.target);
             } else {
                 const item = this.getItem(event.target);
                 const range = this.getRange();
@@ -204,11 +547,21 @@ export class InlineTocManager {
         });
         for (const type of ['paste', 'cut', 'drop']) {
             this.editor.addEventListener(type, event => {
-                if (!this.getFocusedItem() && !(type === 'drop' && this.getItem(event.target))) return;
+                if (!this.getFocusedItem() && !this.getFocusedOptionsButton() &&
+                    !(type === 'drop' && (this.getItem(event.target) || this.getOptionsButton(event.target)))) return;
                 event.preventDefault();
                 event.stopImmediatePropagation();
             }, true);
         }
+        this.document.addEventListener('mousedown', event => {
+            if (this.levelPicker && !this.levelPicker.contains(event.target) &&
+                !this.getOptionsButton(event.target)) {
+                this.closeLevelPicker(false);
+            }
+        });
+        this.editor.addEventListener('scroll', () => {
+            if (this.levelPicker) this.closeLevelPicker(false);
+        }, { passive: true });
         const endPointerSelection = () => {
             if (!this.pointerSelecting) return;
             this.pointerSelecting = false;
@@ -449,7 +802,9 @@ export class InlineTocManager {
         if (after?.collapsed && (after.startContainer === block || block.contains(after.startContainer))) return true;
         // Read-only blocks can be skipped by native navigation too. If the
         // browser crosses the boundary, stop on the TOC rather than past it.
-        return this.focusItem(toc, direction === 'backward' ? Number.MAX_SAFE_INTEGER : 0) || this.select(toc);
+        return direction === 'backward'
+            ? (this.focusItem(toc, Number.MAX_SAFE_INTEGER) || this.focusOptionsButton(toc))
+            : this.focusOptionsButton(toc);
     }
 
     placeBeside(block, before) {
@@ -474,6 +829,14 @@ export class InlineTocManager {
     }
 
     moveAcross(selection, direction) {
+        const button = this.getFocusedOptionsButton();
+        if (button) {
+            const block = this.getBlock(button);
+            if (!block) return false;
+            return direction === 'backward'
+                ? this.placeBeside(block, true)
+                : (this.focusItem(block, 0) || this.placeBeside(block, false));
+        }
         if (selection?.rangeCount !== 1) return false;
         const item = this.getFocusedItem();
         if (item) return this.moveItem(item, direction === 'backward' ? -1 : 1);
@@ -486,6 +849,7 @@ export class InlineTocManager {
 
     removeBlock(block) {
         if (!this.editor.contains(block)) return false;
+        if (this.pickerBlock === block) this.closeLevelPicker(false);
         this.beforeChange();
         const range = this.document.createRange();
         range.setStartBefore(block);
@@ -521,8 +885,11 @@ export class InlineTocManager {
     }
 
     handleKeyDown(event) {
-        if (event.defaultPrevented || event.isComposing || this.composing || event.keyCode === 229 ||
+        if (event.defaultPrevented || event.isComposing || this.composing || this.isComposing() || event.keyCode === 229 ||
             event.metaKey || event.altKey || this.editor.getAttribute('contenteditable') === 'false') return false;
+        if (this.levelPicker) return false;
+        const focusedButton = this.getFocusedOptionsButton();
+        if (focusedButton) return this.handleOptionsButtonKeyDown(focusedButton, event);
         const key = String(event.key || '').toLowerCase();
         const control = event.ctrlKey && this.isMac;
         const focusedItem = this.getFocusedItem();
@@ -558,9 +925,9 @@ export class InlineTocManager {
         let handled = false;
         if (direction) handled = this.moveAcross(selection, direction);
         else if (selected && !event.shiftKey && ((!event.ctrlKey && event.key === 'ArrowUp') || (control && key === 'p'))) {
-            handled = this.focusItem(selected, Number.MAX_SAFE_INTEGER) || this.placeBeside(selected, true);
+            handled = this.focusItem(selected, Number.MAX_SAFE_INTEGER) || this.focusOptionsButton(selected);
         } else if (selected && !event.shiftKey && ((!event.ctrlKey && event.key === 'ArrowDown') || (control && key === 'n'))) {
-            handled = this.focusItem(selected) || this.placeBeside(selected, false);
+            handled = this.focusOptionsButton(selected);
         } else if (selected && event.key === 'Enter' && !event.ctrlKey) {
             handled = this.focusItem(selected) || this.insertParagraphAfter(selected);
         } else if (!event.shiftKey && ((!event.ctrlKey && ['ArrowUp', 'ArrowDown'].includes(event.key)) ||
@@ -570,7 +937,11 @@ export class InlineTocManager {
             const adjacent = this.getVerticalAdjacentBlock(this.getRange(), direction, (block, toc) => {
                 handled = this.moveWithinNeighboringBlock(block, toc, direction);
             });
-            if (adjacent) handled = this.focusItem(adjacent, backward ? Number.MAX_SAFE_INTEGER : 0) || this.select(adjacent);
+            if (adjacent) {
+                handled = backward
+                    ? (this.focusItem(adjacent, Number.MAX_SAFE_INTEGER) || this.focusOptionsButton(adjacent))
+                    : this.focusOptionsButton(adjacent);
+            }
         }
         else if (!event.ctrlKey || (control && key === 'h')) {
             const deletion = event.key === 'Backspace' || (control && key === 'h') ? 'backward'
@@ -591,8 +962,8 @@ export class InlineTocManager {
     }
 
     handleBeforeInput(event) {
-        if (event.defaultPrevented || event.isComposing || this.composing || this.editor.getAttribute('contenteditable') === 'false') return false;
-        if (this.getFocusedItem()) {
+        if (event.defaultPrevented || event.isComposing || this.composing || this.isComposing() || this.editor.getAttribute('contenteditable') === 'false') return false;
+        if (this.getFocusedItem() || this.getFocusedOptionsButton()) {
             event.preventDefault();
             event.stopPropagation();
             return true;

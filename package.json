@@ -770,6 +770,29 @@
           "default": true,
           "description": "Automatically show the table of contents when headings exist."
         },
+        "manulDown.toc.maxLevel": {
+          "type": "integer",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 6,
+          "enum": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ],
+          "enumDescriptions": [
+            "Show headings up to H1.",
+            "Show headings up to H2 (H1–H2).",
+            "Show headings up to H3 (H1–H3).",
+            "Show headings up to H4 (H1–H4).",
+            "Show headings up to H5 (H1–H5).",
+            "Show headings up to H6 (H1–H6)."
+          ],
+          "description": "Maximum heading level shown in the table of contents sidebar."
+        },
         "manulDown.openByDefault": {
           "type": "boolean",
           "scope": "application",
