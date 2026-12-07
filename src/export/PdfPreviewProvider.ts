@@ -5,7 +5,14 @@ import { buildPdfContent } from './PdfHtmlBuilder';
 import { PdfExportSession } from './PdfExportSession';
 import { readApplicationPdfBrowserPath, renderPdf } from './BrowserPdfRenderer';
 import { getPdfPreviewHtml } from './PdfPreviewHtml';
-import { createBreakAnchors, pdfBreakStorageKey, restoreBreakAnchors } from './PdfBreakAnchors';
+import {
+    createBreakAnchors,
+    hasLegacyBreakKeys,
+    migrateLegacyBreakStorage,
+    readStoredBreakAnchors,
+    restoreBreakAnchors,
+    saveStoredBreakAnchors,
+} from './PdfBreakAnchors';
 
 type Capture = () => Promise<{ source: string; version: number; document?: vscode.TextDocument }>;
 type Preview = {
@@ -138,17 +145,28 @@ export class PdfPreviewProvider implements vscode.Disposable {
 
     private persistBreaks(entry: Preview): Promise<void> {
         if (!entry.session) { return Promise.resolve(); }
-        const key = pdfBreakStorageKey(entry.document.uri.toString());
-        const value = { version: 1, anchors: createBreakAnchors(entry.session.content.blocks, entry.session.breaks) };
+        const uri = entry.document.uri.toString();
+        const anchors = createBreakAnchors(entry.session.content.blocks, entry.session.breaks);
         // Serialize writes, including across close/reopen and rapid undo/redo.
         this.persistence = this.persistence.then(async () => {
             try {
-                await this.context.globalState.update(key, value);
+                await saveStoredBreakAnchors(this.context.globalState, uri, anchors);
                 entry.persistenceError = '';
             } catch {
                 entry.persistenceError = 'Page breaks could not be saved. Your adjustments still apply to this preview.';
             }
             this.postState(entry);
+        });
+        return this.persistence;
+    }
+
+    private migrateLegacyBreaks(uri: string): Promise<void> {
+        this.persistence = this.persistence.then(async () => {
+            try {
+                await migrateLegacyBreakStorage(this.context.globalState, uri);
+            } catch {
+                // Migration is best-effort; legacy keys remain intact for a later attempt.
+            }
         });
         return this.persistence;
     }
@@ -175,8 +193,9 @@ export class PdfPreviewProvider implements vscode.Disposable {
             const layout = entry.session?.layout || this.context.globalState.get('manulDown.pdf.layout');
             await this.persistence;
             if (entry.disposed || loadId !== entry.loadId) { return; }
+            const uri = entry.document.uri.toString();
             const stored = entry.session ? { version: 1, anchors: createBreakAnchors(entry.session.content.blocks, entry.session.breaks) }
-                : this.context.globalState.get(pdfBreakStorageKey(entry.document.uri.toString()));
+                : readStoredBreakAnchors(this.context.globalState, uri);
             const restored = restoreBreakAnchors(content.blocks, stored);
             if (restored.dropped) {
                 content.warnings.push(`${restored.dropped} page break${restored.dropped === 1 ? '' : 's'} removed because the source blocks were removed or could not be identified.`);
@@ -187,7 +206,10 @@ export class PdfPreviewProvider implements vscode.Disposable {
             entry.source = snapshot.source;
             if (entry.document.version !== snapshot.version) { entry.session.markStale(); }
             const persisted = !entry.session.stale && (restored.breaks.length || restored.dropped)
-                ? this.persistBreaks(entry) : Promise.resolve();
+                ? this.persistBreaks(entry)
+                : hasLegacyBreakKeys(this.context.globalState, uri)
+                    ? this.migrateLegacyBreaks(uri)
+                    : Promise.resolve();
             await this.generate(entry);
             await persisted;
         } catch (error) {

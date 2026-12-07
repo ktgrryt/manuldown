@@ -4,7 +4,22 @@ const path = require('node:path');
 const test = require('node:test');
 const { createWindow } = require('@mixmark-io/domino');
 const { loadPdfModules, uri } = require('./helpers/pdf-modules');
-const { PdfExportSession, buildPdfContent, normalizePdfLayout, buildPdfPage, createBreakAnchors, restoreBreakAnchors } = loadPdfModules();
+const {
+    PdfExportSession,
+    buildPdfContent,
+    normalizePdfLayout,
+    buildPdfPage,
+    createBreakAnchors,
+    restoreBreakAnchors,
+    PDF_BREAK_STORE_KEY,
+    MAX_PDF_BREAK_DOCUMENTS,
+    pdfBreakDocumentId,
+    pdfBreakStorageKey,
+    hasLegacyBreakKeys,
+    readStoredBreakAnchors,
+    saveStoredBreakAnchors,
+    migrateLegacyBreakStorage,
+} = loadPdfModules();
 
 const sourceUri = uri('/workspace/notes.md');
 const prepare = source => buildPdfContent(source, sourceUri, async () => null);
@@ -185,6 +200,89 @@ test('duplicate block anchors use surrounding source rather than changing ordina
     const changed = await prepare('Repeated.\n\n' + '# A\n\nRepeated.\n\n# B\n\nRepeated.\n\nEnd.\n');
     assert.deepEqual(restoreBreakAnchors(changed.blocks, stored), { breaks: [changed.blocks[4].id], dropped: 0 });
     assert.deepEqual(restoreBreakAnchors(changed.blocks, { version: 999, anchors: stored.anchors }), { breaks: [], dropped: 0 });
+});
+
+test('PDF break store evicts least recently used documents beyond the limit and deletes empty entries', async () => {
+    const content = await prepare('# Title\n\nParagraph.\n\n## Section\n\nBody.\n');
+    const anchors = createBreakAnchors(content.blocks, new Set([content.blocks[2].id]));
+    const backing = new Map();
+    const state = {
+        keys: () => [...backing.keys()],
+        get: key => backing.get(key),
+        update: async (key, value) => {
+            if (value === undefined) { backing.delete(key); }
+            else { backing.set(key, value); }
+        },
+    };
+
+    assert.equal(MAX_PDF_BREAK_DOCUMENTS, 100);
+    await saveStoredBreakAnchors(state, 'file:///doc-1.md', anchors, { maxDocuments: 3, now: 1 });
+    await saveStoredBreakAnchors(state, 'file:///doc-2.md', anchors, { maxDocuments: 3, now: 2 });
+    await saveStoredBreakAnchors(state, 'file:///doc-3.md', anchors, { maxDocuments: 3, now: 3 });
+    // Refresh doc-1 so doc-2 becomes the least recently used.
+    await saveStoredBreakAnchors(state, 'file:///doc-1.md', anchors, { maxDocuments: 3, now: 4 });
+    await saveStoredBreakAnchors(state, 'file:///doc-4.md', anchors, { maxDocuments: 3, now: 5 });
+
+    const store = backing.get(PDF_BREAK_STORE_KEY);
+    assert.equal(store.version, 2);
+    assert.deepEqual(store.entries.map(item => item.id), [
+        pdfBreakDocumentId('file:///doc-4.md'),
+        pdfBreakDocumentId('file:///doc-1.md'),
+        pdfBreakDocumentId('file:///doc-3.md'),
+    ]);
+    assert.equal(readStoredBreakAnchors(state, 'file:///doc-2.md'), undefined);
+    assert.equal(readStoredBreakAnchors(state, 'file:///doc-1.md').anchors.length, 1);
+
+    // Clearing breaks removes only that document, and clearing the last removes the store key.
+    await saveStoredBreakAnchors(state, 'file:///doc-1.md', [], { maxDocuments: 3, now: 6 });
+    assert.equal(readStoredBreakAnchors(state, 'file:///doc-1.md'), undefined);
+    assert.equal(backing.get(PDF_BREAK_STORE_KEY).entries.length, 2);
+
+    await saveStoredBreakAnchors(state, 'file:///doc-4.md', [], { maxDocuments: 3, now: 7 });
+    await saveStoredBreakAnchors(state, 'file:///doc-3.md', [], { maxDocuments: 3, now: 8 });
+    assert.equal(backing.has(PDF_BREAK_STORE_KEY), false);
+});
+
+test('legacy break storage migration enforces the cap, drops empty entries, and keeps legacy keys on write failure', async () => {
+    const content = await prepare('# Title\n\nParagraph.\n\n## Section\n\nBody.\n');
+    const anchors = createBreakAnchors(content.blocks, new Set([content.blocks[2].id]));
+    const backing = new Map();
+    let failWrites = false;
+    const state = {
+        keys: () => [...backing.keys()],
+        get: key => backing.get(key),
+        update: async (key, value) => {
+            if (failWrites) { throw new Error('Disk full'); }
+            if (value === undefined) { backing.delete(key); }
+            else { backing.set(key, value); }
+        },
+    };
+
+    const uris = ['file:///a.md', 'file:///b.md', 'file:///c.md', 'file:///d.md'];
+    for (const target of uris) {
+        backing.set(pdfBreakStorageKey(target), { version: 1, anchors });
+    }
+    backing.set(pdfBreakStorageKey('file:///empty.md'), { version: 1, anchors: [] });
+    backing.set('manulDown.pdf.layout', { paper: 'A4' });
+
+    assert.equal(hasLegacyBreakKeys(state), true);
+    failWrites = true;
+    await assert.rejects(migrateLegacyBreakStorage(state, 'file:///d.md', { maxDocuments: 2, now: 10 }), /Disk full/);
+    // Legacy keys must remain intact if writing the new store fails.
+    assert.equal(backing.has(pdfBreakStorageKey('file:///d.md')), true);
+    assert.equal(backing.has(PDF_BREAK_STORE_KEY), false);
+
+    failWrites = false;
+    await migrateLegacyBreakStorage(state, 'file:///d.md', { maxDocuments: 2, now: 10 });
+    assert.equal(hasLegacyBreakKeys(state), false);
+    assert.deepEqual(backing.get('manulDown.pdf.layout'), { paper: 'A4' });
+    const store = backing.get(PDF_BREAK_STORE_KEY);
+    assert.equal(store.version, 2);
+    assert.equal(store.entries.length, 2);
+    assert.equal(store.entries[0].id, pdfBreakDocumentId('file:///d.md'));
+    for (const target of [...uris, 'file:///empty.md']) {
+        assert.equal(backing.has(pdfBreakStorageKey(target)), false);
+    }
 });
 
 const preparationModule = import(`data:text/javascript;base64,${Buffer.from(fs.readFileSync(

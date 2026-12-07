@@ -9,8 +9,38 @@ export type PdfBreakAnchor = {
     occurrence: number; count: number;
 };
 
+export const PDF_BREAK_STORE_KEY = 'manulDown.pdf.breaksStore';
+export const MAX_PDF_BREAK_DOCUMENTS = 100;
+const LEGACY_PDF_BREAK_KEY_PREFIX = 'manulDown.pdf.breaks.';
+
+export type PdfBreakStoreEntry = {
+    id: string;
+    anchors: PdfBreakAnchor[];
+    updatedAt: number;
+};
+
+export type PdfBreakStore = {
+    version: 2;
+    entries: PdfBreakStoreEntry[];
+};
+
+export type PdfBreakMemento = {
+    keys?: () => readonly string[];
+    get<T>(key: string): T | undefined;
+    update(key: string, value: unknown): PromiseLike<void>;
+};
+
+export const pdfBreakDocumentId = (uri: string): string =>
+    createHash('sha256').update(uri).digest('hex');
+
 export const pdfBreakStorageKey = (uri: string): string =>
-    `manulDown.pdf.breaks.${createHash('sha256').update(uri).digest('hex')}`;
+    `${LEGACY_PDF_BREAK_KEY_PREFIX}${pdfBreakDocumentId(uri)}`;
+
+const isDocumentId = (value: unknown): value is string =>
+    typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+
+const isLegacyBreakKey = (key: string): boolean =>
+    key.startsWith(LEGACY_PDF_BREAK_KEY_PREFIX) && isDocumentId(key.slice(LEGACY_PDF_BREAK_KEY_PREFIX.length));
 
 export function createBreakAnchors(blocks: readonly ExportBlock[], breaks: ReadonlySet<string>): PdfBreakAnchor[] {
     return blocks.flatMap((block, index) => {
@@ -78,4 +108,169 @@ export function restoreBreakAnchors(blocks: readonly ExportBlock[], stored: unkn
         if (target && target !== blocks[0]) { breaks.add(target.id); } else { dropped++; }
     }
     return { breaks: [...breaks], dropped };
+}
+
+function extractLegacyAnchors(stored: unknown): PdfBreakAnchor[] {
+    if (!stored || typeof stored !== 'object' || !('version' in stored) || stored.version !== 1 ||
+        !('anchors' in stored) || !Array.isArray(stored.anchors)) {
+        return [];
+    }
+    return stored.anchors.filter(validAnchor);
+}
+
+function normalizeStoreEntries(stored: unknown): PdfBreakStoreEntry[] {
+    if (!stored || typeof stored !== 'object' || !('version' in stored) || stored.version !== 2 ||
+        !('entries' in stored) || !Array.isArray(stored.entries)) {
+        return [];
+    }
+    const seen = new Set<string>();
+    const entries: PdfBreakStoreEntry[] = [];
+    for (const item of stored.entries) {
+        if (!item || typeof item !== 'object') { continue; }
+        const candidate = item as Partial<PdfBreakStoreEntry>;
+        if (!isDocumentId(candidate.id) || seen.has(candidate.id) || !Array.isArray(candidate.anchors)) { continue; }
+        const anchors = candidate.anchors.filter(validAnchor);
+        if (!anchors.length) { continue; }
+        seen.add(candidate.id);
+        const updatedAt = typeof candidate.updatedAt === 'number' && Number.isFinite(candidate.updatedAt) ? candidate.updatedAt : 0;
+        entries.push({ id: candidate.id, anchors, updatedAt });
+    }
+    return entries;
+}
+
+function collectLegacyBreakKeys(state: PdfBreakMemento, uri?: string): string[] {
+    const keys = typeof state.keys === 'function' ? state.keys().filter(isLegacyBreakKey) : [];
+    if (uri !== undefined) {
+        const directKey = pdfBreakStorageKey(uri);
+        if (!keys.includes(directKey) && state.get(directKey) !== undefined) {
+            keys.push(directKey);
+        }
+    }
+    return keys;
+}
+
+export function hasLegacyBreakKeys(state: PdfBreakMemento, uri?: string): boolean {
+    return collectLegacyBreakKeys(state, uri).length > 0;
+}
+
+export function readStoredBreakAnchors(state: PdfBreakMemento, uri: string): { version: 1; anchors: PdfBreakAnchor[] } | undefined {
+    const id = pdfBreakDocumentId(uri);
+    const entries = normalizeStoreEntries(state.get(PDF_BREAK_STORE_KEY));
+    const entry = entries.find(item => item.id === id);
+    if (entry) {
+        return { version: 1, anchors: entry.anchors };
+    }
+    const legacyAnchors = extractLegacyAnchors(state.get(pdfBreakStorageKey(uri)));
+    return legacyAnchors.length ? { version: 1, anchors: legacyAnchors } : undefined;
+}
+
+export async function saveStoredBreakAnchors(
+    state: PdfBreakMemento,
+    uri: string,
+    anchors: readonly PdfBreakAnchor[],
+    options?: { maxDocuments?: number; now?: number }
+): Promise<void> {
+    const limit = Math.max(1, Math.floor(options?.maxDocuments ?? MAX_PDF_BREAK_DOCUMENTS));
+    const now = options?.now ?? Date.now();
+    const id = pdfBreakDocumentId(uri);
+    const rawStore = state.get(PDF_BREAK_STORE_KEY);
+    const existing = normalizeStoreEntries(rawStore);
+    const hadTarget = existing.some(item => item.id === id);
+    const legacyKeys = collectLegacyBreakKeys(state, uri);
+    const validAnchors = anchors.filter(validAnchor);
+
+    if (!validAnchors.length && !hadTarget && !legacyKeys.length) {
+        if (rawStore !== undefined && (!existing.length || existing.length > limit)) {
+            await state.update(PDF_BREAK_STORE_KEY, existing.length ? { version: 2, entries: existing.slice(0, limit) } satisfies PdfBreakStore : undefined);
+        }
+        return;
+    }
+
+    const entries: PdfBreakStoreEntry[] = [];
+    const seen = new Set<string>([id]);
+    if (validAnchors.length) {
+        entries.push({ id, anchors: validAnchors, updatedAt: now });
+    }
+    for (const item of existing) {
+        if (entries.length >= limit) { break; }
+        if (seen.has(item.id)) { continue; }
+        seen.add(item.id);
+        entries.push(item);
+    }
+    for (const key of legacyKeys) {
+        if (entries.length >= limit) { break; }
+        const legacyId = key.slice(LEGACY_PDF_BREAK_KEY_PREFIX.length);
+        if (seen.has(legacyId)) { continue; }
+        const legacyAnchors = extractLegacyAnchors(state.get(key));
+        if (!legacyAnchors.length) { continue; }
+        seen.add(legacyId);
+        entries.push({ id: legacyId, anchors: legacyAnchors, updatedAt: 0 });
+    }
+
+    if (entries.length) {
+        await state.update(PDF_BREAK_STORE_KEY, { version: 2, entries } satisfies PdfBreakStore);
+    } else if (rawStore !== undefined) {
+        await state.update(PDF_BREAK_STORE_KEY, undefined);
+    }
+
+    for (const key of legacyKeys) {
+        await state.update(key, undefined);
+    }
+}
+
+export async function migrateLegacyBreakStorage(
+    state: PdfBreakMemento,
+    uri?: string,
+    options?: { maxDocuments?: number; now?: number }
+): Promise<void> {
+    const legacyKeys = collectLegacyBreakKeys(state, uri);
+    if (!legacyKeys.length) { return; }
+    const limit = Math.max(1, Math.floor(options?.maxDocuments ?? MAX_PDF_BREAK_DOCUMENTS));
+    const now = options?.now ?? Date.now();
+    const rawStore = state.get(PDF_BREAK_STORE_KEY);
+    const existing = normalizeStoreEntries(rawStore);
+    const preferredId = uri !== undefined ? pdfBreakDocumentId(uri) : undefined;
+    const entries: PdfBreakStoreEntry[] = [];
+    const seen = new Set<string>();
+
+    if (preferredId) {
+        const preferredExisting = existing.find(item => item.id === preferredId);
+        if (preferredExisting) {
+            seen.add(preferredId);
+            entries.push(preferredExisting);
+        } else {
+            const preferredAnchors = extractLegacyAnchors(state.get(pdfBreakStorageKey(uri!)));
+            if (preferredAnchors.length) {
+                seen.add(preferredId);
+                entries.push({ id: preferredId, anchors: preferredAnchors, updatedAt: now });
+            }
+        }
+    }
+
+    for (const item of existing) {
+        if (entries.length >= limit) { break; }
+        if (seen.has(item.id)) { continue; }
+        seen.add(item.id);
+        entries.push(item);
+    }
+
+    for (const key of legacyKeys) {
+        if (entries.length >= limit) { break; }
+        const legacyId = key.slice(LEGACY_PDF_BREAK_KEY_PREFIX.length);
+        if (seen.has(legacyId)) { continue; }
+        const legacyAnchors = extractLegacyAnchors(state.get(key));
+        if (!legacyAnchors.length) { continue; }
+        seen.add(legacyId);
+        entries.push({ id: legacyId, anchors: legacyAnchors, updatedAt: 0 });
+    }
+
+    if (entries.length) {
+        await state.update(PDF_BREAK_STORE_KEY, { version: 2, entries } satisfies PdfBreakStore);
+    } else if (rawStore !== undefined) {
+        await state.update(PDF_BREAK_STORE_KEY, undefined);
+    }
+
+    for (const key of legacyKeys) {
+        await state.update(key, undefined);
+    }
 }

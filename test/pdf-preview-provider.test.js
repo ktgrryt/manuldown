@@ -40,12 +40,24 @@ const fakeVscode = {
     },
     commands: { executeCommand: async () => {} },
 };
-const { PdfPreviewProvider, renderer, pdfBreakStorageKey } = loadPdfModules(fakeVscode);
+const {
+    PdfPreviewProvider,
+    renderer,
+    pdfBreakStorageKey,
+    pdfBreakDocumentId,
+    PDF_BREAK_STORE_KEY,
+    readStoredBreakAnchors,
+} = loadPdfModules(fakeVscode);
 const originalRenderer = renderer.renderPdf;
 const calls = [];
 const preferences = new Map();
 const context = { extensionUri: uri('/extension'), globalState: {
-    get: key => preferences.get(key), update: async (key, value) => { preferences.set(key, value); },
+    keys: () => [...preferences.keys()],
+    get: key => preferences.get(key),
+    update: async (key, value) => {
+        if (value === undefined) { preferences.delete(key); }
+        else { preferences.set(key, value); }
+    },
 } };
 
 test.beforeEach(() => {
@@ -185,8 +197,8 @@ test('page breaks survive preview disposal and a new provider, including persist
     await first.message('displayed');
     const id = first.entry.session.content.blocks[2].id;
     await first.message('break', { id, enabled: true });
-    const stored = preferences.get(pdfBreakStorageKey(document.uri.toString()));
-    assert.equal(stored.version, 1);
+    const stored = readStoredBreakAnchors(context.globalState, document.uri.toString());
+    assert.equal(preferences.get(PDF_BREAK_STORE_KEY).version, 2);
     assert.equal(stored.anchors.length, 1);
     assert.equal('rect' in stored.anchors[0], false);
     first.provider.dispose();
@@ -196,12 +208,14 @@ test('page breaks survive preview disposal and a new provider, including persist
     assert.deepEqual([...second.entry.session.breaks], [id]);
     await second.message('displayed');
     await second.message('break', { id, enabled: false });
-    assert.equal(preferences.get(pdfBreakStorageKey(document.uri.toString())).anchors.length, 0);
+    assert.equal(readStoredBreakAnchors(context.globalState, document.uri.toString()), undefined);
+    assert.equal(preferences.has(PDF_BREAK_STORE_KEY), false);
     await second.message('undo');
     assert.deepEqual([...second.entry.session.breaks], [id]);
-    assert.equal(preferences.get(pdfBreakStorageKey(document.uri.toString())).anchors.length, 1);
+    assert.equal(readStoredBreakAnchors(context.globalState, document.uri.toString()).anchors.length, 1);
     await second.message('redo');
-    assert.equal(preferences.get(pdfBreakStorageKey(document.uri.toString())).anchors.length, 0);
+    assert.equal(readStoredBreakAnchors(context.globalState, document.uri.toString()), undefined);
+    assert.equal(preferences.has(PDF_BREAK_STORE_KEY), false);
     assert.equal(source.includes('pagebreak'), false);
 });
 
@@ -220,7 +234,8 @@ test('deleted source breaks are removed with a notice and stale-canvas clicks ar
     await message('reload');
     assert.equal(entry.session.breaks.size, 0);
     assert.match(entry.session.content.warnings.join(' '), /1 page break.*removed/);
-    assert.equal(preferences.get(pdfBreakStorageKey(document.uri.toString())).anchors.length, 0);
+    assert.equal(readStoredBreakAnchors(context.globalState, document.uri.toString()), undefined);
+    assert.equal(preferences.has(PDF_BREAK_STORE_KEY), false);
 });
 
 test('persistence errors are visible without losing this preview or preventing export', async t => {
@@ -306,14 +321,15 @@ test('resetAll clears persisted page breaks and restores default layout with und
     await message('displayed');
     await message('break', { id, enabled: true });
     assert.equal(entry.session.hasAdjustments, true);
-    assert.equal(preferences.get(pdfBreakStorageKey(document.uri.toString())).anchors.length, 1);
+    assert.equal(readStoredBreakAnchors(context.globalState, document.uri.toString()).anchors.length, 1);
 
     await message('resetAll');
     assert.deepEqual(entry.session.layout, { paper: 'A4', landscape: false, margin: 'standard', fontSize: 'standard', pageNumbers: true });
     assert.equal(entry.session.breaks.size, 0);
     assert.equal(entry.session.hasAdjustments, false);
     assert.deepEqual(preferences.get('manulDown.pdf.layout'), entry.session.layout);
-    assert.equal(preferences.get(pdfBreakStorageKey(document.uri.toString())).anchors.length, 0);
+    assert.equal(readStoredBreakAnchors(context.globalState, document.uri.toString()), undefined);
+    assert.equal(preferences.has(PDF_BREAK_STORE_KEY), false);
     assert.deepEqual(calls.at(-1).breaks, []);
     assert.equal(calls.at(-1).layout.paper, 'A4');
 
@@ -325,7 +341,7 @@ test('resetAll clears persisted page breaks and restores default layout with und
     assert.equal(entry.session.layout.paper, 'Letter');
     assert.equal(entry.session.layout.landscape, true);
     assert.deepEqual([...entry.session.breaks], [id]);
-    assert.equal(preferences.get(pdfBreakStorageKey(document.uri.toString())).anchors.length, 1);
+    assert.equal(readStoredBreakAnchors(context.globalState, document.uri.toString()).anchors.length, 1);
 });
 
 test('reopened document updates preview binding and refreshes even when document version resets', async t => {
@@ -354,4 +370,59 @@ test('reopened document updates preview binding and refreshes even when document
     changeListener({ document: editedDoc });
     assert.equal(entry.document, editedDoc);
     assert.equal(entry.session.stale, true);
+});
+
+test('opening a preview migrates legacy break keys into the unified LRU store and cleans them up', async t => {
+    const first = await fixture(t);
+    await first.message('displayed');
+    const id = first.entry.session.content.blocks[2].id;
+    await first.message('break', { id, enabled: true });
+    const savedAnchors = readStoredBreakAnchors(context.globalState, document.uri.toString()).anchors;
+    first.provider.dispose();
+
+    const otherUri = uri('/workspace/other.md').toString();
+    const emptyUri = uri('/workspace/empty.md').toString();
+    preferences.clear();
+    preferences.set(pdfBreakStorageKey(document.uri.toString()), { version: 1, anchors: savedAnchors });
+    preferences.set(pdfBreakStorageKey(otherUri), { version: 1, anchors: savedAnchors });
+    preferences.set(pdfBreakStorageKey(emptyUri), { version: 1, anchors: [] });
+
+    const second = await fixture(t);
+    assert.deepEqual([...second.entry.session.breaks], [id]);
+    assert.equal(preferences.has(pdfBreakStorageKey(document.uri.toString())), false);
+    assert.equal(preferences.has(pdfBreakStorageKey(otherUri)), false);
+    assert.equal(preferences.has(pdfBreakStorageKey(emptyUri)), false);
+
+    const store = preferences.get(PDF_BREAK_STORE_KEY);
+    assert.equal(store.version, 2);
+    assert.deepEqual(store.entries.map(item => item.id), [
+        pdfBreakDocumentId(document.uri.toString()),
+        pdfBreakDocumentId(otherUri),
+    ]);
+});
+
+test('restoring a document moves it to the front of the LRU break store', async t => {
+    const first = await fixture(t);
+    await first.message('displayed');
+    const id = first.entry.session.content.blocks[2].id;
+    await first.message('break', { id, enabled: true });
+    const savedAnchors = readStoredBreakAnchors(context.globalState, document.uri.toString()).anchors;
+    first.provider.dispose();
+
+    const newerUri = uri('/workspace/newer.md').toString();
+    preferences.set(PDF_BREAK_STORE_KEY, {
+        version: 2,
+        entries: [
+            { id: pdfBreakDocumentId(newerUri), anchors: savedAnchors, updatedAt: 200 },
+            { id: pdfBreakDocumentId(document.uri.toString()), anchors: savedAnchors, updatedAt: 100 },
+        ],
+    });
+
+    const reopened = await fixture(t);
+    assert.deepEqual([...reopened.entry.session.breaks], [id]);
+    const store = preferences.get(PDF_BREAK_STORE_KEY);
+    assert.deepEqual(store.entries.map(item => item.id), [
+        pdfBreakDocumentId(document.uri.toString()),
+        pdfBreakDocumentId(newerUri),
+    ]);
 });
