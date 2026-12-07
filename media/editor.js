@@ -9012,6 +9012,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         if (!selection || !range || !range.collapsed || !editor.contains(range.startContainer)) return false;
         const block = getClosestBlockElement(range.startContainer);
         if (!block || !/^(P|DIV|H[1-6])$/.test(block.tagName)) return false;
+        if (/^H[1-6]$/.test(block.tagName) && isEffectivelyEmptyBlock(block)) return false;
         const pre = block.previousElementSibling;
         const code = pre?.tagName === 'PRE' ? pre.querySelector('code.language-math') : null;
         if (!code || !isAtBlockStartForRange(range, block)) return false;
@@ -9193,8 +9194,31 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             }
         };
 
+        // 空の見出しでBackspaceされた場合、直前が空行などであっても先に見出しを解除して通常段落に戻す
+        if (range.collapsed) {
+            let heading = range.startContainer.nodeType === Node.ELEMENT_NODE
+                ? range.startContainer
+                : range.startContainer.parentElement;
+            while (heading && heading !== editor && !/^H[1-6]$/.test(heading.tagName)) {
+                heading = heading.parentElement;
+            }
+            if (heading && heading !== editor && /^H[1-6]$/.test(heading.tagName) &&
+                !heading.closest?.('[data-mdw-toc="true"], [data-mdw-opaque-source], [data-exclude-from-markdown="true"]') &&
+                isEffectivelyEmptyBlock(heading)) {
+                const p = document.createElement('p');
+                p.innerHTML = '<br>';
+                heading.replaceWith(p);
+
+                placeCollapsedCaret(selection, p, 0);
+
+                notifyChange();
+                stateManager.saveStateDebounced?.();
+                return true;
+            }
+        }
+
         // 見出し行頭で直前が空行なら、空行だけを削除して見出しを維持する。
-        // 空見出しの段落化や先頭インラインコードの通常削除より先に処理する。
+        // 先頭インラインコードの通常削除より先に処理する。
         if (range.collapsed) {
             const currentBlock = getCurrentBlock(range.startContainer);
             if (currentBlock && /^H[1-6]$/.test(currentBlock.tagName) &&
@@ -9251,38 +9275,6 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 placeCollapsedCaret(selection, currentNode, currentOffset);
 
                 document.execCommand('delete', false, null);
-                notifyChange();
-                return true;
-            }
-        }
-
-        // 空の見出しの行頭でBackspaceされた場合、通常段落に戻す
-        let heading = container.nodeType === Node.ELEMENT_NODE
-            ? container
-            : container.parentElement;
-        while (heading && heading !== editor && !/^H[1-6]$/.test(heading.tagName)) {
-            heading = heading.parentElement;
-        }
-        if (heading && heading !== editor && /^H[1-6]$/.test(heading.tagName) && range.collapsed) {
-            const headingTextNodes = domUtils.getTextNodes(heading);
-            let isAtHeadingStart = false;
-            if (headingTextNodes.length > 0) {
-                const firstTextNode = headingTextNodes[0];
-                if (container === firstTextNode && offset === 0) {
-                    isAtHeadingStart = true;
-                }
-            } else if (container === heading && offset <= 1) {
-                // <h1><br></h1> のような空見出しでカーソルが先頭のケース
-                isAtHeadingStart = true;
-            }
-
-            if (isAtHeadingStart && isEffectivelyEmptyBlock(heading)) {
-                const p = document.createElement('p');
-                p.innerHTML = '<br>';
-                heading.replaceWith(p);
-
-                placeCollapsedCaret(selection, p, 0);
-
                 notifyChange();
                 return true;
             }
@@ -20843,6 +20835,27 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                         handleBackspaceAfterFrontMatter(selection, range))) {
                     e.preventDefault();
                     return;
+                }
+                if (range && range.collapsed) {
+                    let heading = range.startContainer.nodeType === Node.ELEMENT_NODE
+                        ? range.startContainer
+                        : range.startContainer.parentElement;
+                    while (heading && heading !== editor && !/^H[1-6]$/.test(heading.tagName)) {
+                        heading = heading.parentElement;
+                    }
+                    if (heading && heading !== editor && /^H[1-6]$/.test(heading.tagName) &&
+                        !heading.closest?.('[data-mdw-toc="true"], [data-mdw-opaque-source], [data-exclude-from-markdown="true"]') &&
+                        isEffectivelyEmptyBlock(heading)) {
+                        e.preventDefault();
+                        stateManager.saveState();
+                        const p = document.createElement('p');
+                        p.innerHTML = '<br>';
+                        heading.replaceWith(p);
+                        placeCollapsedCaret(selection, p, 0);
+                        notifyChange();
+                        stateManager.saveStateDebounced?.();
+                        return;
+                    }
                 }
             }
 

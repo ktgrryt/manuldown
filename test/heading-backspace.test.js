@@ -193,9 +193,9 @@ test('Backspace beside math keeps ordinary character deletion and selected-text 
     }
 });
 
-test('Backspace preserves empty, formatted, and code-leading headings above a blank line', async () => {
+test('Backspace preserves formatted and code-leading headings above a blank line', async () => {
     for (const [content, textCaret] of [
-        ['<br>', false], ['<strong>Title</strong>', false],
+        ['<strong>Title</strong>', false],
         ['\uFEFF<code>Title</code>', false], ['\uFEFF<code>Title</code>', true],
     ]) {
         const fixture = await createFixture(`<p><br></p><h2 data-mdw-heading-style="setext">${content}</h2>`);
@@ -260,13 +260,60 @@ test('Backspace after removing a blank line below a list skips invisible boundar
     }
 });
 
-test('an empty heading without a preceding blank line still becomes a paragraph', async () => {
-    const fixture = await createFixture('<h2><br></h2>');
+test('an empty heading becomes a paragraph on Backspace even above a blank line or math block', async () => {
+    for (let level = 1; level <= 6; level++) {
+        for (const prefix of ['', '<p>before</p>', '<p><br></p>', '<div><br></div>', '<p>&nbsp;\u200B</p>', mathBlock('x^2\n'), mathBlock('')]) {
+            const fixture = await createFixture(`${prefix}<h${level} data-mdw-heading-style="setext"><br></h${level}>`);
+            try {
+                const heading = fixture.editor.lastElementChild;
+                fixture.caret(heading, 0);
+                assert.equal(fixture.backspace(), true);
+                assert.equal(fixture.editor.innerHTML, `${prefix}<p><br></p>`);
+                assert.equal(fixture.selection.getRangeAt(0).startContainer, fixture.editor.lastElementChild);
+                assert.equal(fixture.selection.getRangeAt(0).startOffset, 0);
+                assert.equal(fixture.nativeDeletes, 0);
+                assert.equal(fixture.changes, 1);
+                assert.deepEqual(fixture.history, ['commit']);
+                assert.deepEqual(fixture.editedMathBlocks, []);
+            } finally { fixture.restore(); }
+        }
+    }
+});
+
+test('an empty heading clears on Backspace regardless of invisible characters, empty inline wrappers, or caret offset', async () => {
+    const cases = [
+        { html: '<h2>\u200B</h2>', locate: h => [h.firstChild, 1] },
+        { html: '<h2>\uFEFF</h2>', locate: h => [h.firstChild, 1] },
+        { html: '<h2>&nbsp;</h2>', locate: h => [h.firstChild, 1] },
+        { html: '<h2>   </h2>', locate: h => [h.firstChild, 2] },
+        { html: '<h2><strong><br></strong></h2>', locate: h => [h.firstChild, 0] },
+        { html: '<h2><span>\u200B</span></h2>', locate: h => [h.firstChild.firstChild, 1] },
+        { html: '<h2><br></h2>', locate: h => [h, 1] },
+    ];
+    for (const { html, locate } of cases) {
+        const fixture = await createFixture(`<p><br></p>${html}`);
+        try {
+            const heading = fixture.editor.lastElementChild;
+            const [node, offset] = locate(heading);
+            fixture.caret(node, offset);
+            assert.equal(fixture.backspace(), true);
+            assert.equal(fixture.editor.innerHTML, '<p><br></p><p><br></p>');
+            assert.equal(fixture.selection.getRangeAt(0).startContainer, fixture.editor.lastElementChild);
+            assert.equal(fixture.selection.getRangeAt(0).startOffset, 0);
+            assert.equal(fixture.nativeDeletes, 0);
+            assert.equal(fixture.changes, 1);
+        } finally { fixture.restore(); }
+    }
+});
+
+test('a heading containing an image is not cleared as an empty heading', async () => {
+    const fixture = await createFixture('<h2><img src="x.png"></h2>');
     try {
-        fixture.caret(fixture.editor.firstChild);
+        const heading = fixture.editor.firstElementChild;
+        fixture.caret(heading, 0);
         fixture.backspace();
-        assert.equal(fixture.editor.innerHTML, '<p><br></p>');
-        assert.equal(fixture.nativeDeletes, 0);
+        assert.equal(fixture.editor.innerHTML, '<h2><img src="x.png"></h2>');
+        assert.equal(fixture.nativeDeletes, 1);
     } finally { fixture.restore(); }
 });
 
