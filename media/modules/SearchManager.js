@@ -26,6 +26,9 @@ export class SearchManager {
         this.onDidClose = typeof options.onDidClose === 'function'
             ? options.onDidClose
             : null;
+        this.onRevealMatch = typeof options.onRevealMatch === 'function'
+            ? options.onRevealMatch
+            : null;
 
         // State
         this.isOpen = false;
@@ -223,6 +226,7 @@ export class SearchManager {
             return false;
         }
 
+        this.onRevealMatch?.(range);
         this._notifyWillReplace(range);
         const caretRange = this._replaceRange(range, replacementText);
         if (!caretRange) {
@@ -935,6 +939,7 @@ export class SearchManager {
         if (this.currentMatchIndex < 0 || this.currentMatchIndex >= this.matches.length) return;
 
         const range = this.matches[this.currentMatchIndex];
+        this.onRevealMatch?.(range);
         const rect = range.getBoundingClientRect();
         const editorRect = this.editor.getBoundingClientRect();
         const searchBarHeight = this.searchBar.offsetHeight || 40;

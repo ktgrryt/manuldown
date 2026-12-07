@@ -451,6 +451,22 @@ test('--- on a later line of a paragraph keeps the earlier line', async () => {
     assert.match(result.html, /^<p>foo<\/p><hr>/);
 });
 
+test('--- on the very first line waits for Enter (front matter) instead of converting immediately to hr', async () => {
+    const firstLine = await convertAt('<p>---</p>', (editor) => editor.querySelector('p').firstChild, undefined, '-');
+    assert.equal(firstLine.converted, false);
+    assert.equal(firstLine.html, '<p>---</p>');
+
+    // 4+ dashes still convert immediately to hr even on line 1
+    const fourDashes = await convertAt('<p>----</p>', (editor) => editor.querySelector('p').firstChild, undefined, '-');
+    assert.equal(fourDashes.converted, true);
+    assert.match(fourDashes.html, /^<hr>/);
+
+    // On line 2+, --- still converts immediately to hr
+    const secondLine = await convertAt('<p>Intro</p><p>---</p>', (editor) => editor.querySelectorAll('p')[1].firstChild, undefined, '-');
+    assert.equal(secondLine.converted, true);
+    assert.match(secondLine.html, /^<p>Intro<\/p><hr>/);
+});
+
 test('--- stays text inside a list item', async () => {
     const html = '<ul><li>---<ul><li>child</li></ul></li></ul>';
     const result = await convertAt(html, (editor) => editor.querySelector('li').firstChild, undefined, '-');

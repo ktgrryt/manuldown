@@ -54,11 +54,13 @@ test('browser: editable front matter and cursor navigation around raw HTML block
         assert.equal(await evaluate(`getComputedStyle(document.querySelector('pre.mdw-front-matter .code-block-language')).userSelect`), 'none');
         assert.equal(await evaluate(`document.querySelector('pre.mdw-front-matter .code-block-language').hasAttribute('tabindex')`), false);
 
-        // ArrowUp from Intro focuses the collapsed toggle button; ArrowRight focuses Copy; ArrowDown returns to Intro
+        // ArrowUp from Intro focuses the collapsed toggle button with a visible highlight; ArrowRight focuses Copy; ArrowDown returns to Intro
         await select(`[Array.from(document.querySelectorAll('#editor > p')).find(p => p.textContent === 'Intro').firstChild, 0]`);
         await key('ArrowUp', 'ArrowUp', 38);
         await settle();
         assert.equal(await evaluate(`document.activeElement.matches('pre.mdw-front-matter .front-matter-toggle')`), true);
+        assert.notEqual(await evaluate(`getComputedStyle(document.activeElement).outlineStyle`), 'none');
+        assert.notEqual(await evaluate(`getComputedStyle(document.activeElement).backgroundColor`), 'rgba(0, 0, 0, 0)');
         assert.equal(await evaluate(`document.querySelectorAll('[data-mdw-code-gap]').length`), 0);
         await key('ArrowUp', 'ArrowUp', 38);
         await settle();
@@ -66,6 +68,8 @@ test('browser: editable front matter and cursor navigation around raw HTML block
         await key('ArrowRight', 'ArrowRight', 39);
         await settle();
         assert.equal(await evaluate(`document.activeElement.matches('pre.mdw-front-matter .code-block-copy-btn')`), true);
+        assert.notEqual(await evaluate(`getComputedStyle(document.activeElement).outlineStyle`), 'none');
+        assert.notEqual(await evaluate(`getComputedStyle(document.activeElement).backgroundColor`), 'rgba(0, 0, 0, 0)');
         await key('ArrowDown', 'ArrowDown', 40);
         await settle();
         assert.equal(await evaluate(`getSelection().anchorNode.textContent`), 'Intro');
@@ -387,6 +391,413 @@ test('code block, Mermaid, and Front Matter toolbar buttons keep keyboard naviga
         await key('f', 'KeyF', 70, 2);
         await settle();
         assert.equal(await evaluate(`document.activeElement.id === 'editor' && !!getSelection().anchorNode?.parentElement?.closest('pre.mdw-front-matter code')`), true);
+
+        // Ctrl+K on an empty line inside Front Matter removes that line and moves caret up one line (to end of previous line)
+        await evaluate(`(() => {
+            const code = document.querySelector('pre.mdw-front-matter code');
+            code.textContent = 'title: Toolbar\\n\\nauthor: Ryoto\\n';
+            const range = document.createRange();
+            range.setStart(code.firstChild, 'title: Toolbar\\n'.length);
+            range.collapse(true);
+            document.getElementById('editor').focus();
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+        })()`);
+        await settle();
+        await key('k', 'KeyK', 75, 2);
+        await settle();
+        assert.equal(await evaluate(`document.querySelector('pre.mdw-front-matter code').textContent`), 'title: Toolbar\nauthor: Ryoto\n');
+        assert.equal(await evaluate(`(() => {
+            const code = document.querySelector('pre.mdw-front-matter code');
+            const sel = getSelection();
+            const r = document.createRange();
+            r.selectNodeContents(code);
+            r.setEnd(sel.anchorNode, sel.anchorOffset);
+            return r.toString();
+        })()`), 'title: Toolbar');
+
         assert.deepEqual(await evaluate(`window.editorErrors`), []);
+    });
+});
+
+test('manual typing (---/+++ + Enter) and pasting front matter create front matter only at document start', { timeout: 30_000 }, async (t) => {
+    const pressEnter = async (connection, sessionId, settle) => {
+        await connection.send('Input.dispatchKeyEvent', {
+            type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: '\r', unmodifiedText: '\r',
+        }, sessionId);
+        await connection.send('Input.dispatchKeyEvent', {
+            type: 'char', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: '\r', unmodifiedText: '\r',
+        }, sessionId);
+        await connection.send('Input.dispatchKeyEvent', {
+            type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
+        }, sessionId);
+        await settle();
+    };
+
+    const dispatchPlainPaste = async (evaluate, settle, text) => {
+        await evaluate(`(() => {
+            const editor = document.getElementById('editor');
+            const dt = new DataTransfer();
+            dt.setData('text/plain', ${JSON.stringify(text)});
+            const event = new ClipboardEvent('paste', {
+                clipboardData: dt,
+                bubbles: true,
+                cancelable: true,
+            });
+            editor.dispatchEvent(event);
+        })()`);
+        await settle();
+    };
+
+    await t.test('typing --- on line 1 stays text until Enter converts it into expanded YAML front matter, while --- on line 2 becomes hr', async (st) => {
+        const { evaluate, settle, connection, sessionId } = await openEditor(st, '', { platform: 'MacIntel' });
+        await evaluate(`(() => {
+            const editor = document.getElementById('editor');
+            editor.focus();
+            const p = editor.querySelector('p') || editor;
+            const range = document.createRange();
+            range.setStart(p, 0);
+            range.collapse(true);
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+        })()`);
+        await settle();
+
+        for (const ch of '---') {
+            await connection.send('Input.insertText', { text: ch }, sessionId);
+        }
+        await settle();
+        assert.equal(await evaluate(`document.querySelectorAll('#editor hr').length`), 0);
+        assert.equal(await evaluate(`document.getElementById('editor').textContent.trim()`), '---');
+
+        await pressEnter(connection, sessionId, settle);
+        assert.equal(await evaluate(`document.querySelectorAll('#editor pre.mdw-front-matter[data-mdw-front-matter="yaml"]').length`), 1);
+        assert.equal(await evaluate(`document.querySelector('#editor pre.mdw-front-matter').getAttribute('data-front-matter-collapsed')`), 'false');
+        assert.equal(await evaluate(`!!getSelection().anchorNode?.parentElement?.closest('pre.mdw-front-matter code')`), true);
+
+        await connection.send('Input.insertText', { text: 'title: Typed' }, sessionId);
+        await settle();
+        assert.match(await evaluate(`document.querySelector('#editor pre.mdw-front-matter code').textContent`), /^title: Typed/);
+        assert.deepEqual(await evaluate(`window.editorErrors`), []);
+
+        // Verify --- on line 2 still becomes <hr>
+        const second = await openEditor(st, 'Intro\n\n', { platform: 'MacIntel' });
+        await second.evaluate(`(() => {
+            const editor = document.getElementById('editor');
+            const p = document.createElement('p');
+            p.appendChild(document.createElement('br'));
+            editor.appendChild(p);
+            editor.focus();
+            const range = document.createRange();
+            range.setStart(p, 0);
+            range.collapse(true);
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+        })()`);
+        await second.settle();
+        for (const ch of '---') {
+            await second.connection.send('Input.insertText', { text: ch }, second.sessionId);
+        }
+        await second.settle();
+        assert.equal(await second.evaluate(`document.querySelectorAll('#editor hr').length`), 1);
+        assert.equal(await second.evaluate(`document.querySelectorAll('#editor pre.mdw-front-matter').length`), 0);
+        assert.deepEqual(await second.evaluate(`window.editorErrors`), []);
+    });
+
+    await t.test('typing +++ and Enter on line 1 creates expanded TOML front matter', async (st) => {
+        const { evaluate, settle, connection, sessionId } = await openEditor(st, '', { platform: 'MacIntel' });
+        await evaluate(`(() => {
+            const editor = document.getElementById('editor');
+            editor.focus();
+            const p = editor.querySelector('p') || editor;
+            const range = document.createRange();
+            range.setStart(p, 0);
+            range.collapse(true);
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+        })()`);
+        await settle();
+
+        await connection.send('Input.insertText', { text: '+++' }, sessionId);
+        await settle();
+        await pressEnter(connection, sessionId, settle);
+        assert.equal(await evaluate(`document.querySelectorAll('#editor pre.mdw-front-matter[data-mdw-front-matter="toml"]').length`), 1);
+        assert.equal(await evaluate(`document.querySelector('#editor pre.mdw-front-matter').getAttribute('data-front-matter-collapsed')`), 'false');
+        assert.equal(await evaluate(`!!getSelection().anchorNode?.parentElement?.closest('pre.mdw-front-matter code')`), true);
+        assert.deepEqual(await evaluate(`window.editorErrors`), []);
+    });
+
+    await t.test('pasting front matter with Markdown body at document start creates front matter and body, while mid-document paste does not', async (st) => {
+        const { evaluate, settle } = await openEditor(st, '', { platform: 'MacIntel' });
+        await evaluate(`(() => {
+            const editor = document.getElementById('editor');
+            editor.focus();
+            const p = editor.querySelector('p') || editor;
+            const range = document.createRange();
+            range.setStart(p, 0);
+            range.collapse(true);
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+        })()`);
+        await settle();
+
+        await dispatchPlainPaste(
+            evaluate,
+            settle,
+            '---\ntitle: Pasted\ntags:\n  - a\n---\n\n# Heading\n\nBody paragraph\n'
+        );
+
+        assert.equal(await evaluate(`document.querySelectorAll('#editor pre.mdw-front-matter[data-mdw-front-matter="yaml"]').length`), 1);
+        assert.equal(await evaluate(`document.querySelector('#editor pre.mdw-front-matter').getAttribute('data-front-matter-collapsed')`), 'false');
+        assert.equal(await evaluate(`document.querySelector('#editor pre.mdw-front-matter code').textContent`), 'title: Pasted\ntags:\n  - a\n');
+        assert.equal(await evaluate(`document.querySelector('#editor h1')?.textContent`), 'Heading');
+        assert.equal(await evaluate(`document.querySelector('#editor p')?.textContent`), 'Body paragraph');
+        assert.deepEqual(await evaluate(`window.editorErrors`), []);
+
+        // Pasting front matter on line 2 after existing body must NOT create a front matter block
+        const mid = await openEditor(st, 'Intro\n', { platform: 'MacIntel' });
+        await mid.evaluate(`(() => {
+            const editor = document.getElementById('editor');
+            const p = document.createElement('p');
+            p.appendChild(document.createElement('br'));
+            editor.appendChild(p);
+            editor.focus();
+            const range = document.createRange();
+            range.setStart(p, 0);
+            range.collapse(true);
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+        })()`);
+        await mid.settle();
+
+        await dispatchPlainPaste(mid.evaluate, mid.settle, '---\ntitle: Mid\n---\n');
+        assert.equal(await mid.evaluate(`document.querySelectorAll('#editor pre.mdw-front-matter').length`), 0);
+        assert.deepEqual(await mid.evaluate(`window.editorErrors`), []);
+    });
+});
+
+test('front matter can be deleted via empty Backspace/Delete, range selection, collapsed header Backspace, and Cmd+A', { timeout: 30_000 }, async (t) => {
+    const source = [
+        '---',
+        'title: Removable',
+        'date: 2026-12-07',
+        '---',
+        '',
+        'Hello world',
+        '',
+    ].join('\n');
+
+    await t.test('Backspace and Delete inside an empty front matter block remove it and move caret to body', async (st) => {
+        const { evaluate, key, settle } = await openEditor(st, '---\n---\n\nKeep body\n', { platform: 'MacIntel' });
+        await evaluate(`window.postMessage({ type: 'settings', settings: { frontMatterCollapsedByDefault: false } }, '*')`);
+        await settle();
+        await evaluate(`(() => {
+            const code = document.querySelector('#editor pre.mdw-front-matter code');
+            const range = document.createRange();
+            range.setStart(code.firstChild || code, 0);
+            range.collapse(true);
+            document.getElementById('editor').focus();
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+        })()`);
+        await settle();
+
+        await key('Backspace', 'Backspace', 8);
+        await settle();
+        assert.equal(await evaluate(`document.querySelectorAll('#editor pre.mdw-front-matter').length`), 0);
+        assert.equal(await evaluate(`document.querySelector('#editor p')?.textContent`), 'Keep body');
+        assert.equal(await evaluate(`getSelection().anchorNode?.textContent`), 'Keep body');
+        assert.deepEqual(await evaluate(`window.editorErrors`), []);
+
+        // Also verify Delete key on an empty front matter block
+        const second = await openEditor(st, '---\n---\n\nKeep body\n', { platform: 'MacIntel' });
+        await second.evaluate(`window.postMessage({ type: 'settings', settings: { frontMatterCollapsedByDefault: false } }, '*')`);
+        await second.settle();
+        await second.evaluate(`(() => {
+            const code = document.querySelector('#editor pre.mdw-front-matter code');
+            const range = document.createRange();
+            range.setStart(code.firstChild || code, 0);
+            range.collapse(true);
+            document.getElementById('editor').focus();
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+        })()`);
+        await second.settle();
+
+        await second.key('Delete', 'Delete', 46);
+        await second.settle();
+        assert.equal(await second.evaluate(`document.querySelectorAll('#editor pre.mdw-front-matter').length`), 0);
+        assert.equal(await second.evaluate(`document.querySelector('#editor p')?.textContent`), 'Keep body');
+        assert.deepEqual(await second.evaluate(`window.editorErrors`), []);
+    });
+
+    await t.test('range-selecting all text in front matter or spanning front matter into body deletes cleanly on Backspace', async (st) => {
+        const { evaluate, key, settle } = await openEditor(st, source, { platform: 'MacIntel' });
+        await evaluate(`window.postMessage({ type: 'settings', settings: { frontMatterCollapsedByDefault: false } }, '*')`);
+        await settle();
+
+        // Select all content inside front matter code
+        await evaluate(`(() => {
+            const code = document.querySelector('#editor pre.mdw-front-matter code');
+            const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+            const texts = [];
+            for (let n = walker.nextNode(); n; n = walker.nextNode()) texts.push(n);
+            const first = texts[0];
+            const last = texts[texts.length - 1];
+            const endOffset = last.textContent.endsWith('\\n') ? last.textContent.length - 1 : last.textContent.length;
+            const range = document.createRange();
+            range.setStart(first, 0);
+            range.setEnd(last, endOffset);
+            document.getElementById('editor').focus();
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+        })()`);
+        await settle();
+
+        assert.equal(await evaluate(`document.querySelector('#editor pre.mdw-front-matter').classList.contains('md-block-whole-selected')`), true);
+        await key('Backspace', 'Backspace', 8);
+        await settle();
+        assert.equal(await evaluate(`document.querySelectorAll('#editor pre.mdw-front-matter').length`), 0);
+        assert.equal(await evaluate(`document.querySelector('#editor p')?.textContent`), 'Hello world');
+        assert.deepEqual(await evaluate(`window.editorErrors`), []);
+
+        // Select from front matter start partway into following body ("Hello ")
+        const cross = await openEditor(st, source, { platform: 'MacIntel' });
+        await cross.evaluate(`window.postMessage({ type: 'settings', settings: { frontMatterCollapsedByDefault: false } }, '*')`);
+        await cross.settle();
+        await cross.evaluate(`(() => {
+            const code = document.querySelector('#editor pre.mdw-front-matter code');
+            const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+            const first = walker.nextNode();
+            const bodyText = document.querySelector('#editor p').firstChild;
+            const range = document.createRange();
+            range.setStart(first, 0);
+            range.setEnd(bodyText, 6);
+            document.getElementById('editor').focus();
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+        })()`);
+        await cross.settle();
+
+        await cross.key('Backspace', 'Backspace', 8);
+        await cross.settle();
+        assert.equal(await cross.evaluate(`document.querySelectorAll('#editor pre.mdw-front-matter').length`), 0);
+        assert.equal(await cross.evaluate(`document.querySelector('#editor p')?.textContent`), 'world');
+        assert.deepEqual(await cross.evaluate(`window.editorErrors`), []);
+    });
+
+    await t.test('Backspace on focused collapsed front matter header removes it, and Cmd+A + Backspace clears the whole editor', async (st) => {
+        const { evaluate, key, settle, select } = await openEditor(st, source, { platform: 'MacIntel' });
+        await select(`[document.querySelector('#editor p').firstChild, 0]`);
+        await key('ArrowUp', 'ArrowUp', 38);
+        await settle();
+        assert.equal(await evaluate(`document.activeElement.matches('pre.mdw-front-matter .front-matter-toggle')`), true);
+
+        await key('Backspace', 'Backspace', 8);
+        await settle();
+        assert.equal(await evaluate(`document.querySelectorAll('#editor pre.mdw-front-matter').length`), 0);
+        assert.equal(await evaluate(`document.querySelector('#editor p')?.textContent`), 'Hello world');
+        assert.equal(await evaluate(`document.activeElement.id`), 'editor');
+        assert.deepEqual(await evaluate(`window.editorErrors`), []);
+
+        // Cmd+A while focused on collapsed front matter header selects everything and Backspace clears it
+        const all = await openEditor(st, source, { platform: 'MacIntel' });
+        await all.select(`[document.querySelector('#editor p').firstChild, 0]`);
+        await all.key('ArrowUp', 'ArrowUp', 38);
+        await all.settle();
+        assert.equal(await all.evaluate(`document.activeElement.matches('pre.mdw-front-matter .front-matter-toggle')`), true);
+
+        await all.key('a', 'KeyA', 65, 4);
+        await all.settle();
+        assert.equal(await all.evaluate(`document.querySelector('#editor pre.mdw-front-matter').classList.contains('md-block-whole-selected')`), true);
+        await all.key('Backspace', 'Backspace', 8);
+        await all.settle();
+        assert.equal(await all.evaluate(`document.querySelectorAll('#editor pre.mdw-front-matter').length`), 0);
+        assert.equal(await all.evaluate(`document.getElementById('editor').textContent.trim()`), '');
+        assert.deepEqual(await all.evaluate(`window.editorErrors`), []);
+    });
+
+    await t.test('Backspace below front matter, Backspace at offset 0 of non-empty front matter, Cut across front matter, and Search in collapsed front matter behave safely', async (st) => {
+        // 1. Backspace at offset 0 of body below collapsed front matter does not suck body into hidden YAML
+        const { evaluate, key, settle, select } = await openEditor(st, source, { platform: 'MacIntel' });
+        await select(`[document.querySelector('#editor p').firstChild, 0]`);
+        await key('Backspace', 'Backspace', 8);
+        await settle();
+        assert.equal(await evaluate(`document.querySelectorAll('#editor pre.mdw-front-matter').length`), 1);
+        assert.equal(await evaluate(`document.querySelector('#editor p')?.textContent`), 'Hello world');
+        assert.equal(await evaluate(`document.activeElement.matches('pre.mdw-front-matter .front-matter-toggle')`), true);
+
+        // 2. Backspace at offset 0 of body below expanded front matter moves caret to end of YAML without merging body
+        await evaluate(`window.postMessage({ type: 'settings', settings: { frontMatterCollapsedByDefault: false } }, '*')`);
+        await settle();
+        await select(`[document.querySelector('#editor p').firstChild, 0]`);
+        await key('Backspace', 'Backspace', 8);
+        await settle();
+        assert.equal(await evaluate(`document.querySelector('#editor p')?.textContent`), 'Hello world');
+        assert.equal(await evaluate(`document.querySelector('#editor pre.mdw-front-matter code').textContent`), 'title: Removable\ndate: 2026-12-07\n');
+        assert.equal(await evaluate(`!!getSelection().anchorNode?.parentElement?.closest('pre.mdw-front-matter code')`), true);
+
+        // 3. Backspace at offset 0 of non-empty front matter keeps YAML intact instead of unwrapping to <p>
+        await evaluate(`(() => {
+            const code = document.querySelector('#editor pre.mdw-front-matter code');
+            const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+            const first = walker.nextNode();
+            const range = document.createRange();
+            range.setStart(first, 0);
+            range.collapse(true);
+            document.getElementById('editor').focus();
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+        })()`);
+        await settle();
+        await key('Backspace', 'Backspace', 8);
+        await settle();
+        assert.equal(await evaluate(`document.querySelectorAll('#editor pre.mdw-front-matter').length`), 1);
+        assert.equal(await evaluate(`document.querySelector('#editor pre.mdw-front-matter code').textContent`), 'title: Removable\ndate: 2026-12-07\n');
+
+        // 4. Search matching inside collapsed front matter automatically expands it
+        await select(`[document.querySelector('#editor p').firstChild, 0]`);
+        await evaluate(`document.querySelector('#editor pre.mdw-front-matter .front-matter-toggle').click()`);
+        await settle();
+        assert.equal(await evaluate(`document.querySelector('#editor pre.mdw-front-matter').getAttribute('data-front-matter-collapsed')`), 'true');
+        await key('f', 'KeyF', 70, 4);
+        await settle();
+        await evaluate(`(() => {
+            const input = document.querySelector('.search-bar-input');
+            input.value = 'Removable';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        })()`);
+        await evaluate(`new Promise(r => setTimeout(r, 180))`);
+        await settle();
+        assert.equal(await evaluate(`document.querySelector('#editor pre.mdw-front-matter').getAttribute('data-front-matter-collapsed')`), 'false');
+        assert.equal(await evaluate(`document.querySelector('.search-bar-match-count')?.textContent`), '1/1');
+        assert.deepEqual(await evaluate(`window.editorErrors`), []);
+
+        // 5. Cut across front matter into body removes front matter and selected body cleanly
+        const cutDoc = await openEditor(st, source, { platform: 'MacIntel' });
+        await cutDoc.evaluate(`window.postMessage({ type: 'settings', settings: { frontMatterCollapsedByDefault: false } }, '*')`);
+        await cutDoc.settle();
+        await cutDoc.evaluate(`(() => {
+            const code = document.querySelector('#editor pre.mdw-front-matter code');
+            const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+            const first = walker.nextNode();
+            const bodyText = document.querySelector('#editor p').firstChild;
+            const range = document.createRange();
+            range.setStart(first, 0);
+            range.setEnd(bodyText, 6);
+            document.getElementById('editor').focus();
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+            const dt = new DataTransfer();
+            document.getElementById('editor').dispatchEvent(new ClipboardEvent('cut', {
+                clipboardData: dt,
+                bubbles: true,
+                cancelable: true,
+            }));
+        })()`);
+        await cutDoc.settle();
+        assert.equal(await cutDoc.evaluate(`document.querySelectorAll('#editor pre.mdw-front-matter').length`), 0);
+        assert.equal(await cutDoc.evaluate(`document.querySelector('#editor p')?.textContent`), 'world');
+        assert.deepEqual(await cutDoc.evaluate(`window.editorErrors`), []);
     });
 });

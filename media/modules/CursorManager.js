@@ -3033,6 +3033,9 @@ export class CursorManager {
             selection.addRange(hrRange);
             return true;
         }
+        if (block.tagName === 'PRE' && block.getAttribute('data-front-matter-collapsed') === 'true') {
+            return this.focusFrontMatterControl?.(block) ?? false;
+        }
         if (block.tagName === 'PRE' && block.getAttribute('data-math-view') === 'preview' &&
             this.revealMathSource?.(block)) {
             return this._placeCursorAtCodeBlockLastContentLineEnd(block, selection);

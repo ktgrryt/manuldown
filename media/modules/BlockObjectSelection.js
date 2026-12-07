@@ -24,6 +24,7 @@ const ATOMIC_CONTENT_SELECTOR = [
     'pre[data-math-view="preview"]',
     'pre[data-mermaid-view="diagram"]',
     'pre[data-html-view="preview"]',
+    'pre[data-front-matter-collapsed="true"]',
 ].join(', ');
 
 const INNER_OBJECT_SELECTOR = [
@@ -57,6 +58,7 @@ export class BlockObjectSelection {
                     'data-mermaid-view',
                     'data-math-view',
                     'data-html-view',
+                    'data-front-matter-collapsed',
                     'data-mdw-math',
                     'data-mdw-callout',
                     'data-mdw-toc',
@@ -100,7 +102,8 @@ export class BlockObjectSelection {
                     : blockquote ? block : null;
             const preview = block.getAttribute('data-mermaid-view') === 'diagram' ||
                 block.getAttribute('data-math-view') === 'preview' ||
-                block.getAttribute('data-html-view') === 'preview';
+                block.getAttribute('data-html-view') === 'preview' ||
+                block.getAttribute('data-front-matter-collapsed') === 'true';
             const eligible = opaqueBlock || (!excluded && !!(code || formula || toc || atomicMedia || container));
             let selected = false;
             if (eligible && ranges.length) {

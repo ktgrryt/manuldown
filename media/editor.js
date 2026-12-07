@@ -55,11 +55,17 @@ import {
 } from './modules/MarkdownHeadingSlug.js';
 import { InlineTocManager } from './modules/InlineTocManager.js';
 import {
+    computeFrontMatterCtrlKEmptyLineDeletion,
+    createFrontMatterBlock,
     findLeadingFrontMatterBlock,
+    getFrontMatterRangeDeletePlan,
     handleBeforeInputAboveFrontMatter,
     insertFrontMatterAtTop,
+    isAtDocumentStartLineForFrontMatter,
+    isEmptyFrontMatterBlock,
     isRangeBeforeLeadingFrontMatter,
     normalizeCaretAboveFrontMatter,
+    parseLeadingFrontMatterText,
     placeCaretAtFrontMatterStart
 } from './modules/FrontMatterHelper.js';
 import { OpaqueSourceManager } from './modules/OpaqueSourceManager.js';
@@ -1851,7 +1857,19 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         recordCtrlNavHandled: (direction, fromCommand) => recordCtrlNavHandled(direction, fromCommand),
         beforeChange: () => { typingUndoGroup.break(); stateManager.saveState(); },
         getFrontMatterCollapsedByDefault: () => settingsState.frontMatterCollapsedByDefault !== false,
-        moveBelowCollapsedFrontMatter: (pre) => moveCursorBelowCollapsedFrontMatter(pre)
+        moveBelowCollapsedFrontMatter: (pre) => moveCursorBelowCollapsedFrontMatter(pre),
+        deleteFrontMatterBlock: (pre) => {
+            if (!pre || !editor.contains(pre) || !pre.hasAttribute('data-mdw-front-matter')) return false;
+            const selection = window.getSelection();
+            if (!selection) return false;
+            typingUndoGroup.break();
+            stateManager.saveState();
+            focusEditorWithoutScroll();
+            deleteCodeBlock(pre, selection);
+            stateManager.commitStateAfterChange();
+            notifyChangeImmediate();
+            return true;
+        }
     });
     const mermaidViewer = new MermaidViewer(editor, {
         isMac,
@@ -2087,11 +2105,29 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
     });
     const searchManager = new SearchManager(editor, {
         onDidClose: preserveViewportAfterSearchClose,
+        onRevealMatch: (range) => {
+            const container = range?.startContainer;
+            const element = container && container.nodeType === Node.ELEMENT_NODE
+                ? container
+                : container?.parentElement;
+            const collapsedFrontMatter = element?.closest?.('pre[data-mdw-front-matter][data-front-matter-collapsed="true"]');
+            if (collapsedFrontMatter) {
+                codeBlockManager.setFrontMatterCollapsed(collapsedFrontMatter, false);
+            }
+        },
         onWillReplace: (range) => {
             typingUndoGroup.break();
             stateManager.beginChangeAtSelection(stateManager.saveRange(range));
         },
         onDidReplace: (range) => {
+            const container = range?.startContainer;
+            const element = container && container.nodeType === Node.ELEMENT_NODE
+                ? container
+                : container?.parentElement;
+            const frontMatter = element?.closest?.('pre[data-mdw-front-matter]');
+            if (frontMatter) {
+                codeBlockManager._updateFrontMatterPreview(frontMatter);
+            }
             stateManager.commitStateAfterChange({
                 changeSelection: stateManager.saveRange(range)
             });
@@ -8984,6 +9020,49 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         return true;
     }
 
+    // Native block merging at the start of the line below front matter would
+    // pull body text into YAML/TOML (or into hidden collapsed code).
+    function handleBackspaceAfterFrontMatter(selection, range) {
+        if (!selection || !range || !range.collapsed || !editor.contains(range.startContainer)) return false;
+        const block = getClosestBlockElement(range.startContainer);
+        if (!block || block.parentElement !== editor || !/^(P|DIV|H[1-6])$/.test(block.tagName)) return false;
+        if (/^H[1-6]$/.test(block.tagName) && isEffectivelyEmptyBlock(block)) return false;
+        const prev = block.previousElementSibling;
+        const isFrontMatterPrev = !!(
+            prev &&
+            prev.tagName === 'PRE' &&
+            (prev.hasAttribute('data-mdw-front-matter') || prev.getAttribute('data-mdw-opaque-kind') === 'front-matter')
+        );
+        if (!isFrontMatterPrev || !isAtBlockStartForRange(range, block)) return false;
+
+        if (prev.hasAttribute('data-mdw-opaque-source')) {
+            opaqueSourceManager.selectBlock(prev);
+            return true;
+        }
+        if (typeof isEmptyFrontMatterBlock === 'function' && isEmptyFrontMatterBlock(prev)) {
+            stateManager.saveState();
+            prev.remove();
+            notifyChange();
+            stateManager.saveStateDebounced();
+            return true;
+        }
+        if (prev.getAttribute('data-front-matter-collapsed') === 'true') {
+            focusFrontMatterToggle(prev);
+            return true;
+        }
+        const code = prev.querySelector('code');
+        if (code) {
+            const text = cursorManager.getCodeBlockText(code);
+            const endOffset = text.endsWith('\n') ? text.length - 1 : text.length;
+            if (!cursorManager.setCodeBlockCursorOffset(code, selection, Math.max(0, endOffset))) {
+                placeCaretAtCodeBlockStart(code, selection);
+            }
+            return true;
+        }
+        focusFrontMatterToggle(prev);
+        return true;
+    }
+
     // Remove the list marker while keeping existing blocks and image nodes.
     // Inline content becomes a paragraph; paragraphs and child lists keep their
     // order without being nested inside another paragraph.
@@ -9029,6 +9108,8 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
 
         const range = selection.getRangeAt(0);
         if (handleBackspaceAfterMathBlock(selection, range)) return true;
+        if (typeof handleBackspaceAfterFrontMatter === 'function' &&
+            handleBackspaceAfterFrontMatter(selection, range)) return true;
         let container = range.commonAncestorContainer;
         let offset = range.startOffset;
 
@@ -9777,6 +9858,11 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 if (codeCandidate) {
                     codeBlock = codeCandidate;
                     preBlock = resolvedPre;
+                } else if (resolvedPre.hasAttribute('data-mdw-front-matter') && range.collapsed) {
+                    deleteCodeBlock(resolvedPre, selection);
+                    notifyChange();
+                    stateManager.saveStateDebounced();
+                    return true;
                 }
             }
         }
@@ -9837,6 +9923,11 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             }
 
             if (cursorOffset !== null && cursorOffset === 0) {
+                if (preBlock.hasAttribute('data-mdw-front-matter')) {
+                    // Non-empty front matter sits at document start; do not
+                    // unwrap multiline YAML/TOML into a single collapsed paragraph.
+                    return true;
+                }
                 // コードブロックの先頭 - 段落に変換
                 const p = document.createElement('p');
                 p.textContent = codeText;
@@ -10345,7 +10436,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         if (activeElement && activeElement !== document.body) {
             if (!editor.contains(activeElement)) return false;
             if (activeElement.closest?.('input:not([type="checkbox"]), textarea, select, button')) {
-                return false;
+                if (!activeElement.closest?.('.code-block-toolbar button')) {
+                    return false;
+                }
             }
         } else if (
             (targetElement && targetElement !== document.body && targetElement !== document.documentElement && !editor.contains(targetElement)) ||
@@ -10435,7 +10528,12 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         const normalizedText = rawText.replace(/[\u200B\u2060]/g, '');
         const fenceMatch = normalizedText.match(/^\s*```\s*([A-Za-z0-9_-]+)?\s*$/);
         const isMathFence = !fenceMatch && /^\s*\$\$\s*$/.test(normalizedText);
-        if (!fenceMatch && !isMathFence) {
+        const frontMatterMatch = !fenceMatch && !isMathFence &&
+            typeof isAtDocumentStartLineForFrontMatter === 'function' &&
+            isAtDocumentStartLineForFrontMatter(editor, textNode)
+            ? normalizedText.match(/^(---|\+\+\+)[ \t]*$/)
+            : null;
+        if (!fenceMatch && !isMathFence && !frontMatterMatch) {
             return false;
         }
 
@@ -10467,7 +10565,12 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         stateManager.saveState();
 
         let pre;
-        if (isMathFence) {
+        if (frontMatterMatch) {
+            const format = frontMatterMatch[1] === '+++' ? 'toml' : 'yaml';
+            pre = createFrontMatterBlock(document, format);
+            pre.setAttribute('data-front-matter-collapsed', 'false');
+            codeBlockManager.addCodeBlockControls(pre, format);
+        } else if (isMathFence) {
             pre = createMathBlock();
         } else {
             const language = (fenceMatch[1] || '').toLowerCase();
@@ -10488,7 +10591,30 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
 
         const parent = textNode.parentElement;
         if (parent && parent !== editor) {
-            parent.replaceWith(pre);
+            if (frontMatterMatch) {
+                const afterNode = textNode.nextSibling;
+                const hasTrailingContent = Array.from(parent.childNodes || []).some((child) => {
+                    if (child === textNode) return false;
+                    if (child === afterNode && child.nodeType === Node.ELEMENT_NODE && child.tagName === 'BR') {
+                        return false;
+                    }
+                    if (child.nodeType === Node.TEXT_NODE) {
+                        return (child.textContent || '').replace(/[\u200B\u2060\uFEFF\u00A0\s]/g, '') !== '';
+                    }
+                    return true;
+                });
+                if (hasTrailingContent) {
+                    if (afterNode && afterNode.nodeType === Node.ELEMENT_NODE && afterNode.tagName === 'BR') {
+                        afterNode.remove();
+                    }
+                    textNode.remove();
+                    parent.parentNode.insertBefore(pre, parent);
+                } else {
+                    parent.replaceWith(pre);
+                }
+            } else {
+                parent.replaceWith(pre);
+            }
         } else {
             textNode.parentNode.replaceChild(pre, textNode);
         }
@@ -11413,6 +11539,103 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         return true;
     }
 
+    function handleFrontMatterRangeDelete(selection, range, options = {}) {
+        if (!selection || !range || range.collapsed || typeof getFrontMatterRangeDeletePlan !== 'function') {
+            return false;
+        }
+        const plan = getFrontMatterRangeDeletePlan(editor, range);
+        if (!plan) return false;
+
+        if (options.saveState !== false) {
+            typingUndoGroup.break();
+            stateManager.saveState();
+        }
+        pendingDeleteListItem = null;
+        pendingStrikeCleanup = false;
+
+        if (plan.mode === 'whole-block') {
+            deleteCodeBlock(plan.frontMatter, selection);
+            stateManager.commitStateAfterChange();
+            notifyChangeImmediate();
+            return true;
+        }
+
+        const { frontMatter, endContainer, endOffset } = plan;
+        frontMatter.remove();
+
+        if (!endContainer || !editor.contains(endContainer)) {
+            clearEditorContentAndPlaceCaret(selection);
+            stateManager.commitStateAfterChange();
+            notifyChangeImmediate();
+            return true;
+        }
+
+        const followingRange = document.createRange();
+        const firstChild = Array.from(editor.childNodes || []).find((node) => {
+            if (!node) return false;
+            if (node.nodeType === Node.TEXT_NODE) {
+                return !isIgnorableEditorTextValue(node.textContent || '');
+            }
+            return node.nodeType === Node.ELEMENT_NODE && !node.classList?.contains('md-table-insert-line');
+        }) || null;
+
+        if (
+            firstChild &&
+            firstChild.nodeType === Node.ELEMENT_NODE &&
+            /^(P|DIV|H[1-6])$/.test(firstChild.tagName) &&
+            firstChild.contains(endContainer)
+        ) {
+            const firstText = domUtils.getFirstTextNode(firstChild);
+            followingRange.setStart(firstText || firstChild, 0);
+        } else {
+            followingRange.setStart(editor, 0);
+        }
+        followingRange.setEnd(endContainer, endOffset);
+
+        if (isRangeCoveringEntireEditor(followingRange)) {
+            clearEditorContentAndPlaceCaret(selection);
+            stateManager.commitStateAfterChange();
+            notifyChangeImmediate();
+            return true;
+        }
+
+        selection.removeAllRanges();
+        selection.addRange(followingRange);
+        const deleted = document.execCommand('delete', false, null);
+        if (!deleted) {
+            try {
+                followingRange.deleteContents();
+                followingRange.collapse(true);
+                selection.removeAllRanges();
+                selection.addRange(followingRange);
+            } catch (_e) {
+                // noop
+            }
+        }
+        if (editor.childNodes.length === 0) {
+            clearEditorContentAndPlaceCaret(selection);
+        }
+        stateManager.commitStateAfterChange();
+        notifyChangeImmediate();
+        return true;
+    }
+
+    function handleEmptyFrontMatterForwardDelete(selection, range) {
+        if (!selection || !range || !range.collapsed || typeof isEmptyFrontMatterBlock !== 'function') {
+            return false;
+        }
+        const pre = domUtils.getParentElement(range.startContainer, 'PRE');
+        if (!pre || !isEmptyFrontMatterBlock(pre)) {
+            return false;
+        }
+        typingUndoGroup.break();
+        stateManager.saveState();
+        deleteCodeBlock(pre, selection);
+        stateManager.commitStateAfterChange();
+        notifyChangeImmediate();
+        return true;
+    }
+
     function handleBackspaceKeydown(e, context) {
         const { selection, range } = context;
         // Backspace (Ctrl+H) または Delete
@@ -11531,6 +11754,12 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                     notifyChangeImmediate();
                     return true;
                 }
+                if (typeof handleFrontMatterRangeDelete === 'function' &&
+                    handleFrontMatterRangeDelete(selection, range)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return true;
+                }
                 if (shouldFlagStrikeCleanupForDelete(range)) {
                     pendingStrikeCleanup = true;
                 }
@@ -11630,8 +11859,14 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                 }
             }
 
-            // Deleteキーの場合は引用境界の結合のみ先に処理し、それ以外はデフォルト動作を許可
+            // Deleteキーの場合は引用境界の結合・空フロントマター削除のみ先に処理し、それ以外はデフォルト動作を許可
             if (isForwardDelete) {
+                if (typeof handleEmptyFrontMatterForwardDelete === 'function' &&
+                    handleEmptyFrontMatterForwardDelete(selection, range)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return true;
+                }
                 if (handleBlockquoteForwardDelete(selection, range)) {
                     e.preventDefault();
                     e.stopPropagation();
@@ -18232,6 +18467,13 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             endRange.selectNodeContents(editingRoot);
             endRange.collapse(false);
         }
+        const startCode = domUtils.getParentElement(startRange.startContainer, 'CODE');
+        const startFrontMatter = startCode ? domUtils.getParentElement(startCode, 'PRE') : null;
+        if (startFrontMatter && startFrontMatter.hasAttribute('data-mdw-front-matter') &&
+            !startCode.contains(endRange.startContainer) && endRange.startContainer !== startCode) {
+            applySelectionRange(selection, startRange);
+            return null;
+        }
         applySelectionRange(selection, startRange);
 
         if (rangesShareSameCaretPosition(startRange, endRange)) {
@@ -18355,6 +18597,46 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         return true;
     }
 
+    function deleteEmptyFrontMatterLineForCtrlK(selection, range) {
+        if (!selection || !range || !range.collapsed ||
+            typeof computeFrontMatterCtrlKEmptyLineDeletion !== 'function') {
+            return false;
+        }
+        const codeBlock = domUtils.getParentElement(range.startContainer, 'CODE');
+        const preBlock = codeBlock ? domUtils.getParentElement(codeBlock, 'PRE') : null;
+        if (!preBlock || !codeBlock || !preBlock.hasAttribute('data-mdw-front-matter')) {
+            return false;
+        }
+
+        const rawText = cursorManager.getCodeBlockText(codeBlock);
+        const cursorOffset = getCodeBlockCursorOffset(codeBlock, range);
+        if (cursorOffset === null) return false;
+
+        const plan = computeFrontMatterCtrlKEmptyLineDeletion(rawText, cursorOffset);
+        if (!plan) return false;
+
+        if (!plan.changed) {
+            cursorManager.setCodeBlockCursorOffset(codeBlock, selection, plan.nextOffset);
+            pendingCtrlKDeleteSync = false;
+            suppressNextNativeCtrlKDelete = true;
+            setTimeout(() => {
+                suppressNextNativeCtrlKDelete = false;
+            }, 0);
+            return true;
+        }
+
+        stateManager.saveState();
+        emacsKillBuffer = '\n';
+        codeBlock.textContent = plan.nextText;
+        cursorManager.setCodeBlockCursorOffset(codeBlock, selection, plan.nextOffset);
+        if (codeBlock.className.match(/language-\w+/)) {
+            codeBlockManager.highlightSingleCodeBlock(codeBlock);
+            cursorManager.setCodeBlockCursorOffset(codeBlock, selection, plan.nextOffset);
+        }
+        finishCtrlKDocumentChange();
+        return true;
+    }
+
     function performCtrlKDeleteFromRange(selection, range) {
         if (!selection || !range || !editor.contains(range.commonAncestorContainer)) {
             return false;
@@ -18392,6 +18674,8 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             }
 
             if (deleteEmptyLineForCtrlK(selection, range)) return true;
+
+            if (deleteEmptyFrontMatterLineForCtrlK(selection, range)) return true;
 
             if (isCollapsedSelectionOnEmptyLineInTableCell(selection, range)) {
                 stateManager.saveState();
@@ -20544,7 +20828,9 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             if (e.cancelable && e.inputType === 'deleteContentBackward') {
                 const selection = window.getSelection();
                 const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-                if (handleBackspaceAfterMathBlock(selection, range)) {
+                if (handleBackspaceAfterMathBlock(selection, range) ||
+                    (typeof handleBackspaceAfterFrontMatter === 'function' &&
+                        handleBackspaceAfterFrontMatter(selection, range))) {
                     e.preventDefault();
                     return;
                 }
@@ -20634,6 +20920,14 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                     pendingStrikeCleanup = false;
                     pendingCtrlKDeleteSync = false;
                     notifyChangeImmediate();
+                    return;
+                }
+                if (range && !range.collapsed &&
+                    typeof handleFrontMatterRangeDelete === 'function' &&
+                    handleFrontMatterRangeDelete(selection, range)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    pendingListStructureRestore = null;
                     return;
                 }
                 const independentDeleteDirection = /Backward/i.test(e.inputType)
@@ -23996,11 +24290,135 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             return true;
         };
 
+        const tryInsertFrontMatterFromPastedText = (rawText, options = {}) => {
+            if (typeof rawText !== 'string' ||
+                typeof parseLeadingFrontMatterText !== 'function' ||
+                typeof createFrontMatterBlock !== 'function') {
+                return false;
+            }
+            const parsed = parseLeadingFrontMatterText(rawText);
+            if (!parsed) return false;
+
+            const ctx = getSelectionRangeForPaste();
+            if (!ctx) return false;
+            const { selection, range } = ctx;
+            if (isRangeInsideCodeBlock(range)) return false;
+
+            const startEl = range.startContainer.nodeType === Node.ELEMENT_NODE
+                ? range.startContainer
+                : range.startContainer.parentElement;
+            if (startEl?.closest?.('td, th, li, blockquote, [data-mdw-callout], [data-mdw-footnote-definition], [data-mdw-toc]')) {
+                return false;
+            }
+
+            const replacingEntireEditor = !range.collapsed && isRangeCoveringEntireEditor(range);
+            const existingFrontMatter = typeof findLeadingFrontMatterBlock === 'function'
+                ? findLeadingFrontMatterBlock(editor)
+                : null;
+            if (existingFrontMatter && !replacingEntireEditor) {
+                return false;
+            }
+
+            const atDocumentStart = replacingEntireEditor || (() => {
+                try {
+                    const beforeRange = document.createRange();
+                    beforeRange.setStart(editor, 0);
+                    beforeRange.setEnd(range.startContainer, range.startOffset);
+                    return typeof rangeContainsRenderableContent === 'function'
+                        ? !rangeContainsRenderableContent(beforeRange, { ignoreCalloutTitle: true })
+                        : (beforeRange.toString() || '').trim() === '';
+                } catch (_e) {
+                    return false;
+                }
+            })();
+            if (!atDocumentStart) return false;
+
+            stateManager.saveState();
+
+            if (replacingEntireEditor) {
+                editor.innerHTML = '';
+            } else if (!range.collapsed) {
+                range.deleteContents();
+                range.collapse(true);
+            }
+
+            const pre = createFrontMatterBlock(document, parsed.format);
+            if (parsed.format === 'yaml' && parsed.close === '...') {
+                pre.setAttribute('data-mdw-front-matter-close', '...');
+            }
+            const code = pre.querySelector('code');
+            code.textContent = parsed.body === '' ? '\n' : parsed.body;
+            pre.setAttribute('data-front-matter-collapsed', 'false');
+            codeBlockManager.addCodeBlockControls(pre, parsed.format);
+
+            if (replacingEntireEditor || editor.childNodes.length === 0) {
+                editor.appendChild(pre);
+            } else {
+                // Remove empty origin paragraph at start so no stray blank line remains.
+                let originBlock = range.startContainer;
+                while (originBlock && originBlock.parentNode !== editor) {
+                    originBlock = originBlock.parentNode;
+                }
+                const originIsEmptyParagraph = originBlock &&
+                    originBlock.nodeType === Node.ELEMENT_NODE &&
+                    (originBlock.tagName === 'P' || (originBlock.tagName === 'DIV' && originBlock.attributes.length === 0)) &&
+                    (originBlock.textContent || '').replace(/[\u200B\u2060\uFEFF\u00A0\s]/g, '') === '' &&
+                    !originBlock.querySelector('img, hr, table, pre, ul, ol, input, blockquote, [data-mdw-math], [data-mdw-footnote-ref], [data-mdw-opaque-source], [data-mdw-toc]');
+                if (originIsEmptyParagraph) {
+                    originBlock.replaceWith(pre);
+                } else {
+                    editor.insertBefore(pre, editor.firstChild);
+                }
+            }
+
+            if (codeBlockManager && typeof codeBlockManager.highlightSingleCodeBlock === 'function') {
+                codeBlockManager.highlightSingleCodeBlock(code);
+            }
+
+            const remainingBody = parsed.remaining.replace(/^(?:[ \t]*\n)+/, '');
+            if (remainingBody.trim() !== '') {
+                const bodyAnchor = document.createElement('p');
+                bodyAnchor.appendChild(document.createElement('br'));
+                editor.insertBefore(bodyAnchor, pre.nextSibling);
+                placeCollapsedCaret(selection, bodyAnchor, 0);
+
+                // Keep front matter + body paste as one Undo step.
+                const originalSaveState = stateManager.saveState;
+                stateManager.saveState = () => {};
+                try {
+                    const handledBody = insertTextWithPasteBehavior(remainingBody, {
+                        ...options,
+                        allowPlainTextFallback: true
+                    });
+                    if (!handledBody && bodyAnchor.parentNode) {
+                        bodyAnchor.remove();
+                    }
+                } finally {
+                    stateManager.saveState = originalSaveState;
+                }
+                return true;
+            }
+
+            const endOffset = parsed.body === ''
+                ? 0
+                : Math.max(0, parsed.body.replace(/\n$/, '').length);
+            if (!cursorManager.setCodeBlockCursorOffset(code, selection, endOffset)) {
+                placeCaretAtCodeBlockStart(code, selection);
+            }
+            editor.scrollTop = 0;
+            notifyChange();
+            return true;
+        };
+
         const insertTextWithPasteBehavior = (rawText, options = {}) => {
             const allowPlainTextFallback = options.allowPlainTextFallback !== false;
             const lineBreakMode = normalizeLineBreakMode(options.lineBreakMode);
             const selection = window.getSelection();
             if (!selection) return false;
+
+            if (rawText && typeof tryInsertFrontMatterFromPastedText === 'function' && tryInsertFrontMatterFromPastedText(rawText, options)) {
+                return true;
+            }
 
             if (rawText && tryInsertHorizontalRuleFromPastedText(rawText)) {
                 return true;
@@ -24582,6 +25000,11 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
                     notifyChangeImmediate();
                     return;
                 }
+                if (typeof handleFrontMatterRangeDelete === 'function' &&
+                    handleFrontMatterRangeDelete(selection, selectedRange, { saveState: false })) {
+                    hideImageResizeOverlay();
+                    return;
+                }
                 // Delete the way a native cut would, so list items and blocks
                 // around the selection merge as they do for Backspace.
                 const cutRangeDeleteListContext = captureRangeDeleteListContext(selectedRange);
@@ -24663,6 +25086,10 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
             typingUndoGroup.break();
             if (cuttingEntireEditor) {
                 clearEditorContentAndPlaceCaret(selection);
+            } else if (typeof handleFrontMatterRangeDelete === 'function' &&
+                handleFrontMatterRangeDelete(selection, range, { saveState: false })) {
+                hideImageResizeOverlay();
+                return;
             } else {
                 range.deleteContents();
                 range.collapse(true);

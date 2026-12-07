@@ -121,6 +121,49 @@ export class MarkdownConverter {
         return true;
     }
 
+    _isDocumentStartFrontMatterLine(node) {
+        if (!this.editor || !node || !this.editor.contains(node)) return false;
+        const element = node.nodeType === 1 ? node : node.parentElement;
+        if (!element || !this.editor.contains(element)) return false;
+        if (element.closest('pre, code, td, th, li, blockquote, h1, h2, h3, h4, h5, h6, [data-mdw-callout], [data-mdw-footnote-definition], [data-mdw-toc], [contenteditable="false"]')) {
+            return false;
+        }
+        let directChild = node;
+        while (directChild && directChild.parentNode !== this.editor) {
+            directChild = directChild.parentNode;
+        }
+        if (!directChild) return false;
+        const isIgnorable = (candidate) => {
+            if (!candidate) return true;
+            if (candidate.nodeType === 3) {
+                return (candidate.textContent || '').replace(/[\u200B\u2060\uFEFF\u00A0\s]/g, '') === '';
+            }
+            if (candidate.nodeType === 1) {
+                if (candidate.getAttribute('data-exclude-from-markdown') === 'true' ||
+                    candidate.getAttribute('aria-hidden') === 'true' ||
+                    candidate.classList?.contains('md-table-insert-line')) {
+                    return true;
+                }
+                if (candidate.getAttribute('data-mdw-code-gap') === 'true' &&
+                    (candidate.textContent || '').replace(/[\u200B\u2060\uFEFF\u00A0\s]/g, '') === '') {
+                    return true;
+                }
+            }
+            return false;
+        };
+        for (let sibling = directChild.previousSibling; sibling; sibling = sibling.previousSibling) {
+            if (!isIgnorable(sibling)) return false;
+        }
+        let current = node;
+        while (current && current !== directChild) {
+            for (let prev = current.previousSibling; prev; prev = prev.previousSibling) {
+                if (!isIgnorable(prev)) return false;
+            }
+            current = current.parentNode;
+        }
+        return true;
+    }
+
     /**
      * Replace the line that textNode starts with blockElement without touching
      * the rest of its parent: other lines of a paragraph become paragraphs of
@@ -860,9 +903,12 @@ export class MarkdownConverter {
         }
 
         // 水平線構文をチェック --- (3つ以上のハイフンのみ)
+        // 文書先頭1行目の "---" は Enter でフロントマター化できるよう待機する
         const hrMatch = rawText.match(/^-{3,}$/);
+        const deferFrontMatterOpening =
+            rawText === '---' && this._isDocumentStartFrontMatterLine(textNode);
         // An <hr> cannot live inside a list item or heading; there "---" stays text.
-        if (!isInTableCell && !isInListItem && !isInHeading && hrMatch && blockMarkerTyped(/^-{3,}$/)) {
+        if (!isInTableCell && !isInListItem && !isInHeading && !deferFrontMatterOpening && hrMatch && blockMarkerTyped(/^-{3,}$/)) {
             const hr = document.createElement('hr');
 
             this.notifyBeforeChange();

@@ -770,6 +770,220 @@ test('CodeBlockManager collapses Front Matter by default with key preview, respe
     }
 });
 
+test('Ctrl+K on an empty line inside front matter removes the empty line and moves the caret up one line', async () => {
+    const { computeFrontMatterCtrlKEmptyLineDeletion } = await frontMatterHelperModulePromise;
+
+    // Empty trailing line -> removed, caret moves to end of previous line
+    assert.deepEqual(
+        computeFrontMatterCtrlKEmptyLineDeletion('title: A\n\n', 9),
+        { changed: true, nextText: 'title: A\n', nextOffset: 8 }
+    );
+
+    // Empty middle line -> removed, caret moves up to end of previous line
+    assert.deepEqual(
+        computeFrontMatterCtrlKEmptyLineDeletion('title: A\n\ndate: B\n', 9),
+        { changed: true, nextText: 'title: A\ndate: B\n', nextOffset: 8 }
+    );
+
+    // Two consecutive empty lines -> deletes bottom empty line and steps up to the remaining empty line
+    assert.deepEqual(
+        computeFrontMatterCtrlKEmptyLineDeletion('title: A\n\n\n', 10),
+        { changed: true, nextText: 'title: A\n\n', nextOffset: 9 }
+    );
+
+    // Leading empty line -> removed, caret stays at start of line 0
+    assert.deepEqual(
+        computeFrontMatterCtrlKEmptyLineDeletion('\ntitle: A\n', 0),
+        { changed: true, nextText: 'title: A\n', nextOffset: 0 }
+    );
+
+    // Sole empty line -> no-op (keeps front matter editable without leaking into body)
+    assert.deepEqual(
+        computeFrontMatterCtrlKEmptyLineDeletion('\n', 0),
+        { changed: false, nextText: '\n', nextOffset: 0 }
+    );
+
+    // Non-empty line -> returns null so normal kill-to-line-end runs
+    assert.equal(computeFrontMatterCtrlKEmptyLineDeletion('title: A\n', 5), null);
+    assert.equal(computeFrontMatterCtrlKEmptyLineDeletion('title: A\n', 8), null);
+});
+
+test('parseLeadingFrontMatterText parses YAML and TOML front matter at the start of pasted text', async () => {
+    const { parseLeadingFrontMatterText } = await frontMatterHelperModulePromise;
+
+    assert.deepEqual(
+        parseLeadingFrontMatterText('---\ntitle: Hello\ntags:\n  - a\n---\n\n# Heading\n'),
+        {
+            format: 'yaml',
+            close: '---',
+            body: 'title: Hello\ntags:\n  - a\n',
+            remaining: '\n# Heading\n',
+        }
+    );
+
+    assert.deepEqual(
+        parseLeadingFrontMatterText('\uFEFF---\r\ntitle: Dots\r\n...\r\nBody'),
+        {
+            format: 'yaml',
+            close: '...',
+            body: 'title: Dots\n',
+            remaining: 'Body',
+        }
+    );
+
+    assert.deepEqual(
+        parseLeadingFrontMatterText('+++\ntitle = "Toml"\n+++\n'),
+        {
+            format: 'toml',
+            close: '+++',
+            body: 'title = "Toml"\n',
+            remaining: '',
+        }
+    );
+
+    assert.deepEqual(
+        parseLeadingFrontMatterText('---\n---'),
+        {
+            format: 'yaml',
+            close: '---',
+            body: '',
+            remaining: '',
+        }
+    );
+
+    // Non-front-matter inputs
+    assert.equal(parseLeadingFrontMatterText(''), null);
+    assert.equal(parseLeadingFrontMatterText('---'), null);
+    assert.equal(parseLeadingFrontMatterText('---\ntitle: Unclosed'), null);
+    assert.equal(parseLeadingFrontMatterText('Intro\n---\ntitle: Late\n---'), null);
+    assert.equal(parseLeadingFrontMatterText('----\ntitle: Four\n----'), null);
+});
+
+test('isAtDocumentStartLineForFrontMatter matches only the very first plain top-level line without existing front matter', async () => {
+    const { isAtDocumentStartLineForFrontMatter } = await frontMatterHelperModulePromise;
+
+    const firstLine = await createEditorFixture('<p>---</p><p>Later</p>');
+    try {
+        assert.equal(
+            isAtDocumentStartLineForFrontMatter(firstLine.editor, firstLine.editor.querySelector('p').firstChild),
+            true
+        );
+        assert.equal(
+            isAtDocumentStartLineForFrontMatter(firstLine.editor, firstLine.editor.querySelectorAll('p')[1].firstChild),
+            false
+        );
+    } finally {
+        firstLine.restoreGlobals();
+    }
+
+    const afterBr = await createEditorFixture('<p>foo<br>---</p>');
+    try {
+        assert.equal(
+            isAtDocumentStartLineForFrontMatter(afterBr.editor, afterBr.editor.querySelector('p').lastChild),
+            false
+        );
+    } finally {
+        afterBr.restoreGlobals();
+    }
+
+    for (const html of [
+        '<h1>---</h1>',
+        '<ul><li>---</li></ul>',
+        '<blockquote><p>---</p></blockquote>',
+        '<table><tbody><tr><td>---</td></tr></tbody></table>',
+        '<pre><code>---</code></pre>',
+        '<pre class="mdw-front-matter" data-mdw-front-matter="yaml"><code class="language-yaml">title: A\n</code></pre><p>---</p>',
+    ]) {
+        const fixture = await createEditorFixture(html);
+        try {
+            const target = fixture.editor.querySelector('p:last-of-type, h1, li, td, code');
+            assert.equal(
+                isAtDocumentStartLineForFrontMatter(fixture.editor, target.firstChild || target),
+                false,
+                html
+            );
+        } finally {
+            fixture.restoreGlobals();
+        }
+    }
+});
+
+test('getFrontMatterRangeDeletePlan and isEmptyFrontMatterBlock classify whole, cross-block, partial, and empty front matter selections', async () => {
+    const { getFrontMatterRangeDeletePlan, isEmptyFrontMatterBlock } = await frontMatterHelperModulePromise;
+
+    const fixture = await createEditorFixture(
+        '<pre class="mdw-front-matter" data-mdw-front-matter="yaml"><div class="code-block-toolbar front-matter-toolbar" contenteditable="false" data-exclude-from-markdown="true"></div><code class="language-yaml">title: Hello\ndate: 2026\n</code></pre><p>Body text</p>'
+    );
+    try {
+        const { editor } = fixture;
+        const doc = editor.ownerDocument;
+        const fm = editor.querySelector('pre.mdw-front-matter');
+        const code = fm.querySelector('code');
+        const codeText = code.firstChild;
+        const bodyText = editor.querySelector('p').firstChild;
+
+        assert.equal(isEmptyFrontMatterBlock(fm), false);
+
+        // Selecting all text inside code up to the trailing sentinel newline -> whole-block
+        const fullCode = doc.createRange();
+        fullCode.setStart(codeText, 0);
+        fullCode.setEnd(codeText, 'title: Hello\ndate: 2026'.length);
+        assert.deepEqual(getFrontMatterRangeDeletePlan(editor, fullCode), {
+            frontMatter: fm,
+            mode: 'whole-block',
+        });
+
+        // Partial selection inside code -> null
+        const partialStart = doc.createRange();
+        partialStart.setStart(codeText, 7);
+        partialStart.setEnd(codeText, 'title: Hello\ndate: 2026'.length);
+        assert.equal(getFrontMatterRangeDeletePlan(editor, partialStart), null);
+
+        const partialEnd = doc.createRange();
+        partialEnd.setStart(codeText, 0);
+        partialEnd.setEnd(codeText, 'title: Hello'.length);
+        assert.equal(getFrontMatterRangeDeletePlan(editor, partialEnd), null);
+
+        // Selecting from front matter start to offset 0 of following body -> whole-block
+        const toBodyStart = doc.createRange();
+        toBodyStart.setStart(codeText, 0);
+        toBodyStart.setEnd(bodyText, 0);
+        assert.deepEqual(getFrontMatterRangeDeletePlan(editor, toBodyStart), {
+            frontMatter: fm,
+            mode: 'whole-block',
+        });
+
+        // Selecting from front matter start partway into following body -> block-and-following
+        const intoBody = doc.createRange();
+        intoBody.setStart(codeText, 0);
+        intoBody.setEnd(bodyText, 5);
+        assert.deepEqual(getFrontMatterRangeDeletePlan(editor, intoBody), {
+            frontMatter: fm,
+            mode: 'block-and-following',
+            endContainer: bodyText,
+            endOffset: 5,
+        });
+
+        // Collapsed front matter selected via editor boundaries -> whole-block
+        fm.setAttribute('data-front-matter-collapsed', 'true');
+        const collapsedWhole = doc.createRange();
+        collapsedWhole.setStart(editor, 0);
+        collapsedWhole.setEnd(editor, 1);
+        assert.deepEqual(getFrontMatterRangeDeletePlan(editor, collapsedWhole), {
+            frontMatter: fm,
+            mode: 'whole-block',
+        });
+
+        // Empty front matter checks
+        code.textContent = '\n';
+        assert.equal(isEmptyFrontMatterBlock(fm), true);
+        code.remove();
+        assert.equal(isEmptyFrontMatterBlock(fm), true);
+    } finally {
+        fixture.restoreGlobals();
+    }
+});
+
 // ---- Opaque HTML Block Cursor Navigation Tests ----------------------------
 
 const RAW_HTML = '<pre class="mdw-opaque-source" contenteditable="false" data-mdw-opaque-kind="raw-html-block" data-mdw-opaque-source="PGRpdj5IVE1MPC9kaXY+Cg=="><code class="language-markdown">&lt;div&gt;HTML&lt;/div&gt;\n</code></pre>';

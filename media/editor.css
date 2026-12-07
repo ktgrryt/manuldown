@@ -1383,9 +1383,23 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
     color: var(--md-ui-foreground);
 }
 
+#editor pre.mdw-front-matter .front-matter-toggle:focus,
 #editor pre.mdw-front-matter .front-matter-toggle:focus-visible {
+    background: var(--md-ui-selected);
+    color: var(--md-ui-foreground);
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: -1px;
+}
+
+#editor pre.mdw-front-matter .front-matter-toggle:focus .front-matter-chevron,
+#editor pre.mdw-front-matter .front-matter-toggle:focus-visible .front-matter-chevron {
+    opacity: 1;
+}
+
+#editor pre.mdw-front-matter .front-matter-toggle:focus .front-matter-preview,
+#editor pre.mdw-front-matter .front-matter-toggle:focus-visible .front-matter-preview {
+    color: var(--md-ui-foreground);
+    opacity: 0.85;
 }
 
 #editor pre.mdw-front-matter .front-matter-chevron {
@@ -1462,6 +1476,15 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
 
 #editor pre.mdw-front-matter[data-front-matter-collapsed="true"]:hover .code-block-copy-btn,
 #editor pre.mdw-front-matter[data-front-matter-collapsed="true"]:focus-within .code-block-copy-btn {
+    opacity: 1;
+}
+
+#editor pre.mdw-front-matter .code-block-copy-btn:focus,
+#editor pre.mdw-front-matter .code-block-copy-btn:focus-visible {
+    background: var(--md-ui-selected);
+    color: var(--md-ui-foreground);
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
     opacity: 1;
 }
 

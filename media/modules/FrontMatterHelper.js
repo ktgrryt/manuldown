@@ -83,6 +83,71 @@ export function findLeadingFrontMatterBlock(editor) {
     return isFrontMatterBlock(first) ? first : null;
 }
 
+/**
+ * Parse a YAML (`---` ... `---`/`...`) or TOML (`+++` ... `+++`) front matter
+ * block from the start of pasted plain text. Returns null if the text does not
+ * start with a complete front matter block.
+ */
+export function parseLeadingFrontMatterText(rawText) {
+    if (typeof rawText !== 'string' || rawText === '') return null;
+    const normalized = rawText.replace(/\r\n?/g, '\n');
+    const match =
+        normalized.match(/^\uFEFF?(---)[ \t]*\n([\s\S]*?\n)?(---|\.\.\.)[ \t]*(?:\n|$)/) ||
+        normalized.match(/^\uFEFF?(\+\+\+)[ \t]*\n([\s\S]*?\n)?(\+\+\+)[ \t]*(?:\n|$)/);
+    if (!match) return null;
+    const open = match[1];
+    const close = match[3];
+    return {
+        format: open === '+++' ? 'toml' : 'yaml',
+        close,
+        body: match[2] ?? '',
+        remaining: normalized.slice(match[0].length)
+    };
+}
+
+/**
+ * Return true when `node` sits on the very first top-level line of `editor`
+ * with no preceding content, no enclosing quote/list/heading/table/callout/footnote,
+ * and no existing leading front matter block.
+ */
+export function isAtDocumentStartLineForFrontMatter(editor, node) {
+    if (!editor || !node || !editor.contains(node)) return false;
+    if (findLeadingFrontMatterBlock(editor)) return false;
+
+    const element = node.nodeType === 1 ? node : node.parentElement;
+    if (!element || !editor.contains(element)) return false;
+    if (element.closest('pre, code, td, th, li, blockquote, h1, h2, h3, h4, h5, h6, [data-mdw-callout], [data-mdw-footnote-definition], [data-mdw-toc], [contenteditable="false"]')) {
+        return false;
+    }
+
+    const directChild = getDirectEditorChild(editor, node);
+    if (!directChild) return false;
+    if (directChild.nodeType === 1 && !isPlainDirectParagraph(editor, directChild)) {
+        return false;
+    }
+
+    // Nothing meaningful may precede this first block in editor.
+    for (let sibling = directChild.previousSibling; sibling; sibling = sibling.previousSibling) {
+        if (isEditorUiNode(sibling) || isWhitespaceOnlyTextNode(sibling) || isEmptyCodeGap(sibling)) {
+            continue;
+        }
+        return false;
+    }
+
+    // Nothing meaningful (including a preceding <br> line break) may precede
+    // `node` inside the first block itself.
+    let current = node;
+    while (current && current !== directChild) {
+        for (let prev = current.previousSibling; prev; prev = prev.previousSibling) {
+            if (isEditorUiNode(prev) || isWhitespaceOnlyTextNode(prev)) continue;
+            return false;
+        }
+        current = current.parentNode;
+    }
+
+    return true;
+}
+
 function compareDomPositions(root, containerA, offsetA, containerB, offsetB) {
     const pathOf = (node, offset) => {
         const chain = [];
@@ -130,6 +195,252 @@ export function isRangeBeforeLeadingFrontMatter(editor, frontMatter, range) {
     if (!startBefore) return false;
     if (range.collapsed) return true;
     return isPositionBeforeLeadingFrontMatter(editor, frontMatter, range.endContainer, range.endOffset);
+}
+
+function getNodeTextWithLineBreaks(node) {
+    if (!node) return '';
+    if (node.nodeType === 3) return node.textContent || '';
+    if (node.nodeType !== 1 && node.nodeType !== 11) return '';
+    if (node.nodeType === 1) {
+        if (node.getAttribute?.('data-exclude-from-markdown') === 'true' ||
+            node.getAttribute?.('aria-hidden') === 'true') {
+            return '';
+        }
+        if (node.tagName === 'BR') return '\n';
+    }
+    let out = '';
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+        out += getNodeTextWithLineBreaks(child);
+    }
+    return out;
+}
+
+function fragmentHasMeaningfulContent(fragment) {
+    if (!fragment) return false;
+    for (let child = fragment.firstChild; child; child = child.nextSibling) {
+        if (child.nodeType === 3) {
+            if ((child.textContent || '').replace(/[\u200B\u2060\uFEFF\u00A0\s]/g, '') !== '') {
+                return true;
+            }
+            continue;
+        }
+        if (child.nodeType !== 1) continue;
+        if (child.getAttribute?.('data-exclude-from-markdown') === 'true' ||
+            child.getAttribute?.('aria-hidden') === 'true' ||
+            child.classList?.contains('md-table-insert-line') ||
+            child.tagName === 'BR') {
+            continue;
+        }
+        if (child.tagName === 'IMG' || child.tagName === 'HR' || child.tagName === 'TABLE' ||
+            child.tagName === 'PRE' || child.tagName === 'INPUT' ||
+            child.getAttribute?.('data-mdw-toc') === 'true' ||
+            child.hasAttribute?.('data-mdw-math') ||
+            child.hasAttribute?.('data-mdw-opaque-source')) {
+            return true;
+        }
+        if (fragmentHasMeaningfulContent(child)) return true;
+    }
+    return false;
+}
+
+export function isEmptyFrontMatterBlock(pre) {
+    if (!pre || pre.nodeType !== 1 || pre.tagName !== 'PRE' || !pre.hasAttribute('data-mdw-front-matter')) {
+        return false;
+    }
+    const code = pre.querySelector('code');
+    if (!code) return true;
+    const text = getNodeTextWithLineBreaks(code).replace(/[\u200B\u2060\uFEFF]/g, '');
+    return text.trim() === '';
+}
+
+function getTextAndOffsetInCode(code, targetContainer, targetOffset) {
+    if (!code) return { text: '', offset: -1 };
+    let text = '';
+    let foundOffset = -1;
+
+    const visit = (node) => {
+        if (node.nodeType === 3) {
+            const value = node.textContent || '';
+            if (node === targetContainer && foundOffset < 0) {
+                const clamped = Math.max(0, Math.min(targetOffset, value.length));
+                foundOffset = text.length + clamped;
+            }
+            text += value;
+            return;
+        }
+        if (node.nodeType !== 1) return;
+        if (node !== code && (
+            node.getAttribute?.('data-exclude-from-markdown') === 'true' ||
+            node.getAttribute?.('aria-hidden') === 'true'
+        )) {
+            return;
+        }
+        if (node.tagName === 'BR') {
+            if (node === targetContainer && foundOffset < 0) {
+                foundOffset = text.length;
+            }
+            text += '\n';
+            return;
+        }
+        const children = Array.from(node.childNodes || []);
+        for (let i = 0; i < children.length; i++) {
+            if (node === targetContainer && i === targetOffset && foundOffset < 0) {
+                foundOffset = text.length;
+            }
+            visit(children[i]);
+        }
+        if (node === targetContainer && targetOffset >= children.length && foundOffset < 0) {
+            foundOffset = text.length;
+        }
+    };
+
+    visit(code);
+    return { text, offset: foundOffset };
+}
+
+function hasMeaningfulContentAfterFrontMatter(editor, fmIndex, endContainer, endOffset) {
+    const doc = editor.ownerDocument || document;
+    try {
+        const followingRange = doc.createRange();
+        if (typeof followingRange.cloneContents === 'function') {
+            followingRange.setStart(editor, fmIndex + 1);
+            followingRange.setEnd(endContainer, endOffset);
+            return fragmentHasMeaningfulContent(followingRange.cloneContents());
+        }
+    } catch (_e) {
+        // Fall through to DOM-order walk.
+    }
+
+    // Fallback for minimal Range implementations (e.g. Domino unit tests).
+    let found = false;
+    const visit = (node) => {
+        if (found) return false;
+        if (node.nodeType === 3) {
+            const cmpEnd = compareDomPositions(editor, node, 0, endContainer, endOffset);
+            if (cmpEnd !== null && cmpEnd >= 0) return true;
+            const raw = node === endContainer
+                ? (node.textContent || '').slice(0, endOffset)
+                : (node.textContent || '');
+            if (raw.replace(/[\u200B\u2060\uFEFF\u00A0\s]/g, '') !== '') {
+                found = true;
+            }
+            return node === endContainer;
+        }
+        if (node.nodeType !== 1) return false;
+        if (node.getAttribute?.('data-exclude-from-markdown') === 'true' ||
+            node.getAttribute?.('aria-hidden') === 'true' ||
+            node.classList?.contains('md-table-insert-line') ||
+            node.tagName === 'BR') {
+            return false;
+        }
+        const cmpNodeStart = compareDomPositions(editor, node, 0, endContainer, endOffset);
+        if (cmpNodeStart !== null && cmpNodeStart >= 0) return true;
+        if (node.tagName === 'IMG' || node.tagName === 'HR' || node.tagName === 'TABLE' ||
+            node.tagName === 'PRE' || node.tagName === 'INPUT' ||
+            node.getAttribute?.('data-mdw-toc') === 'true' ||
+            node.hasAttribute?.('data-mdw-math') ||
+            node.hasAttribute?.('data-mdw-opaque-source')) {
+            found = true;
+            return true;
+        }
+        const children = Array.from(node.childNodes || []);
+        const limit = node === endContainer ? Math.min(endOffset, children.length) : children.length;
+        for (let i = 0; i < limit; i++) {
+            if (visit(children[i])) return true;
+        }
+        return node === endContainer;
+    };
+
+    const topChildren = Array.from(editor.childNodes || []);
+    for (let i = fmIndex + 1; i < topChildren.length; i++) {
+        if (visit(topChildren[i])) break;
+    }
+    return found;
+}
+
+/**
+ * Determine whether a non-collapsed deletion range covers the entire leading
+ * front matter block (either by itself or together with following body content).
+ */
+export function getFrontMatterRangeDeletePlan(editor, range) {
+    if (!editor || !range || range.collapsed) return null;
+    if (!editor.contains(range.startContainer) || !editor.contains(range.endContainer)) return null;
+
+    const frontMatter = findLeadingFrontMatterBlock(editor);
+    if (!frontMatter || frontMatter.parentNode !== editor) return null;
+
+    const fmIndex = Array.prototype.indexOf.call(editor.childNodes, frontMatter);
+    if (fmIndex < 0) return null;
+
+    const code = frontMatter.querySelector('code');
+
+    let startsAtOrBeforeFrontMatter = isPositionBeforeLeadingFrontMatter(
+        editor,
+        frontMatter,
+        range.startContainer,
+        range.startOffset
+    );
+    if (!startsAtOrBeforeFrontMatter && code &&
+        (range.startContainer === code || code.contains(range.startContainer))) {
+        const { text, offset } = getTextAndOffsetInCode(code, range.startContainer, range.startOffset);
+        if (offset >= 0) {
+            const beforeText = text.slice(0, offset).replace(/[\u200B\u2060\uFEFF]/g, '');
+            startsAtOrBeforeFrontMatter = beforeText === '';
+        }
+    }
+    if (!startsAtOrBeforeFrontMatter) return null;
+
+    const endVsAfterFm = compareDomPositions(editor, range.endContainer, range.endOffset, editor, fmIndex + 1);
+    if (endVsAfterFm !== null && endVsAfterFm >= 0) {
+        if (endVsAfterFm === 0) {
+            return { frontMatter, mode: 'whole-block' };
+        }
+        if (!hasMeaningfulContentAfterFrontMatter(editor, fmIndex, range.endContainer, range.endOffset)) {
+            return { frontMatter, mode: 'whole-block' };
+        }
+        return {
+            frontMatter,
+            mode: 'block-and-following',
+            endContainer: range.endContainer,
+            endOffset: range.endOffset
+        };
+    }
+
+    // Range ends inside frontMatter itself.
+    if (frontMatter.getAttribute('data-front-matter-collapsed') === 'true') {
+        if (range.endContainer === frontMatter && range.endOffset >= frontMatter.childNodes.length) {
+            return { frontMatter, mode: 'whole-block' };
+        }
+        return null;
+    }
+
+    if (!code) {
+        return { frontMatter, mode: 'whole-block' };
+    }
+
+    if (range.endContainer === frontMatter) {
+        const codeIndex = Array.prototype.indexOf.call(frontMatter.childNodes, code);
+        return codeIndex >= 0 && range.endOffset > codeIndex
+            ? { frontMatter, mode: 'whole-block' }
+            : null;
+    }
+
+    if (range.endContainer !== code && !code.contains(range.endContainer)) {
+        return null;
+    }
+
+    const { text, offset } = getTextAndOffsetInCode(code, range.endContainer, range.endOffset);
+    if (offset < 0) return null;
+    let afterText = text.slice(offset).replace(/[\u200B\u2060\uFEFF]/g, '');
+    // Code blocks keep one trailing placeholder newline; ignore that single sentinel.
+    if (afterText.endsWith('\n')) {
+        afterText = afterText.slice(0, -1);
+    }
+    if (afterText === '') {
+        return { frontMatter, mode: 'whole-block' };
+    }
+
+    return null;
 }
 
 export function placeCaretAtFrontMatterStart(editor, frontMatter, selection, options = {}) {
@@ -282,6 +593,121 @@ export function formatFrontMatterPreviewSummary(source, format = 'yaml', maxKeys
     if (keys.length === 0) return '';
     if (keys.length <= maxKeys) return keys.join(', ');
     return `${keys.slice(0, maxKeys).join(', ')} +${keys.length - maxKeys}`;
+}
+
+/**
+ * Compute the result of pressing Ctrl+K on an empty line inside front matter.
+ * Deletes that empty line and moves the caret up one line (to the end of the
+ * preceding line), or keeps offset 0 when deleting an empty first line.
+ * Returns null when the caret is not on an empty line.
+ */
+export function computeFrontMatterCtrlKEmptyLineRemoval(rawText, cursorOffset) {
+    const text = String(rawText || '').replace(/\r\n?/g, '\n');
+    const hasTrailingNewline = text.endsWith('\n');
+    const rawLines = text.split('\n');
+    const editableLines = hasTrailingNewline && rawLines.length > 1
+        ? rawLines.slice(0, -1)
+        : rawLines;
+    if (editableLines.length === 0) return null;
+
+    const clampedOffset = Math.max(0, Math.min(Number(cursorOffset) || 0, text.length));
+    let offset = 0;
+    let lineIndex = editableLines.length - 1;
+    for (let i = 0; i < editableLines.length; i++) {
+        const lineEnd = offset + editableLines[i].length;
+        if (clampedOffset <= lineEnd) {
+            lineIndex = i;
+            break;
+        }
+        offset = lineEnd + 1;
+    }
+
+    const currentLine = editableLines[lineIndex] || '';
+    if (currentLine.replace(/[\u200B\u2060\uFEFF]/g, '') !== '') {
+        return null;
+    }
+
+    if (editableLines.length === 1) {
+        return {
+            changed: false,
+            text: '\n',
+            caretOffset: 0
+        };
+    }
+
+    const nextLines = editableLines.slice(0, lineIndex).concat(editableLines.slice(lineIndex + 1));
+    const nextText = nextLines.join('\n') + '\n';
+    let caretOffset = 0;
+    if (lineIndex > 0) {
+        const targetLineIndex = lineIndex - 1;
+        let targetStart = 0;
+        for (let i = 0; i < targetLineIndex; i++) {
+            targetStart += nextLines[i].length + 1;
+        }
+        caretOffset = targetStart + nextLines[targetLineIndex].length;
+    }
+    return {
+        changed: true,
+        text: nextText,
+        caretOffset
+    };
+}
+
+/**
+ * When Ctrl+K is pressed on an empty line inside front matter, remove that
+ * empty line and move the caret up one line (to the end of the preceding line),
+ * or to offset 0 when removing a leading empty line.
+ * Returns null if the cursor is not on an empty line.
+ */
+export function computeFrontMatterCtrlKEmptyLineDeletion(rawText, cursorOffset) {
+    const text = String(rawText || '');
+    const hasTrailingNewline = text.endsWith('\n');
+    const body = hasTrailingNewline ? text.slice(0, -1) : text;
+    const contentLines = body.split('\n');
+    const rawLines = text.split('\n');
+
+    let lineIndex = 0;
+    let offset = 0;
+    let found = false;
+    for (let i = 0; i < rawLines.length; i++) {
+        const lineEnd = offset + rawLines[i].length;
+        if (cursorOffset <= lineEnd) {
+            lineIndex = i;
+            found = true;
+            break;
+        }
+        offset = lineEnd + 1;
+    }
+    if (!found) {
+        lineIndex = rawLines.length - 1;
+    }
+    if (lineIndex >= contentLines.length) {
+        lineIndex = contentLines.length - 1;
+    }
+
+    const currentLine = contentLines[lineIndex] ?? '';
+    if (currentLine.replace(/[\u200B\u2060\uFEFF]/g, '') !== '') {
+        return null;
+    }
+
+    if (contentLines.length <= 1) {
+        return { changed: false, nextText: '\n', nextOffset: 0 };
+    }
+
+    const nextLines = contentLines.slice();
+    nextLines.splice(lineIndex, 1);
+    const nextText = `${nextLines.join('\n')}\n`;
+
+    let nextOffset = 0;
+    if (lineIndex > 0) {
+        const targetLineIndex = lineIndex - 1;
+        for (let i = 0; i < targetLineIndex; i++) {
+            nextOffset += nextLines[i].length + 1;
+        }
+        nextOffset += nextLines[targetLineIndex].length;
+    }
+
+    return { changed: true, nextText, nextOffset };
 }
 
 export function createFrontMatterBlock(doc, format = 'yaml') {

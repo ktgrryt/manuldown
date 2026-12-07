@@ -41,6 +41,9 @@ export class CodeBlockManager {
         this.moveBelowCollapsedFrontMatter = typeof options.moveBelowCollapsedFrontMatter === 'function'
             ? options.moveBelowCollapsedFrontMatter
             : null;
+        this.deleteFrontMatterBlock = typeof options.deleteFrontMatterBlock === 'function'
+            ? options.deleteFrontMatterBlock
+            : null;
         this.SUPPORTED_LANGUAGES = [
             'javascript', 'typescript', 'python', 'java', 'c', 'cpp', 'csharp',
             'php', 'ruby', 'go', 'rust', 'swift', 'kotlin', 'scala',
@@ -2581,6 +2584,20 @@ export class CodeBlockManager {
                     ? document.activeElement.closest?.('button')
                     : null);
             if (!button) return;
+
+            if (isFrontMatter && button.classList.contains('front-matter-toggle') && !e.isComposing &&
+                !e.metaKey && !e.altKey && !e.shiftKey) {
+                const isCtrlH = typeof navigator !== 'undefined' &&
+                    /mac/i.test(navigator.platform || '') &&
+                    e.ctrlKey && e.key.toLowerCase() === 'h';
+                const isDeleteKey = !e.ctrlKey && (e.key === 'Backspace' || e.key === 'Delete');
+                if (isDeleteKey || isCtrlH) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    this.deleteFrontMatterBlock?.(pre);
+                    return;
+                }
+            }
 
             if (e.key === 'Escape' && !e.isComposing && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey &&
                 !button.closest('[role="menu"]')) {
