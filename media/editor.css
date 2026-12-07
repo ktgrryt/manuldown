@@ -796,11 +796,13 @@ body[data-list-dash-style="true"] #editor ul ul ul {
 }
 
 /* The outer frame represents a whole-block selection. Keep the native range
-   for copy/delete while hiding duplicate highlights on source and toolbar text. */
+   for copy/delete while hiding duplicate highlights on source, toolbar text,
+   and images (which use the resize frame or block outline instead). */
 #editor table.md-table-whole-selected::selection,
 #editor table.md-table-whole-selected *::selection,
 #editor .md-block-whole-selected::selection,
-#editor .md-block-whole-selected *::selection {
+#editor .md-block-whole-selected *::selection,
+#editor img::selection {
     background-color: transparent;
     color: inherit;
 }

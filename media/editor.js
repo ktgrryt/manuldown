@@ -3798,6 +3798,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
         selection.removeAllRanges();
         selection.addRange(range);
         updateImageCaretEdgeIndicators(selection);
+        blockObjectSelection?.update?.();
         return true;
     }
 

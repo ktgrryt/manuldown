@@ -268,3 +268,71 @@ test('image resize overlay suppresses duplicate whole-block selection outline wh
     assert.equal(overlay.style.display, 'none');
     assert.equal(second.classList.contains('md-image-resize-active'), false);
 });
+
+test('image selection suppresses native selection tint and syncs block selection immediately', async () => {
+    assert.match(
+        editorCss,
+        /#editor img::selection\s*\{[^}]*background-color:\s*transparent;/
+    );
+
+    const blockSelectionSource = fs.readFileSync(
+        path.join(__dirname, '..', 'media', 'modules', 'BlockObjectSelection.js'),
+        'utf8'
+    );
+    const { BlockObjectSelection } = await import(
+        `data:text/javascript;base64,${Buffer.from(blockSelectionSource).toString('base64')}`
+    );
+
+    const window = domino.createWindow(
+        '<div id="editor"><p><img id="photo" src="a.png"></p></div>'
+    );
+    const document = window.document;
+    const editor = document.getElementById('editor');
+    const photo = document.getElementById('photo');
+    let currentRange = null;
+    const selection = {
+        get rangeCount() { return currentRange ? 1 : 0; },
+        getRangeAt() { return currentRange; },
+        removeAllRanges() { currentRange = null; },
+        addRange(range) { currentRange = range; },
+    };
+    window.getSelection = () => selection;
+    document.createRange = () => ({
+        collapsed: true,
+        startContainer: null,
+        startOffset: 0,
+        endContainer: null,
+        endOffset: 0,
+        selectNode(node) {
+            const parent = node.parentNode;
+            const index = Array.prototype.indexOf.call(parent.childNodes, node);
+            this.collapsed = false;
+            this.startContainer = parent;
+            this.startOffset = index;
+            this.endContainer = parent;
+            this.endOffset = index + 1;
+        },
+        isPointInRange(node, offset) {
+            return node === this.startContainer && (offset === this.startOffset || offset === this.endOffset);
+        },
+    });
+
+    const blockObjectSelection = new BlockObjectSelection(editor);
+    const selectImageNode = new Function(
+        'editor',
+        'document',
+        'window',
+        'blockObjectSelection',
+        `function updateImageCaretEdgeIndicators() {}
+        ${extractEditorFunction('selectImageNode', '    ')}
+        return selectImageNode;`
+    )(editor, document, window, blockObjectSelection);
+
+    assert.equal(photo.classList.contains('md-block-whole-selected'), false);
+    assert.equal(selectImageNode(photo), true);
+    assert.equal(
+        photo.classList.contains('md-block-whole-selected'),
+        true,
+        'selectImageNode updates block selection synchronously without waiting for selectionchange'
+    );
+});
