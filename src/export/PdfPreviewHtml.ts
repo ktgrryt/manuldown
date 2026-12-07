@@ -8,6 +8,7 @@ export function getPdfPreviewHtml(webview: vscode.Webview, extensionUri: vscode.
     const asset = (relative: string) => escapePdfHtml(webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'media', relative)).toString());
     const icons = {
         layout: 'document',
+        caret: 'chevron--down',
         pagebreak: 'page-break',
         refresh: 'renew',
         download: 'download',
@@ -26,23 +27,23 @@ export function getPdfPreviewHtml(webview: vscode.Webview, extensionUri: vscode.
 <header class="preview-toolbar md-preview-toolbar">
  <div class="preview-title"><button id="toggle-thumbnails" class="icon-button" type="button" aria-expanded="true" aria-controls="thumbnail-panel" aria-label="Hide thumbnails" title="Hide thumbnails"><span class="md-icon sidebar-icon" aria-hidden="true"></span></button><span id="document-name"></span></div>
  <div class="preview-actions">
-  <button id="break-panel" type="button" aria-pressed="false" aria-controls="pages" aria-label="Adjust page breaks" title="Adjust page breaks — click a line between blocks to add a page break">${icon('pagebreak')}<span class="action-label">Page breaks</span><span id="break-badge" class="break-badge" hidden></span></button>
-  <details id="layout-panel"><summary class="viewer-control" aria-label="Page layout" title="Page layout">${icon('layout')}<span class="action-label">Layout</span></summary><div class="popover layout-fields">
+  <details id="layout-panel"><summary class="viewer-control" aria-label="Page layout" title="Page layout">${icon('layout')}<span class="action-label">Layout</span><span class="md-icon md-icon--${icons.caret} layout-caret" aria-hidden="true"></span></summary><div class="popover layout-fields">
    <strong class="popover-title">Page layout</strong>
    <label>Paper<select id="paper"><option>A4</option><option>Letter</option></select></label>
    <label>Orientation<select id="orientation"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
    <label>Margins<select id="margin"><option value="narrow">Narrow</option><option value="standard" selected>Standard</option><option value="wide">Wide</option></select></label>
    <label>Text size<select id="font-size"><option value="small">Small</option><option value="standard" selected>Standard</option><option value="large">Large</option></select></label>
+   <label>Heading breaks<select id="heading-breaks"><option value="none" selected>Off</option><option value="h1">Before H1</option><option value="h2">Before H1–H2</option><option value="h3">Before H1–H3</option></select></label>
    <label class="check"><input type="checkbox" id="page-numbers" checked>Page numbers</label>
   </div></details>
+  <button id="break-panel" type="button" aria-pressed="false" aria-controls="pages" aria-label="Adjust page breaks" title="Adjust page breaks — click a line between blocks to add a page break">${icon('pagebreak')}<span class="action-label">Page breaks</span><span id="break-badge" class="break-badge" hidden></span></button>
   <button id="reset-all" type="button" disabled aria-label="Reset layout and page breaks" title="Reset layout and page breaks to defaults">${icon('undo')}<span class="action-label">Reset</span></button>
-  <button id="reload" class="icon-button" type="button" aria-label="Refresh preview" title="Refresh preview">${icon('refresh')}</button>
   <span class="viewer-divider md-preview-divider" aria-hidden="true"></span>
   <button id="export" class="export-action" type="button" disabled title="Export PDF">${icon('download')}<span>Export…</span></button>
  </div>
 </header>
 <div id="stale" class="notice" hidden><span>The document changed.</span><button id="reload-latest" type="button">${icon('refresh')}Refresh preview</button></div>
-<div id="error" class="notice error" role="alert" hidden><span></span><button id="settings" type="button">PDF settings</button></div>
+<div id="error" class="notice error" role="alert" hidden><span></span><div class="notice-actions"><button id="retry-preview" type="button">${icon('refresh')}Retry</button><button id="settings" type="button">PDF settings</button></div></div>
 <details id="warnings" class="notice" hidden><summary></summary><ul></ul></details>
 <div class="preview-workspace">
  <nav id="thumbnail-panel" aria-label="Page thumbnails"><div class="thumbnail-heading"><span>Pages</span><span id="thumbnail-count"></span></div><div id="thumbnails"><p class="thumbnail-empty">Preparing pages…</p></div></nav>

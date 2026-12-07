@@ -48,17 +48,20 @@ test('PDF adjustments reject unknown and first-block breaks and keep an independ
     assert.equal(session.hasAdjustments, false);
     assert.equal(session.resetAll(), false);
 
-    session.setLayout({ paper: 'Letter', landscape: true, margin: 'wide', fontSize: 'large', pageNumbers: false });
+    session.setLayout({ paper: 'Letter', landscape: true, margin: 'wide', fontSize: 'large', pageNumbers: false, headingBreaks: 'h2' });
     session.setBreak('block-1', true);
     assert.equal(session.hasCustomLayout, true);
     assert.equal(session.hasAdjustments, true);
     assert.equal(session.resetAll(), true);
-    assert.deepEqual(session.layout, { paper: 'A4', landscape: false, margin: 'standard', fontSize: 'standard', pageNumbers: true });
+    assert.deepEqual(session.layout, {
+        paper: 'A4', landscape: false, margin: 'standard', fontSize: 'standard', pageNumbers: true, headingBreaks: 'none',
+    });
     assert.equal(session.breaks.size, 0);
     assert.equal(session.hasAdjustments, false);
     assert.equal(session.history('undo'), true);
     assert.equal(session.layout.paper, 'Letter');
     assert.equal(session.layout.landscape, true);
+    assert.equal(session.layout.headingBreaks, 'h2');
     assert.deepEqual([...session.breaks], ['block-1']);
 });
 
@@ -76,9 +79,12 @@ test('PDF sessions discard stale rendering and invalidate export on edits or adj
 });
 
 test('PDF layout accepts only supported values', () => {
-    assert.deepEqual(normalizePdfLayout({ paper: '</style>', landscape: 'yes', margin: -100, fontSize: 300 }), {
-        paper: 'A4', landscape: false, margin: 'standard', fontSize: 'standard', pageNumbers: true,
+    assert.deepEqual(normalizePdfLayout({ paper: '</style>', landscape: 'yes', margin: -100, fontSize: 300, headingBreaks: 'h4' }), {
+        paper: 'A4', landscape: false, margin: 'standard', fontSize: 'standard', pageNumbers: true, headingBreaks: 'none',
     });
+    assert.equal(normalizePdfLayout({ headingBreaks: 'h1' }).headingBreaks, 'h1');
+    assert.equal(normalizePdfLayout({ headingBreaks: 'h2' }).headingBreaks, 'h2');
+    assert.equal(normalizePdfLayout({ headingBreaks: 'h3' }).headingBreaks, 'h3');
 });
 
 test('PDF content preserves source semantics and exposes only output-local block IDs', async () => {
@@ -139,15 +145,20 @@ test('exported images use the editor size suffix and keep only the description i
     assert.equal(root.querySelector('.export-missing-image').textContent, '[Image unavailable: missing]');
 });
 
-test('PDF footnotes become endnotes with matching internal links', async () => {
+test('PDF footnotes become endnotes with matching internal links and no injected heading', async () => {
     const content = await prepare('Body[^note].\n\n[^note]: A footnote with **formatting**.\n\n## Later\n\nText.\n');
     const root = createWindow(content.html).document;
+    const section = root.querySelector('.export-footnotes');
+    assert.ok(section);
+    assert.equal(section.getAttribute('aria-label'), 'Footnotes');
+    assert.ok(!section.querySelector('h2'));
     const note = root.querySelector('.export-footnotes [data-mdw-footnote-definition]');
     assert.equal(note.id, 'mdw-fn-note');
     assert.equal(root.querySelector('[data-mdw-footnote-ref] a').getAttribute('href'), '#mdw-fn-note');
     assert.ok(note.querySelector('strong'));
     assert.ok(!root.querySelector('main'));
     assert.ok(root.body.lastElementChild.querySelector('.export-footnotes'));
+    assert.equal(content.blocks.at(-1).label, 'Footnotes');
 });
 
 test('PDF page is self-contained and applies paper settings only to output', async () => {
@@ -169,13 +180,52 @@ test('every exported block maps to a parser source range, including math, tables
     const content = await prepare(source);
     const root = createWindow(`<main>${content.html}</main>`).document.querySelector('main');
     assert.ok(content.blocks.length >= 10);
-    assert.equal(content.blocks.length, Array.from(root.children).filter(node => node.textContent.trim() || node.querySelector('img')).length);
+    assert.equal(content.blocks.filter(block => !block.nested).length,
+        Array.from(root.children).filter(node => node.textContent.trim() || node.querySelector('img')).length);
+    assert.equal(content.blocks.length, root.querySelectorAll('[data-export-block]').length);
+    assert.ok(content.blocks.some(block => block.nested && block.kind === 'li' && block.label === 'two'));
     for (const block of content.blocks) {
         assert.ok(block.source, block.label);
         const raw = source.slice(block.source.start, block.source.end).trim();
         assert.equal(block.source.excerpt, raw);
         assert.ok(root.querySelector(`[data-export-block="${block.id}"]`), block.label);
     }
+});
+
+test('nested list item and table row breaks map to exact source ranges and restore across edits', async () => {
+    const source = [
+        '# Guide',
+        '',
+        '1. First step',
+        '   ```sh',
+        '   2. not a list item inside code',
+        '   ```',
+        '2. Second step',
+        '   - Nested detail',
+        '3. Third step',
+        '',
+        '| Key | Value |',
+        '| --- | --- |',
+        '| Alpha | 1 |',
+        '| Beta | 2 |',
+        '| Gamma | 3 |',
+    ].join('\n');
+    const content = await prepare(source);
+    const listSubBlocks = content.blocks.filter(block => block.nested && block.kind === 'li');
+    const rowSubBlocks = content.blocks.filter(block => block.nested && block.kind === 'tr');
+    assert.equal(listSubBlocks.length, 2);
+    assert.equal(rowSubBlocks.length, 2);
+    assert.equal(listSubBlocks[0].source.excerpt, '2. Second step\n   - Nested detail');
+    assert.equal(listSubBlocks[1].source.excerpt, '3. Third step');
+    assert.equal(rowSubBlocks[0].source.excerpt, '| Beta | 2 |');
+    assert.equal(rowSubBlocks[1].source.excerpt, '| Gamma | 3 |');
+
+    const stored = { version: 1, anchors: createBreakAnchors(content.blocks, new Set([listSubBlocks[0].id, rowSubBlocks[1].id])) };
+    const inserted = await prepare('Intro.\n\n' + source.replace('| Alpha | 1 |', '| Zero | 0 |\n| Alpha | 1 |'));
+    assert.deepEqual(restoreBreakAnchors(inserted.blocks, stored), { breaks: [listSubBlocks[0].id, rowSubBlocks[1].id], dropped: 0 });
+
+    const deleted = await prepare(source.replace('| Gamma | 3 |\n', '').replace('| Gamma | 3 |', ''));
+    assert.deepEqual(restoreBreakAnchors(deleted.blocks, stored), { breaks: [listSubBlocks[0].id], dropped: 1 });
 });
 
 test('saved PDF breaks follow unchanged, moved and edited source blocks without falling onto deleted blocks', async () => {
@@ -326,6 +376,8 @@ test('PDF export preserves exact blank lines after callouts and TOC without extr
     const page = await buildPdfPage(path.join(__dirname, '..', 'media'), twoBlankContent.html, 'Callout spacing',
         normalizePdfLayout({}), []);
     assert.match(page, /p\[data-mdw-blankline\]\s*\{\s*margin:\s*0;\s*\}/);
+    assert.match(page, /p,\s*li,\s*pre\s*\{\s*widows:\s*3;\s*orphans:\s*3;\s*\}/);
+    assert.match(page, /\.export-keep-after\s*\{\s*break-after:\s*avoid-page;\s*\}/);
 });
 
 test('PDF export embeds variant callout icons and strips editor-only callout title ARIA attributes', async () => {

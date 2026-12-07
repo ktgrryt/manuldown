@@ -15,7 +15,10 @@ export class PdfPageBreakControls {
         });
         const placements = boundaries.filter(boundary => targets.has(boundary.id) && layers[boundary.page - 1] &&
                 (!boundary.atPageStart || breaks.has(boundary.id)))
-            .map(boundary => ({ boundary, block: targets.get(boundary.id), point: position(boundary), clearance: Infinity }))
+            .map(boundary => {
+                const block = targets.get(boundary.id);
+                return { boundary, block, point: position(boundary, block), clearance: Infinity };
+            })
             .sort((a, b) => a.boundary.page - b.boundary.page || a.point.top - b.point.top);
         // Keep adjacent hit strips separate even at small zooms.
         const perPage = new Map();

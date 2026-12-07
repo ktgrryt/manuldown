@@ -58,6 +58,102 @@ export function escapePdfHtml(value: string): string {
         .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
+type SourceRange = { start: number; end: number };
+
+function splitLinesWithOffsets(source: string, start: number, end: number): Array<{ text: string; start: number; end: number }> {
+    const lines: Array<{ text: string; start: number; end: number }> = [];
+    let cursor = start;
+    while (cursor < end) {
+        let lineEnd = cursor;
+        while (lineEnd < end && source[lineEnd] !== '\n' && source[lineEnd] !== '\r') {
+            lineEnd++;
+        }
+        lines.push({ text: source.slice(cursor, lineEnd), start: cursor, end: lineEnd });
+        cursor = lineEnd;
+        if (cursor < end && source[cursor] === '\r') { cursor++; }
+        if (cursor < end && source[cursor] === '\n') { cursor++; }
+    }
+    return lines;
+}
+
+function isTableDelimiterLine(line: string): boolean {
+    const trimmed = line.trim();
+    if (!trimmed || !trimmed.includes('-')) { return false; }
+    const inner = trimmed.replace(/^\|/, '').replace(/\|$/, '');
+    const cells = inner.split('|');
+    return cells.length >= 1 && cells.every(cell => /^\s*:?-{3,}:?\s*$/.test(cell));
+}
+
+function extractTableBodyRowRanges(source: string, start: number, end: number, hasThead: boolean): SourceRange[] {
+    const lines = splitLinesWithOffsets(source, start, end).filter(line => {
+        const trimmed = line.text.trim();
+        return trimmed !== '' && !/^<!--[\s\S]*-->$/.test(trimmed);
+    });
+    if (lines.length < 2) { return []; }
+    const delimiterIndex = lines.findIndex((line, index) => index > 0 && isTableDelimiterLine(line.text));
+    if (delimiterIndex !== 1) { return []; }
+    const bodyLines = hasThead ? lines.slice(2) : [lines[0], ...lines.slice(2)];
+    return bodyLines.map(({ start: lineStart, end: lineEnd }) => ({ start: lineStart, end: lineEnd }));
+}
+
+function measureIndent(prefix: string): number {
+    let width = 0;
+    for (const ch of prefix) {
+        width += ch === '\t' ? 4 - (width % 4) : 1;
+    }
+    return width;
+}
+
+function extractListItemRanges(source: string, start: number, end: number, ordered: boolean): SourceRange[] {
+    const lines = splitLinesWithOffsets(source, start, end);
+    const markerPattern = ordered
+        ? /^([ \t]*)\d+[.)](?:[ \t]+|$)/
+        : /^([ \t]*)[-*+](?:[ \t]+|$)/;
+    let baseIndent = -1;
+    let fenceChar = '';
+    let fenceLength = 0;
+    const starts: number[] = [];
+
+    for (let i = 0; i < lines.length; i++) {
+        const text = lines[i].text;
+        const fenceMatch = /^[ \t]*(`{3,}|~{3,})/.exec(text);
+        if (fenceChar) {
+            if (fenceMatch && fenceMatch[1][0] === fenceChar && fenceMatch[1].length >= fenceLength &&
+                /^[ \t]*(`{3,}|~{3,})[ \t]*$/.test(text)) {
+                fenceChar = '';
+                fenceLength = 0;
+            }
+            continue;
+        }
+        if (fenceMatch) {
+            fenceChar = fenceMatch[1][0];
+            fenceLength = fenceMatch[1].length;
+            continue;
+        }
+        const match = markerPattern.exec(text);
+        if (!match) { continue; }
+        const indent = measureIndent(match[1]);
+        if (baseIndent < 0) {
+            baseIndent = indent;
+            starts.push(i);
+        } else if (indent <= baseIndent) {
+            starts.push(i);
+        }
+    }
+
+    if (starts.length < 2) { return []; }
+    const ranges: SourceRange[] = [];
+    for (let k = 0; k < starts.length; k++) {
+        const firstLine = starts[k];
+        let lastLine = (k + 1 < starts.length ? starts[k + 1] : lines.length) - 1;
+        while (lastLine > firstLine && lines[lastLine].text.trim() === '') {
+            lastLine--;
+        }
+        ranges.push({ start: lines[firstLine].start, end: lines[lastLine].end });
+    }
+    return ranges;
+}
+
 export async function buildPdfContent(
     source: string,
     uri: vscode.Uri,
@@ -73,9 +169,6 @@ export async function buildPdfContent(
         const section = root.ownerDocument.createElement('section');
         section.className = 'export-footnotes';
         section.setAttribute('aria-label', 'Footnotes');
-        const title = root.ownerDocument.createElement('h2');
-        title.textContent = 'Footnotes';
-        section.appendChild(title);
         for (const note of notes) { section.appendChild(note); }
         const sourceBlock = notes.map(note => associations.get(note)).find(Boolean);
         if (sourceBlock) {
@@ -104,12 +197,55 @@ export async function buildPdfContent(
         wrapper.appendChild(node);
         const image = node.querySelector('img');
         const text = String(node.textContent || image?.getAttribute('alt') || 'Image').replace(/\s+/g, ' ').trim();
+        const label = node.classList?.contains('export-footnotes')
+            ? 'Footnotes'
+            : text.slice(0, 140) || node.tagName.toLowerCase();
         blocks.push({
-            id, label: text.slice(0, 140) || node.tagName.toLowerCase(),
+            id, label,
             kind: kinds.get(node) || node.tagName.toLowerCase(),
             heading: /^H[1-6]$/.test(node.tagName),
             source: sourceBlock,
         });
+        const registerSubBlocks = (elements: any[], ranges: SourceRange[], subKind: 'li' | 'tr') => {
+            if (elements.length < 2 || elements.length !== ranges.length) { return; }
+            for (let i = 1; i < elements.length; i++) {
+                const subNode = elements[i];
+                const range = ranges[i];
+                const normalized = source.slice(range.start, range.end).replace(/\r\n?/g, '\n').trim();
+                if (!normalized) { continue; }
+                const fingerprint = createHash('sha256').update(`${subKind}\n${normalized}`).digest('hex').slice(0, 32);
+                const subOccurrence = occurrences.get(fingerprint) || 0;
+                occurrences.set(fingerprint, subOccurrence + 1);
+                const subId = `block-${fingerprint}-${subOccurrence}`;
+                subNode.setAttribute('data-export-block', subId);
+                const subImage = subNode.querySelector('img');
+                const subText = String(subNode.textContent || subImage?.getAttribute('alt') || subKind).replace(/\s+/g, ' ').trim();
+                blocks.push({
+                    id: subId,
+                    label: subText.slice(0, 140) || subKind,
+                    kind: subKind,
+                    heading: false,
+                    nested: true,
+                    source: {
+                        start: range.start,
+                        end: range.end,
+                        fingerprint,
+                        excerpt: normalized.length > 2048 ? normalized.slice(0, 1024) + normalized.slice(-1024) : normalized,
+                    },
+                });
+            }
+        };
+        if (node.tagName === 'UL' || node.tagName === 'OL') {
+            const listItems = Array.from<any>(node.children).filter(child => child.tagName === 'LI');
+            const itemRanges = extractListItemRanges(source, sourceBlock.start, sourceBlock.end, node.tagName === 'OL');
+            registerSubBlocks(listItems, itemRanges, 'li');
+        } else if (node.tagName === 'TABLE') {
+            const tbody = Array.from<any>(node.children).find(child => child.tagName === 'TBODY');
+            const hasThead = Array.from<any>(node.children).some(child => child.tagName === 'THEAD' && child.querySelector('tr'));
+            const bodyRows = Array.from<any>((tbody || node).children).filter(child => child.tagName === 'TR');
+            const rowRanges = extractTableBodyRowRanges(source, sourceBlock.start, sourceBlock.end, hasThead);
+            registerSubBlocks(bodyRows, rowRanges, 'tr');
+        }
     }
     // Attributes used for Markdown round-tripping are unnecessary in exported HTML/PDF.
     for (const node of Array.from<any>(root.querySelectorAll('*'))) {

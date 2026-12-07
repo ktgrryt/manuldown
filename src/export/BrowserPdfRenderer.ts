@@ -435,8 +435,8 @@ async function buildExportPage(
     }));
     for (const [relative, data] of fonts) { mathCss = mathCss.split(`url(${relative})`).join(`url(${data})`); }
     const nonce = getNonce();
-    const config = JSON.stringify({ format, breaks, probePrefix, width: (width - margin * 2) * 96 / 25.4,
-        height: (height - margin * 2) * 96 / 25.4 }).replace(/</g, '\\u003c');
+    const config = JSON.stringify({ format, breaks, headingBreaks: layout.headingBreaks, probePrefix,
+        width: (width - margin * 2) * 96 / 25.4, height: (height - margin * 2) * 96 / 25.4 }).replace(/</g, '\\u003c');
     const scripts = [prism, katex, mermaid, mermaidSanitizer, `window.manulPdfConfig=${config};\n${script}`]
         .filter(Boolean).map(source => `<script nonce="${nonce}">${source.replace(/<\/script/gi, '<\\/script')}</script>`).join('');
     return `<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -464,7 +464,7 @@ export async function buildPdfPage(
 /** A portable page with embedded styles, renderers and math fonts. */
 export async function buildHtmlPage(mediaRoot: string, html: string, title: string): Promise<string> {
     return buildExportPage(mediaRoot, html, title, {
-        paper: 'A4', landscape: false, margin: 'standard', fontSize: 'standard', pageNumbers: false,
+        paper: 'A4', landscape: false, margin: 'standard', fontSize: 'standard', pageNumbers: false, headingBreaks: 'none',
     }, [], '', 'html');
 }
 

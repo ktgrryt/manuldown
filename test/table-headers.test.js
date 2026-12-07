@@ -563,7 +563,8 @@ test('HTML, PDF, and Word exports reflect table header row and header column set
 
     // HTML / PDF content builder
     const pdfContent = await buildPdfContent(source, sourceUri, async () => null);
-    assert.equal(pdfContent.blocks.length, 2);
+    assert.equal(pdfContent.blocks.filter(block => !block.nested).length, 2);
+    assert.equal(pdfContent.blocks.filter(block => block.nested && block.kind === 'tr').length, 2);
     const pdfDoc = domino.createWindow(`<main>${pdfContent.html}</main>`).document;
     const tables = Array.from(pdfDoc.querySelectorAll('table'));
     assert.equal(tables.length, 2);

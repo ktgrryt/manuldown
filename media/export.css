@@ -18,15 +18,18 @@ h3 { font-size: 1.25em; } h4 { font-size: 1.1em; }
 main > :first-child { margin-top: 0; }
 p, ul, ol, blockquote, pre, table, .mdw-callout { margin: 0 0 .9em; }
 p[data-mdw-blankline] { margin: 0; }
-p, li { widows: 3; orphans: 3; }
+p, li, pre { widows: 3; orphans: 3; }
 ul, ol { padding-left: 1.8em; } li > p { margin-bottom: .35em; } li > ul, li > ol { margin-bottom: .25em; }
+li[data-export-block], li:has(+ li[data-export-block]) { position: relative; }
+li > p:has(+ ul), li > p:has(+ ol) { break-after: avoid-page; }
+li > ul:first-of-type, li > ol:first-of-type { break-before: avoid-page; }
 input[type=checkbox] { width: .9em; height: .9em; vertical-align: -.05em; accent-color: #57606a; }
 a { color: #0969da; text-decoration: underline; }
-hr { border: 0; border-top: 1px solid #d0d7de; margin: 1.5em 0; }
+hr { border: 0; border-top: 1px solid #d0d7de; margin: 1.5em 0; break-inside: avoid; }
 img { max-width: 100%; max-height: calc(var(--pdf-height) - 12mm); object-fit: contain; break-inside: avoid; }
 table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: .92em; }
 thead { display: table-header-group; } tfoot { display: table-footer-group; }
-tr { break-inside: avoid; } td, th { padding: .45em .6em; border: 1px solid #d0d7de; vertical-align: top; overflow-wrap: anywhere; }
+tr { break-inside: avoid; } td, th { position: relative; padding: .45em .6em; border: 1px solid #d0d7de; vertical-align: top; overflow-wrap: anywhere; }
 th { background: #f0f3f6; font-weight: 600; } th:not([align]) { text-align: left; } tr:nth-child(even) td { background: #fafbfc; }
 pre, code { font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; tab-size: 4; }
 code { font-size: .88em; background: #eff1f3; padding: .1em .25em; border-radius: 3px; }
@@ -45,15 +48,17 @@ blockquote > :last-child, .mdw-callout-content > :last-child { margin-bottom: 0;
 .mdw-callout[data-mdw-callout-variant=warning] .mdw-callout-title { color: #8a5a00; }
 .mdw-callout[data-mdw-callout-variant=caution] .mdw-callout-title { color: #b91c1c; }
 .export-keep { break-inside: avoid; }
-.export-break { break-before: page !important; }
+.export-keep-after { break-after: avoid-page; }
+.export-break, .export-auto-break { break-before: page !important; }
 .export-math { text-align: center; padding: .7em 0; break-inside: avoid; }
 .katex-display { margin: 0; }
 .export-diagram { padding: .8em 0; text-align: center; break-inside: avoid; }
 .export-diagram svg { display: block; max-width: 100%; max-height: calc(var(--pdf-height) - 12mm); margin: auto; height: auto; }
 .export-missing-image { display: inline-block; padding: .6em 1em; border: 1px dashed #9a6700; color: #7d4e00; background: #fff8c5; }
 .mdw-footnote-ref { font-size: .75em; line-height: 0; vertical-align: super; }
-.export-footnotes { margin-top: 2em; }
+.export-footnotes { margin-top: 2em; padding-top: 1em; border-top: 1px solid #d0d7de; }
 .mdw-footnote-definition { margin-bottom: 1em; font-size: .9em; }
+.mdw-footnote-definition:last-child { margin-bottom: 0; }
 .mdw-footnote-backref { float: left; margin-right: .5em; }
 .mdw-toc-block ul { list-style: none; padding-left: 1.2em; }
 .mdw-toc-block > ul { padding-left: 0; }

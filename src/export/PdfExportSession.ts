@@ -1,13 +1,15 @@
+export type PdfHeadingBreaks = 'none' | 'h1' | 'h2' | 'h3';
 export type PdfLayout = {
     paper: 'A4' | 'Letter';
     landscape: boolean;
     margin: 'narrow' | 'standard' | 'wide';
     fontSize: 'small' | 'standard' | 'large';
     pageNumbers: boolean;
+    headingBreaks: PdfHeadingBreaks;
 };
 
 export type ExportBlock = {
-    id: string; label: string; kind: string; heading: boolean;
+    id: string; label: string; kind: string; heading: boolean; nested?: boolean;
     source?: { start: number; end: number; fingerprint: string; excerpt: string };
 };
 export type ExportContent = { html: string; blocks: ExportBlock[]; warnings: string[] };
@@ -16,7 +18,7 @@ export type PdfBoundary = { id: string; page: number; rect: [number, number, num
 type Adjustment = { layout: PdfLayout; breaks: string[] };
 
 export const defaultPdfLayout: PdfLayout = {
-    paper: 'A4', landscape: false, margin: 'standard', fontSize: 'standard', pageNumbers: true,
+    paper: 'A4', landscape: false, margin: 'standard', fontSize: 'standard', pageNumbers: true, headingBreaks: 'none',
 };
 
 export function normalizePdfLayout(value: unknown): PdfLayout {
@@ -27,6 +29,8 @@ export function normalizePdfLayout(value: unknown): PdfLayout {
         margin: input.margin === 'narrow' || input.margin === 'wide' ? input.margin : 'standard',
         fontSize: input.fontSize === 'small' || input.fontSize === 'large' ? input.fontSize : 'standard',
         pageNumbers: input.pageNumbers !== false,
+        headingBreaks: input.headingBreaks === 'h1' || input.headingBreaks === 'h2' || input.headingBreaks === 'h3'
+            ? input.headingBreaks : 'none',
     };
 }
 

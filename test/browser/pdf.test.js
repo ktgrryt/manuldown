@@ -100,7 +100,8 @@ test('PDF boundary mapping follows paragraphs moved by widow/orphan control and 
     assert.equal(result.boundaries.find(boundary => boundary.id === content.blocks[0].id).page, paragraphPage);
     const tablePage = pages.findIndex(page => page.text.includes('Row-0')) + 1;
     assert.equal(result.boundaries.find(boundary => boundary.id === content.blocks[1].id).page, tablePage);
-    const after = result.boundaries.find(boundary => boundary.id === content.blocks[2].id);
+    const afterBlock = content.blocks.find(block => block.label === 'After the table.');
+    const after = result.boundaries.find(boundary => boundary.id === afterBlock.id);
     assert.equal(after.page, pages.findIndex(page => page.text.includes('After the table')) + 1);
     assert.equal(after.atPageStart, false, 'A block after a continuing table is not mistaken for the page start');
 });
@@ -112,6 +113,171 @@ test('PDF browser fits a very tall image on one page without a blank trailing pa
     const result = await generate(content.html);
     assert.deepEqual(result.warnings, []);
     assert.equal((await readPdf(result.bytes)).length, 1);
+});
+
+test('PDF browser keeps a heading with a tall image or Mermaid diagram on the same page', async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="2000"><rect width="300" height="2000" fill="#0969da"/><circle cx="150" cy="1900" r="80" fill="white"/></svg>';
+    const imageContent = await buildPdfContent('## Tall Picture\n\n![Tall picture](./tall.svg)\n',
+        uri('/workspace/heading-image.md'),
+        async () => `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`);
+    const imageResult = await generate(imageContent.html);
+    assert.deepEqual(imageResult.warnings, []);
+    const imagePages = await readPdf(imageResult.bytes);
+    assert.equal(imagePages.length, 1, 'Heading and following tall image stay together on one page');
+    assert.match(imagePages[0].text, /Tall Picture/);
+
+    const tallMermaid = '## Tall Diagram\n\n```mermaid\nflowchart TD\n' +
+        Array.from({ length: 16 }, (_, i) => `N${i}[Step ${i}] --> N${i + 1}[Step ${i + 1}]`).join('\n') +
+        '\n```\n';
+    const diagramContent = await buildPdfContent(tallMermaid, uri('/workspace/heading-diagram.md'), async () => null);
+    const diagramResult = await generate(diagramContent.html);
+    assert.deepEqual(diagramResult.warnings, []);
+    const diagramPages = await readPdf(diagramResult.bytes);
+    assert.equal(diagramPages.length, 1, 'Heading and following tall Mermaid diagram stay together on one page');
+    assert.match(diagramPages[0].text, /Tall Diagram/);
+    assert.match(diagramPages[0].text, /Step 16/);
+});
+
+test('PDF browser avoids awkward breaks on short tables, short lists, blanklines after headings, lead-in lines, and long code', async () => {
+    // 1. Short table moves intact to page 2 with accurate boundary mapping.
+    const shortTable = await buildPdfContent(
+        '| Name | Value |\n|---|---|\n| Row-1 | A |\n| Row-2 | B |\n| Row-3 | C |\n| Row-4 | D |\n',
+        uri('/workspace/short-table.md'), async () => null);
+    const tableResult = await generate('<div style="height:calc(var(--pdf-height) - 90px)">Filler</div>' + shortTable.html);
+    const tablePages = await readPdf(tableResult.bytes);
+    assert.equal(tablePages.length, 2);
+    assert.ok(!tablePages[0].text.includes('Row-1'), 'Short table must not split at the bottom of page 1');
+    assert.match(tablePages[1].text, /Row-1.*Row-4/);
+    assert.equal(tableResult.boundaries.find(b => b.id === shortTable.blocks[0].id).page, 2, 'Table boundary moves with the intact table');
+
+    // 2. Short list moves intact to page 2.
+    const shortList = await buildPdfContent('- Item-1\n- Item-2\n- Item-3\n- Item-4\n',
+        uri('/workspace/short-list.md'), async () => null);
+    const listResult = await generate('<div style="height:calc(var(--pdf-height) - 65px)">Filler</div>' + shortList.html);
+    const listPages = await readPdf(listResult.bytes);
+    assert.equal(listPages.length, 2);
+    assert.ok(!listPages[0].text.includes('Item-1'), 'Short list must not split at the bottom of page 1');
+    assert.match(listPages[1].text, /Item-1.*Item-4/);
+    assert.equal(listResult.boundaries.find(b => b.id === shortList.blocks[0].id).page, 2);
+
+    // 3. Heading followed by extra blank lines still stays with its body paragraph.
+    const blankAfterHeading = await buildPdfContent(
+        '## Blankline Heading\n\n\n' + 'Body paragraph after extra blank line. '.repeat(12) + '\n',
+        uri('/workspace/blank-heading.md'), async () => null);
+    const blankResult = await generate(
+        '<div style="height:calc(var(--pdf-height) - 85px)">Filler</div>' +
+        blankAfterHeading.html.replace('<h2 ', '<h2 style="margin:0" '));
+    const blankPages = await readPdf(blankResult.bytes);
+    assert.equal(blankPages.length, 2);
+    assert.ok(!blankPages[0].text.includes('Blankline Heading'), 'Extra blank line must not strand the heading on page 1');
+    assert.match(blankPages[1].text, /Blankline Heading.*Body paragraph/);
+
+    // 4. Short colon lead-in paragraph stays with its following structured block, unless manually broken.
+    const leadIn = await buildPdfContent(
+        '手順は以下の通りです：\n\n1. Step-1\n2. Step-2\n3. Step-3\n4. Step-4\n',
+        uri('/workspace/lead-in.md'), async () => null);
+    const leadInResult = await generate('<div style="height:calc(var(--pdf-height) - 55px)">Filler</div>' + leadIn.html);
+    const leadInPages = await readPdf(leadInResult.bytes);
+    assert.equal(leadInPages.length, 2);
+    assert.ok(!leadInPages[0].text.replace(/\s+/g, '').includes('手順は以下の通りです'), 'Lead-in line must not be stranded on page 1');
+    assert.match(leadInPages[1].text.replace(/\s+/g, ''), /手順は以下の通りです:.*Step-1.*Step-4/);
+
+    const manualLeadIn = await generate(
+        '<div style="height:calc(var(--pdf-height) - 55px)">Filler</div>' + leadIn.html,
+        { breaks: [leadIn.blocks[1].id] });
+    const manualLeadInPages = await readPdf(manualLeadIn.bytes);
+    assert.ok(manualLeadInPages[0].text.replace(/\s+/g, '').includes('手順は以下の通りです'), 'Manual break overrides automatic lead-in keep-with-next');
+    assert.match(manualLeadInPages[1].text, /Step-1/);
+
+    // 5. Long code block respects orphans: 3 so 1-2 lines are not stranded at the bottom of a page.
+    const longCode = await buildPdfContent(
+        '```js\n' + Array.from({ length: 60 }, (_, i) => `const codeLine${i} = ${i};`).join('\n') + '\n```\n',
+        uri('/workspace/long-code.md'), async () => null);
+    const codeResult = await generate('<div style="height:calc(var(--pdf-height) - 55px)">Filler</div>' + longCode.html);
+    const codePages = await readPdf(codeResult.bytes);
+    assert.ok(!codePages[0].text.includes('codeLine0'), 'Long code block must not leave 1-2 orphan lines on page 1');
+    assert.match(codePages[1].text, /codeLine0/);
+
+    // 6. Long nested list keeps parent item text attached to its first child sub-item.
+    const nestedList = await buildPdfContent(
+        '- ParentLabel\n' + Array.from({ length: 30 }, (_, i) => `  - SubItem-${i}`).join('\n') + '\n',
+        uri('/workspace/nested-list.md'), async () => null);
+    const nestedResult = await generate('<div style="height:calc(var(--pdf-height) - 40px)">Filler</div>' + nestedList.html);
+    const nestedPages = await readPdf(nestedResult.bytes);
+    assert.ok(!nestedPages[0].text.includes('ParentLabel'), 'Nested list parent label must not be orphaned on page 1');
+    assert.match(nestedPages[1].text, /ParentLabel.*SubItem-0/);
+
+    // 7. Short footnote definition stays intact instead of splitting across pages.
+    const footnoteDoc = await buildPdfContent(
+        'Reference[^fn1] and[^fn2].\n\n[^fn1]: First footnote.\n\n[^fn2]: Second footnote start. ' +
+        'Additional explanation line for the second footnote. '.repeat(6) + 'Second footnote end.\n',
+        uri('/workspace/footnotes.md'), async () => null);
+    const footnoteResult = await generate('<div style="height:calc(var(--pdf-height) - 180px)">Filler</div>' + footnoteDoc.html);
+    const footnotePages = await readPdf(footnoteResult.bytes);
+    const secondStartPage = footnotePages.findIndex(page => page.text.includes('Second footnote start'));
+    const secondEndPage = footnotePages.findIndex(page => page.text.includes('Second footnote end'));
+    assert.ok(secondStartPage >= 0 && secondStartPage === secondEndPage, 'Short footnote definition stays on one page');
+});
+
+test('PDF browser supports heading-level automatic page breaks and manual breaks on list items and table rows', async () => {
+    const headingDoc = await buildPdfContent(
+        '# Document Title\n\n## Intro Section\n\nIntro body.\n\n## Second Section\n\nSecond body.\n\n### Subsection\n\nSub body.\n\n# New Chapter\n\nChapter body.\n',
+        uri('/workspace/headings.md'), async () => null);
+
+    // Off: everything fits on 1 page.
+    const noBreaks = await generate(headingDoc.html, { layout: { ...defaultPdfLayout, headingBreaks: 'none' } });
+    assert.equal((await readPdf(noBreaks.bytes)).length, 1);
+
+    // Before H1: only "# New Chapter" breaks onto page 2; "##" stays flowing.
+    const h1Breaks = await generate(headingDoc.html, { layout: { ...defaultPdfLayout, headingBreaks: 'h1' } });
+    const h1Pages = await readPdf(h1Breaks.bytes);
+    assert.equal(h1Pages.length, 2);
+    assert.match(h1Pages[0].text, /Document Title.*Intro Section.*Second Section.*Subsection/);
+    assert.match(h1Pages[1].text, /^New Chapter/);
+
+    // Before H1-H2: "# Document Title" + immediately following "## Intro Section" stay together on page 1,
+    // while "## Second Section" starts page 2 and "# New Chapter" starts page 3.
+    const h2Breaks = await generate(headingDoc.html, { layout: { ...defaultPdfLayout, headingBreaks: 'h2' } });
+    const h2Pages = await readPdf(h2Breaks.bytes);
+    assert.equal(h2Pages.length, 3);
+    assert.match(h2Pages[0].text, /Document Title.*Intro Section.*Intro body/);
+    assert.match(h2Pages[1].text, /^Second Section.*Subsection/);
+    assert.match(h2Pages[2].text, /^New Chapter/);
+
+    // Before H1-H3: "### Subsection" also starts its own page.
+    const h3Breaks = await generate(headingDoc.html, { layout: { ...defaultPdfLayout, headingBreaks: 'h3' } });
+    const h3Pages = await readPdf(h3Breaks.bytes);
+    assert.equal(h3Pages.length, 4);
+    assert.match(h3Pages[2].text, /^Subsection/);
+    assert.match(h3Pages[3].text, /^New Chapter/);
+
+    // Manual breaks inside a short ordered list and a short table (both < 40% height).
+    const subBreakDoc = await buildPdfContent(
+        '1. First item\n2. Second item\n3. Third item\n\n| ColA | ColB |\n|---|---|\n| RowA | 1 |\n| RowB | 2 |\n| RowC | 3 |\n',
+        uri('/workspace/sub-breaks.md'), async () => null);
+    const secondItem = subBreakDoc.blocks.find(block => block.kind === 'li' && block.label === 'Second item');
+    const rowB = subBreakDoc.blocks.find(block => block.kind === 'tr' && block.label.includes('RowB'));
+    assert.ok(secondItem && rowB);
+
+    const initialSub = await generate(subBreakDoc.html);
+    assert.equal(initialSub.boundaries.length, subBreakDoc.blocks.length, 'Every block and nested list/table target has a printed boundary');
+    const tableBoundary = initialSub.boundaries.find(b => b.id === subBreakDoc.blocks.find(block => block.kind === 'table').id);
+    const rowBBoundary = initialSub.boundaries.find(b => b.id === rowB.id);
+    assert.ok(rowBBoundary && tableBoundary);
+    assert.equal(rowBBoundary.atPageStart, false);
+    assert.ok(Math.abs((rowBBoundary.rect[2] - rowBBoundary.rect[0]) - (tableBoundary.rect[2] - tableBoundary.rect[0])) < 5,
+        'Table row break probe spans the full table width');
+
+    const adjustedSub = await generate(subBreakDoc.html, { breaks: [secondItem.id, rowB.id] });
+    const subPages = await readPdf(adjustedSub.bytes);
+    assert.equal(subPages.length, 3);
+    assert.match(subPages[0].text, /1\.\s*First item/);
+    assert.ok(!subPages[0].text.includes('Second item'));
+    assert.match(subPages[1].text, /2\.\s*Second item.*3\.\s*Third item.*ColA.*RowA/);
+    assert.ok(!subPages[1].text.includes('RowB'));
+    assert.match(subPages[2].text, /ColA\s+ColB.*RowB.*RowC/, 'Manual table row break repeats table header on the new page');
+    assert.equal(adjustedSub.boundaries.find(b => b.id === secondItem.id).atPageStart, true);
+    assert.equal(adjustedSub.boundaries.find(b => b.id === rowB.id).atPageStart, true);
 });
 
 test('PDF prints a resized image at its selected width and intrinsic aspect ratio', async () => {
@@ -502,6 +668,9 @@ test('PDF preview displays actual pages with its CSP and accepts layout and brea
     assert.equal(await evaluate('document.getElementById("break-feedback-text").textContent'), 'Page break removed.');
     await evaluate('document.getElementById("orientation").value="landscape";document.getElementById("orientation").dispatchEvent(new Event("change"))');
     assert.ok((await evaluate('window.hostMessages')).some(message => message.type === 'layout' && message.layout.landscape));
+    await evaluate('window.postMessage(window.hostState, "*")');
+    await evaluate('document.getElementById("heading-breaks").value="h2";document.getElementById("heading-breaks").dispatchEvent(new Event("change"))');
+    assert.ok((await evaluate('window.hostMessages')).some(message => message.type === 'layout' && message.layout.headingBreaks === 'h2'));
     await evaluate('document.getElementById("break-panel").click();document.getElementById("layout-panel").open=false');
     assert.equal(await evaluate('document.querySelectorAll(".break-guide").length'), 0, 'Turning edit mode off removes all editing controls');
     assert.equal(await evaluate('document.getElementById("break-feedback").hidden'), true);
@@ -548,7 +717,13 @@ test('PDF preview displays actual pages with its CSP and accepts layout and brea
     assert.equal(await evaluate('document.getElementById("break-panel").getAttribute("aria-pressed")'), 'false');
     await connection.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, deviceScaleFactor: 1, mobile: false }, sessionId);
     await waitFor('document.querySelector(".pdf-page").getBoundingClientRect().width<=document.getElementById("pages").clientWidth-24');
-    assert.equal(await evaluate(`['toggle-thumbnails','layout-panel','break-panel','reset-all','reload','export','previous-page','page-number','next-page','zoom-out','zoom','zoom-in','zoom-fit'].every(id=>{const box=document.getElementById(id).getBoundingClientRect();return box.width>0&&box.left>=0&&box.right<=window.innerWidth;})`), true, 'Core controls fit at 360px without clipping');
+    assert.equal(await evaluate('document.getElementById("reload")'), null, 'Toolbar omits a permanent refresh icon when stale/error banners provide refresh controls');
+    assert.deepEqual(
+        await evaluate(`Array.from(document.querySelectorAll('.preview-actions > [id]'), node => node.id)`),
+        ['layout-panel', 'break-panel', 'reset-all', 'export'],
+        'Toolbar orders layout before page breaks, reset, and export',
+    );
+    assert.equal(await evaluate(`['toggle-thumbnails','layout-panel','break-panel','reset-all','export','previous-page','page-number','next-page','zoom-out','zoom','zoom-in','zoom-fit'].every(id=>{const box=document.getElementById(id).getBoundingClientRect();return box.width>0&&box.left>=0&&box.right<=window.innerWidth;})`), true, 'Core controls fit at 360px without clipping');
     const smallScreenshot = await connection.send('Page.captureScreenshot', { format: 'png' }, sessionId);
     await fs.writeFile(path.join(artifactDirectory, 'preview-narrow.png'), Buffer.from(smallScreenshot.data, 'base64'));
     await evaluate(`window.postMessage({...window.hostState,busy:true,canExport:false},'*')`);
@@ -588,6 +763,12 @@ test('PDF preview displays actual pages with its CSP and accepts layout and brea
     await waitFor('!document.getElementById("preview-loading").hidden');
     await evaluate(`window.hostState={...window.hostState,stale:false,canExport:true};window.postMessage(window.hostState,'*')`);
     await waitFor('document.getElementById("stale").hidden');
+    await evaluate(`window.postMessage({...window.hostState,error:'Render failed.',canExport:false},'*')`);
+    await waitFor('!document.getElementById("error").hidden');
+    await evaluate('document.getElementById("retry-preview").click()');
+    assert.equal((await evaluate('window.hostMessages')).at(-1).type, 'reload');
+    await evaluate(`window.postMessage({...window.hostState,error:'',canExport:true},'*')`);
+    await waitFor('document.getElementById("error").hidden');
     // Previously saved manual breaks can coincide with an automatic page start.
     // They remain removable, then leave no redundant insertion line or lost focus.
     const pinnedStart = automaticStarts[0];

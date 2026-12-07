@@ -113,12 +113,153 @@ window.manulPdfReady = (async () => {
     }
     await deadline(document.fonts.ready, 'Font loading');
     if (config.format === 'html') return [...new Set(warnings)];
-    for (const node of root.querySelectorAll('pre, li, blockquote, .mdw-callout')) {
-        if (node.getBoundingClientRect().height < config.height * .4) node.classList.add('export-keep');
-    }
+    const blockById = new Map([...root.querySelectorAll('[data-export-block]')].map(node => [node.getAttribute('data-export-block'), node]));
     for (const id of config.breaks) {
-        const node = [...root.children].find(child => child.getAttribute('data-export-block') === id);
+        const node = blockById.get(id);
         if (node && node !== root.firstElementChild) node.classList.add('export-break');
+    }
+    const headingBreakMax = { none: 0, h1: 1, h2: 2, h3: 3 }[config.headingBreaks] || 0;
+    if (headingBreakMax > 0) {
+        let seenContent = false;
+        let lastHeadingLevel = 0;
+        for (const child of root.children) {
+            if (child.matches('p[data-mdw-blankline]')) continue;
+            if (!child.classList.contains('export-block')) {
+                seenContent = true;
+                lastHeadingLevel = 0;
+                continue;
+            }
+            const heading = child.classList.contains('export-heading') ? child.firstElementChild : null;
+            const level = heading && /^H([1-6])$/.test(heading.tagName) ? Number(heading.tagName[1]) : 0;
+            if (level > 0) {
+                if (seenContent && level <= headingBreakMax && !(lastHeadingLevel > 0 && lastHeadingLevel < level)) {
+                    child.classList.add('export-auto-break');
+                }
+                seenContent = true;
+                lastHeadingLevel = level;
+            } else {
+                seenContent = true;
+                lastHeadingLevel = 0;
+            }
+        }
+    }
+    const hasForcedBreak = node => !!node?.classList && (node.classList.contains('export-break') || node.classList.contains('export-auto-break'));
+    const hasDescendantBreak = node => !!node?.querySelector?.('.export-break, .export-auto-break');
+    const isBlankline = node => node?.matches?.('p[data-mdw-blankline]');
+    const isHeadingBlock = node => node?.classList?.contains('export-heading');
+    const children = [...root.children];
+    // Shrink a tall image or diagram directly after a heading chain so the heading
+    // does not detach onto the previous page when heading + media exceeds one page.
+    for (let i = 0; i < children.length; ) {
+        if (!isHeadingBlock(children[i])) { i++; continue; }
+        const chainStart = children[i];
+        let cursor = i + 1;
+        while (cursor < children.length) {
+            const current = children[cursor];
+            if (hasForcedBreak(current)) break;
+            if (isHeadingBlock(current) || isBlankline(current)) { cursor++; continue; }
+            break;
+        }
+        const target = children[cursor];
+        if (target && !hasForcedBreak(target) && target.classList?.contains('export-block')) {
+            const media = target.querySelector(':scope > .export-diagram > svg') ||
+                (target.querySelectorAll('img').length === 1 ? target.querySelector(':scope > p > img') : null);
+            if (media) {
+                const targetRect = target.getBoundingClientRect();
+                const combinedHeight = targetRect.bottom - chainStart.getBoundingClientRect().top;
+                if (combinedHeight > config.height - 16) {
+                    const mediaRect = media.getBoundingClientRect();
+                    const overhead = combinedHeight - mediaRect.height;
+                    const available = Math.floor(config.height - overhead - 16);
+                    if (available >= config.height * .4 && available < mediaRect.height) {
+                        media.style.maxHeight = `${available}px`;
+                    }
+                }
+            }
+        }
+        i = cursor;
+    }
+    const markKeep = node => {
+        node.classList.add('export-keep');
+        if (node.parentElement?.classList.contains('export-block') && !hasDescendantBreak(node.parentElement)) {
+            node.parentElement.classList.add('export-keep');
+        }
+    };
+    for (const node of root.querySelectorAll('pre, li, blockquote, .mdw-callout, table, ul, ol, .mdw-footnote-definition, .mdw-toc-block')) {
+        if (hasDescendantBreak(node)) continue;
+        if (node.getBoundingClientRect().height < config.height * .4) markKeep(node);
+    }
+    for (const node of root.querySelectorAll('.export-block > .export-math, .export-block > .export-diagram')) {
+        if (node.getBoundingClientRect().height < config.height) markKeep(node);
+    }
+    for (const paragraph of root.querySelectorAll('.export-block > p')) {
+        if (!paragraph.querySelector('img')) continue;
+        const height = paragraph.getBoundingClientRect().height;
+        const text = (paragraph.textContent || '').trim();
+        if (height < config.height * .4 || (height < config.height * .85 && text.length <= 200)) {
+            markKeep(paragraph);
+        }
+    }
+    // Keep extra blank lines immediately after headings attached to the following content
+    // so break-after: avoid-page on the heading cannot strand it above a blank line.
+    for (let i = 0; i < children.length; i++) {
+        if (!isHeadingBlock(children[i])) continue;
+        const blanks = [];
+        let cursor = i + 1;
+        while (cursor < children.length && isBlankline(children[cursor])) {
+            blanks.push(children[cursor]);
+            cursor++;
+        }
+        const nextBlock = children[cursor];
+        if (!blanks.length || !nextBlock || hasForcedBreak(nextBlock)) continue;
+        const blankHeight = blanks.reduce((sum, node) => sum + node.getBoundingClientRect().height, 0);
+        if (blankHeight < config.height * .2) {
+            for (const blank of blanks) {
+                blank.classList.add('export-keep', 'export-keep-after');
+            }
+        }
+    }
+    // Keep short lead-in lines ending with a colon attached to the structured block they introduce.
+    const isStructuredTarget = block => {
+        if (!block?.classList?.contains('export-block') || block.classList.contains('export-heading')) return false;
+        const first = block.firstElementChild;
+        if (!first) return false;
+        if (first.matches('ul, ol, pre, table, blockquote, .mdw-callout, .export-diagram, .export-math, .mdw-toc-block')) {
+            return true;
+        }
+        return first.tagName === 'P' && !!first.querySelector('img');
+    };
+    const isUnbreakableBlock = block =>
+        block.classList.contains('export-keep') ||
+        !!block.querySelector(':scope > .export-diagram, :scope > .export-math, :scope > p > img');
+    const bodyLineHeight = parseFloat(window.getComputedStyle(document.body).lineHeight) || 22;
+    for (let i = 0; i < children.length; i++) {
+        const block = children[i];
+        if (!block.classList.contains('export-block') || block.classList.contains('export-heading')) continue;
+        const paragraph = block.firstElementChild;
+        if (!paragraph || paragraph.tagName !== 'P' || block.children.length !== 1 || paragraph.querySelector('img')) continue;
+        const text = (paragraph.textContent || '').trim();
+        if (!text || !/[:：]$/.test(text)) continue;
+        const blockHeight = block.getBoundingClientRect().height;
+        if (blockHeight > bodyLineHeight * 2.6) continue;
+        const blanks = [];
+        let cursor = i + 1;
+        while (cursor < children.length && isBlankline(children[cursor])) {
+            blanks.push(children[cursor]);
+            cursor++;
+        }
+        const nextBlock = children[cursor];
+        if (!nextBlock || hasForcedBreak(nextBlock) || !isStructuredTarget(nextBlock)) continue;
+        const blankHeight = blanks.reduce((sum, node) => sum + node.getBoundingClientRect().height, 0);
+        if (blankHeight >= config.height * .2) continue;
+        if (isUnbreakableBlock(nextBlock) &&
+            blockHeight + blankHeight + nextBlock.getBoundingClientRect().height > config.height - 8) {
+            continue;
+        }
+        block.classList.add('export-keep', 'export-keep-after');
+        for (const blank of blanks) {
+            blank.classList.add('export-keep', 'export-keep-after');
+        }
     }
     if (config.probePrefix) {
         const blocks = [...root.querySelectorAll(':scope > .export-block')];
@@ -134,6 +275,50 @@ window.manulPdfReady = (async () => {
                 end.href = config.probePrefix + blocks[index + 1].getAttribute('data-export-block') + '/previous-end';
                 end.setAttribute('aria-hidden', 'true');
                 block.appendChild(end);
+            }
+        }
+        for (const list of root.querySelectorAll(':scope > .export-block > ul, :scope > .export-block > ol')) {
+            const items = [...list.children].filter(child => child.tagName === 'LI');
+            for (let index = 1; index < items.length; index++) {
+                const item = items[index];
+                const id = item.getAttribute('data-export-block');
+                if (!id) continue;
+                const probe = document.createElement('a');
+                probe.className = 'export-boundary-probe';
+                probe.href = config.probePrefix + id;
+                probe.setAttribute('aria-hidden', 'true');
+                item.prepend(probe);
+                const end = document.createElement('a');
+                end.className = 'export-boundary-probe export-boundary-end-probe';
+                end.href = config.probePrefix + id + '/previous-end';
+                end.setAttribute('aria-hidden', 'true');
+                items[index - 1].appendChild(end);
+            }
+        }
+        for (const table of root.querySelectorAll(':scope > .export-block > table')) {
+            const tbody = [...table.children].find(child => child.tagName === 'TBODY') || table;
+            const rows = [...tbody.children].filter(child => child.tagName === 'TR');
+            for (let index = 1; index < rows.length; index++) {
+                const row = rows[index];
+                const id = row.getAttribute('data-export-block');
+                const cell = row.firstElementChild;
+                const prevCell = rows[index - 1]?.firstElementChild;
+                if (!id || !cell) continue;
+                const rowRect = row.getBoundingClientRect();
+                const cellRect = cell.getBoundingClientRect();
+                const probe = document.createElement('a');
+                probe.className = 'export-boundary-probe';
+                probe.href = config.probePrefix + id;
+                probe.setAttribute('aria-hidden', 'true');
+                probe.style.width = `${Math.max(1, Math.floor(rowRect.right - cellRect.left - 1))}px`;
+                cell.prepend(probe);
+                if (prevCell) {
+                    const end = document.createElement('a');
+                    end.className = 'export-boundary-probe export-boundary-end-probe';
+                    end.href = config.probePrefix + id + '/previous-end';
+                    end.setAttribute('aria-hidden', 'true');
+                    prevCell.appendChild(end);
+                }
             }
         }
     }

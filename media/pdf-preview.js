@@ -184,9 +184,8 @@ function showState(next) {
     state = next;
     element('export').disabled = !next.canExport;
     element('stale').hidden = !next.stale;
-    element('reload').disabled = next.reloading || next.saving;
     element('reload-latest').disabled = next.reloading || next.saving;
-    element('reload').classList.toggle('is-stale', next.stale);
+    element('retry-preview').disabled = next.reloading || next.saving;
     element('document-name').textContent = next.documentName || '';
     element('document-name').title = next.documentName || '';
     element('error').hidden = !next.error;
@@ -199,12 +198,13 @@ function showState(next) {
     if (element('empty')) element('empty').textContent = next.error || viewerError ||
         (next.stale && !next.reloading ? 'Refresh the preview to see your changes.' : '');
     const disabled = !next.layout || next.reloading || next.saving || next.stale;
-    for (const id of ['paper', 'orientation', 'margin', 'font-size', 'page-numbers']) element(id).disabled = disabled;
+    for (const id of ['paper', 'orientation', 'margin', 'font-size', 'heading-breaks', 'page-numbers']) element(id).disabled = disabled;
     if (next.layout) {
         element('paper').value = next.layout.paper;
         element('orientation').value = next.layout.landscape ? 'landscape' : 'portrait';
         element('margin').value = next.layout.margin;
         element('font-size').value = next.layout.fontSize;
+        element('heading-breaks').value = next.layout.headingBreaks || 'none';
         element('page-numbers').checked = next.layout.pageNumbers;
     }
     const count = next.breaks.length;
@@ -228,7 +228,8 @@ function hasAdjustments(next) {
     if (typeof next.hasAdjustments === 'boolean') return next.hasAdjustments;
     const layout = next.layout;
     const customLayout = !!layout && (layout.paper !== 'A4' || layout.landscape === true ||
-        layout.margin !== 'standard' || layout.fontSize !== 'standard' || layout.pageNumbers === false);
+        layout.margin !== 'standard' || layout.fontSize !== 'standard' || layout.pageNumbers === false ||
+        (layout.headingBreaks && layout.headingBreaks !== 'none'));
     return (next.breaks?.length || 0) > 0 || customLayout;
 }
 
@@ -270,11 +271,13 @@ function setEditingBreaks(enabled) {
     syncPageNavigation();
 }
 
-function boundaryPosition(boundary, factor = renderedScale) {
+function boundaryPosition(boundary, block, factor = renderedScale) {
     const rect = [...pageSize.convertToViewportPoint(boundary.rect[0], boundary.rect[1]),
         ...pageSize.convertToViewportPoint(boundary.rect[2], boundary.rect[3])];
+    const kind = block?.kind ?? state?.blocks?.find(item => item.id === boundary.id)?.kind;
+    const verticalOffset = kind === 'tr' ? 0 : kind === 'li' ? 1 : 5;
     return { left: Math.min(rect[0], rect[2]) * factor,
-        top: Math.max(8, (Math.min(rect[1], rect[3]) - 5) * factor),
+        top: Math.max(8, (Math.min(rect[1], rect[3]) - verticalOffset) * factor),
         width: Math.abs(rect[2] - rect[0]) * factor };
 }
 
@@ -500,10 +503,11 @@ window.addEventListener('message', event => {
     if (event.data?.type === 'state') showState(event.data);
     if (event.data?.type === 'pdf') void showPdf(event.data);
 });
-for (const id of ['paper', 'orientation', 'margin', 'font-size', 'page-numbers']) {
+for (const id of ['paper', 'orientation', 'margin', 'font-size', 'heading-breaks', 'page-numbers']) {
     element(id).addEventListener('change', () => adjust('layout', { layout: {
         paper: element('paper').value, landscape: element('orientation').value === 'landscape',
-        margin: element('margin').value, fontSize: element('font-size').value, pageNumbers: element('page-numbers').checked,
+        margin: element('margin').value, fontSize: element('font-size').value,
+        headingBreaks: element('heading-breaks').value, pageNumbers: element('page-numbers').checked,
     } }));
 }
 element('reset-all').addEventListener('click', () => {
@@ -514,7 +518,7 @@ element('undo-break').addEventListener('click', () => {
     if (breakFeedback?.complete && canEditBreaks() && state.canUndo) adjust('undo');
 });
 element('export').addEventListener('click', () => { element('export').disabled = true; send('export'); });
-for (const id of ['reload', 'reload-latest']) element(id).addEventListener('click', () => {
+for (const id of ['reload-latest', 'retry-preview']) element(id).addEventListener('click', () => {
     pendingReload = true;
     pendingScrollAnchor = null;
     clearBreakFeedback();

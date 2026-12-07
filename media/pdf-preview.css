@@ -30,6 +30,7 @@ input[type=checkbox] { min-height: 0; accent-color: var(--vscode-focusBorder, #0
 #layout-panel > summary { list-style: none; }
 #layout-panel > summary::-webkit-details-marker { display: none; }
 #layout-panel[open] > summary { color: var(--md-ui-foreground); background: var(--md-ui-hover); }
+.layout-caret { width: 12px; height: 12px; opacity: .75; }
 .popover { position: absolute; top: calc(100% + 8px); right: 0; width: 284px; max-width: calc(100vw - 24px); padding: 14px; border: 1px solid var(--md-ui-border); border-radius: var(--md-ui-menu-radius); background: var(--md-ui-surface); color: var(--md-ui-foreground); box-shadow: var(--md-ui-shadow); }
 .popover-title { font-size: 12px; font-weight: 500; margin-bottom: 2px; }
 .layout-fields { display: grid; gap: 12px; }
@@ -41,8 +42,8 @@ input[type=checkbox] { min-height: 0; accent-color: var(--vscode-focusBorder, #0
 .notice.error { background: var(--vscode-inputValidation-errorBackground, #ffebe9); border-color: var(--vscode-inputValidation-errorBorder, #cf222e); }
 .notice.error span { white-space: pre-wrap; overflow-wrap: anywhere; }
 .notice button { flex-shrink: 0; }
+.notice-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 #stale button { color: var(--vscode-textLink-foreground, #0969da); }
-#reload.is-stale { color: var(--vscode-textLink-foreground, #0969da); }
 [hidden] { display: none !important; }
 #warnings { max-height: 20vh; overflow-y: auto; }
 #warnings > summary { cursor: pointer; color: var(--vscode-editorWarning-foreground, var(--md-ui-foreground)); }
@@ -106,7 +107,7 @@ input[type=checkbox] { min-height: 0; accent-color: var(--vscode-focusBorder, #0
 @media (max-width: 680px) {
     .preview-toolbar { padding: 4px 8px; gap: 8px; }
     .preview-actions { gap: 2px; }
-    .action-label, #document-name, #zoom-actual, .zoom-fit-divider { display: none; }
+    .action-label, .layout-caret, #document-name, #zoom-actual, .zoom-fit-divider { display: none; }
     #reset-all { width: var(--md-ui-control-size); padding: 0; }
     .popover { position: fixed; top: 44px; right: 8px; max-height: calc(100vh - 100px); overflow: auto; }
     .preview-footer { grid-template-columns: auto 1fr; padding: 5px 8px; gap: 8px; min-height: 40px; }

@@ -317,14 +317,16 @@ test('resetAll clears persisted page breaks and restores default layout with und
     const { entry, message } = await fixture(t);
     await message('displayed');
     const id = entry.session.content.blocks[2].id;
-    await message('layout', { layout: { paper: 'Letter', landscape: true, margin: 'narrow', fontSize: 'large', pageNumbers: false } });
+    await message('layout', { layout: { paper: 'Letter', landscape: true, margin: 'narrow', fontSize: 'large', pageNumbers: false, headingBreaks: 'h2' } });
     await message('displayed');
     await message('break', { id, enabled: true });
     assert.equal(entry.session.hasAdjustments, true);
     assert.equal(readStoredBreakAnchors(context.globalState, document.uri.toString()).anchors.length, 1);
 
     await message('resetAll');
-    assert.deepEqual(entry.session.layout, { paper: 'A4', landscape: false, margin: 'standard', fontSize: 'standard', pageNumbers: true });
+    assert.deepEqual(entry.session.layout, {
+        paper: 'A4', landscape: false, margin: 'standard', fontSize: 'standard', pageNumbers: true, headingBreaks: 'none',
+    });
     assert.equal(entry.session.breaks.size, 0);
     assert.equal(entry.session.hasAdjustments, false);
     assert.deepEqual(preferences.get('manulDown.pdf.layout'), entry.session.layout);
