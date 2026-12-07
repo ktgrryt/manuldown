@@ -6,6 +6,18 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [2.6.9] - 2026-12-07
+
+### Added
+- Add `/frontmatter` slash command and collapsible front matter blocks (`manulDown.frontMatter.collapsedByDefault`), with typing, paste, deletion, `Ctrl+K`, focus highlight, and search reveal support.
+- Add `manulDown.toc.maxLevel` (default `3`, H1–H3) to configure the maximum heading level shown in the sidebar table of contents.
+- Add an inline `/toc` options (`…`) menu with keyboard cursor navigation to configure each block's maximum heading level (`H1`–`H6`, default `3`, persisted via `<!-- manuldown:toc max-level="..." -->`).
+
+### Fixed
+- Fix opaque source Undo and CRLF preservation, non-ASCII link Undo, and multi-cell table cut.
+- Fix Mermaid syntax error SVGs leaking into the document body.
+- Embed callout SVG icons and strip editor ARIA attributes in HTML and PDF exports.
+
 ## [2.6.8] - 2026-12-06
 
 ### Added
