@@ -110,9 +110,11 @@ export async function buildPdfContent(
     }
     // Attributes used for Markdown round-tripping are unnecessary in exported HTML/PDF.
     for (const node of Array.from<any>(root.querySelectorAll('*'))) {
+        const isCalloutTitle = node.classList?.contains('mdw-callout-title');
         for (const attribute of Array.from<any>(node.attributes)) {
             if (/^on/i.test(attribute.name) || attribute.name === 'contenteditable' ||
                 attribute.name === 'tabindex' ||
+                (isCalloutTitle && /^(?:role|aria-haspopup|aria-expanded|aria-label)$/.test(attribute.name)) ||
                 /^(?:data-mdw-opaque-source|data-mdw-footnote-source|data-mdw-callout-source|data-mdw-callout-header|data-mdw-callout-footer|data-mdw-header-row|data-mdw-header-col)$/.test(attribute.name)) {
                 node.removeAttribute(attribute.name);
             }

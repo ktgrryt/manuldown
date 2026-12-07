@@ -91,3 +91,18 @@ test('HTML export uses unique per-page CSP nonces and handles mixed-case fences'
     assert.match(first, /mermaid/i, 'mixed-case language-Mermaid must embed mermaid bundle');
     assert.match(second, /katex/i, 'mixed-case language-Math must embed katex bundle');
 });
+
+test('HTML export embeds inline SVG callout icons for all variants', async () => {
+    await exportHtml(root, sourceUri, async () => ({
+        source: '> [!NOTE]\n> Info\n\n:::message alert\nAlert\n:::\n',
+    }), async () => null);
+    assert.equal(writes.length, 1);
+    const html = writes[0][1].toString();
+    const document = createWindow(html).document;
+    const icons = Array.from(document.querySelectorAll('.mdw-callout > .mdw-callout-title > svg.mdw-callout-icon'));
+    assert.equal(icons.length, 2);
+    assert.equal(icons[0].getAttribute('viewBox'), '0 0 16 16');
+    assert.equal(icons[1].getAttribute('viewBox'), '0 0 32 32');
+    assert.notEqual(icons[0].innerHTML, icons[1].innerHTML);
+    assert.match(html, /\.mdw-callout-icon\s*\{/);
+});

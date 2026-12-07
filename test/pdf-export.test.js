@@ -230,6 +230,63 @@ test('PDF export preserves exact blank lines after callouts and TOC without extr
     assert.match(page, /p\[data-mdw-blankline\]\s*\{\s*margin:\s*0;\s*\}/);
 });
 
+test('PDF export embeds variant callout icons and strips editor-only callout title ARIA attributes', async () => {
+    const source = [
+        '> [!NOTE]',
+        '> Note body.',
+        '',
+        '> [!TIP] Custom tip title',
+        '> Tip body.',
+        '',
+        '> [!IMPORTANT]',
+        '> Important body.',
+        '',
+        '> [!WARNING]',
+        '> Warning body.',
+        '',
+        '> [!CAUTION]',
+        '> Caution body.',
+    ].join('\n');
+    const content = await prepare(source);
+    const page = await buildPdfPage(path.join(__dirname, '..', 'media'), content.html, 'Callouts',
+        normalizePdfLayout({}), []);
+    const document = createWindow(page).document;
+    const callouts = Array.from(document.querySelectorAll('.mdw-callout'));
+    assert.equal(callouts.length, 5);
+    const viewBoxes = callouts.map(node => {
+        const title = Array.from(node.children).find(child => child.classList?.contains('mdw-callout-title'));
+        assert.ok(title);
+        assert.equal(title.getAttribute('role'), null);
+        assert.equal(title.getAttribute('aria-haspopup'), null);
+        assert.equal(title.getAttribute('aria-expanded'), null);
+        assert.equal(title.getAttribute('aria-label'), null);
+        const svg = Array.from(title.children).find(child => child.classList?.contains('mdw-callout-icon'));
+        assert.ok(svg, `Missing icon for ${node.getAttribute('data-mdw-callout-variant')}`);
+        assert.equal(svg.getAttribute('aria-hidden'), 'true');
+        assert.equal(svg.getAttribute('fill'), 'currentColor');
+        assert.ok(svg.querySelectorAll('path').length >= 1);
+        return [node.getAttribute('data-mdw-callout-variant'), svg.getAttribute('viewBox')];
+    });
+    assert.deepEqual(viewBoxes, [
+        ['note', '0 0 16 16'],
+        ['tip', '0 0 32 32'],
+        ['important', '0 0 16 16'],
+        ['warning', '0 0 16 16'],
+        ['caution', '0 0 32 32'],
+    ]);
+    // Distinct SVG artwork per variant.
+    const markups = new Set(callouts.map(node => node.querySelector('svg.mdw-callout-icon').innerHTML));
+    assert.equal(markups.size, 5);
+    assert.match(page, /\.mdw-callout-icon\s*\{/);
+
+    // Literal code mentioning mdw-callout-title must not trigger icon injection.
+    const plain = await prepare('```html\n<div class="mdw-callout-title">literal</div>\n```\n');
+    const plainPage = await buildPdfPage(path.join(__dirname, '..', 'media'), plain.html, 'Plain',
+        normalizePdfLayout({}), []);
+    assert.doesNotMatch(plainPage, /\.mdw-callout-icon\s*\{/);
+    assert.doesNotMatch(plainPage, /<svg[^>]*mdw-callout-icon/);
+});
+
 const thumbnailsModule = import(`data:text/javascript;base64,${Buffer.from(fs.readFileSync(
     path.join(__dirname, '../media/modules/PdfThumbnails.js'), 'utf8')).toString('base64')}`);
 

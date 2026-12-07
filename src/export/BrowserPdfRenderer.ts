@@ -3,10 +3,12 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { Readable, Writable } from 'stream';
+import { CalloutVariant } from '../editor/CalloutFormats';
 import { PdfBoundary, PdfLayout } from './PdfExportSession';
 import { escapePdfHtml } from './PdfHtmlBuilder';
 import { getNonce } from '../utils/getNonce';
 import { sanitizedNativeEnv } from '../utils/sanitizedEnv';
+const { createWindow } = require('@mixmark-io/domino');
 
 type PendingCall = { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
 
@@ -212,6 +214,15 @@ export async function openPdfBrowser(executable: string): Promise<{ connection: 
 }
 
 const pdfFontFamily = '-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK JP", "Noto Sans JP", "Hiragino Sans", "Yu Gothic", Meiryo, sans-serif';
+const calloutIconFiles: Record<CalloutVariant, string> = {
+    note: 'vendor/carbon-icons/svg/16/information.svg',
+    tip: 'vendor/carbon-icons/svg/32/idea.svg',
+    important: 'vendor/carbon-icons/svg/16/warning.svg',
+    warning: 'vendor/carbon-icons/svg/16/warning--alt.svg',
+    caution: 'vendor/carbon-icons/svg/32/warning--hex.svg',
+};
+const calloutIconCss = '.mdw-callout-title { display: flex; align-items: flex-start; gap: .4em; }\n' +
+    '.mdw-callout-icon { flex-shrink: 0; width: 1.15em; height: 1.15em; margin-top: .22em; }\n';
 const assetCache = new Map<string, Promise<string>>();
 const fontDataUrlCache = new Map<string, Promise<string>>();
 
@@ -363,6 +374,42 @@ export async function disposePdfBrowserPool(): Promise<void> {
     }
 }
 
+async function embedCalloutIcons(mediaRoot: string, html: string): Promise<{ html: string; css: string }> {
+    if (!/mdw-callout-title/i.test(html)) {
+        return { html, css: '' };
+    }
+    const root = createWindow(`<main>${html}</main>`).document.querySelector('main');
+    const titles = Array.from<any>(root.querySelectorAll('.mdw-callout > .mdw-callout-title'));
+    if (!titles.length) {
+        return { html, css: '' };
+    }
+    const variants = new Set<CalloutVariant>();
+    const targets = titles.map(title => {
+        const raw = title.parentElement?.getAttribute('data-mdw-callout-variant') || 'note';
+        const variant: CalloutVariant = Object.prototype.hasOwnProperty.call(calloutIconFiles, raw)
+            ? (raw as CalloutVariant)
+            : 'note';
+        variants.add(variant);
+        return { title, variant };
+    });
+    const iconMarkups = new Map<CalloutVariant, string>(await Promise.all(
+        [...variants].map(async variant => [variant, await readExportAsset(mediaRoot, calloutIconFiles[variant])] as const),
+    ));
+    for (const { title, variant } of targets) {
+        if (title.querySelector('.mdw-callout-icon')) { continue; }
+        const markup = iconMarkups.get(variant);
+        if (!markup) { continue; }
+        const svg = createWindow(markup).document.querySelector('svg');
+        if (!svg) { continue; }
+        svg.setAttribute('class', 'mdw-callout-icon');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.setAttribute('focusable', 'false');
+        svg.setAttribute('fill', 'currentColor');
+        title.insertBefore(svg, title.firstChild);
+    }
+    return { html: root.innerHTML, css: calloutIconCss };
+}
+
 async function buildExportPage(
     mediaRoot: string, html: string, title: string, layout: PdfLayout, breaks: readonly string[], probePrefix = '', format: 'pdf' | 'html' = 'pdf',
 ): Promise<string> {
@@ -372,12 +419,13 @@ async function buildExportPage(
     const [width, height] = layout.landscape ? [paper[1], paper[0]] : paper;
     const hasMath = /data-mdw-math=|language-math/i.test(html);
     const hasMermaid = /language-mermaid/i.test(html);
-    const [css, script, prism, katex, mermaid, mermaidSanitizer] = await Promise.all([
+    const [css, script, prism, katex, mermaid, mermaidSanitizer, callouts] = await Promise.all([
         readExportAsset(mediaRoot, 'export.css'), readExportAsset(mediaRoot, 'export.js'),
         readExportAsset(mediaRoot, 'vendor/prism.bundle.js'),
         hasMath ? readExportAsset(mediaRoot, 'vendor/katex/katex.min.js') : '',
         hasMermaid ? readExportAsset(mediaRoot, 'vendor/mermaid.bundle.js') : '',
         hasMermaid ? readExportAsset(mediaRoot, 'vendor/mermaid-sanitizer.bundle.js') : '',
+        embedCalloutIcons(mediaRoot, html),
     ]);
     let mathCss = hasMath ? await readExportAsset(mediaRoot, 'vendor/katex/katex.min.css') : '';
     const fontFiles = [...mathCss.matchAll(/url\((fonts\/[^)]+\.woff2)\)/g)];
@@ -394,7 +442,7 @@ async function buildExportPage(
     return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
-<title>${escapePdfHtml(title)}</title><style>${css}\n${mathCss}
+<title>${escapePdfHtml(title)}</title><style>${css}\n${callouts.css}${mathCss}
 @page { size: ${layout.paper} ${layout.landscape ? 'landscape' : 'portrait'}; margin: ${margin}mm; }
 :root { --pdf-width: ${width - 2 * margin}mm; --pdf-height: ${height - 2 * margin}mm; --pdf-font-size: ${fontSize}pt; --pdf-font-family: ${pdfFontFamily}; }
 ${format === 'html' ? `
@@ -404,7 +452,7 @@ pre, .export-diagram, .katex-display { overflow-x: auto; }
 @media (max-width: 600px) { body { padding: 20px 16px; } }
 @media print { body { max-width: none; padding: 0; } }
 ` : ''}
-</style></head><body><main id="pdf-content">${html}</main>${scripts}</body></html>`;
+</style></head><body><main id="pdf-content">${callouts.html}</main>${scripts}</body></html>`;
 }
 
 export async function buildPdfPage(
