@@ -10188,6 +10188,7 @@ import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-
     function resetCompositionState() {
         isComposing = false;
         activeCompositionElement = null;
+        lastCompositionEndTs = 0;
         compositionUpdateGate.reset();
         pendingHistoryCommandsAfterComposition.length = 0;
     }

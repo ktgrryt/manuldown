@@ -46,9 +46,22 @@ test('standalone HTML renders offline from a file at desktop and mobile widths w
         assert.equal(await evaluate('document.querySelector("h1").id'), '日本語のhtml');
         for (const width of [1200, 360]) {
             await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false }, sessionId);
-            assert.ok(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), `Content fits at ${width}px`);
-            assert.deepEqual(await evaluate('Array.from(document.images, img => [img.width, img.height])'),
-                [[160, 80], width === 1200 ? [480, 240] : [328, 164]]);
+            const metrics = await evaluate(`(() => ({
+                scrollWidth: document.documentElement.scrollWidth,
+                clientWidth: document.documentElement.clientWidth,
+                innerWidth: window.innerWidth,
+                mainWidth: document.querySelector('main').clientWidth,
+                images: Array.from(document.images, img => [img.width, img.height]),
+            }))()`);
+            assert.ok(metrics.scrollWidth <= metrics.clientWidth && metrics.clientWidth <= metrics.innerWidth,
+                `Content fits at ${width}px: ${JSON.stringify(metrics)}`);
+            const expectedWideWidth = width === 1200 ? 480 : metrics.mainWidth;
+            if (width === 360) {
+                assert.equal(metrics.mainWidth, metrics.clientWidth - 32);
+                assert.ok(metrics.clientWidth >= width - 20 && metrics.clientWidth <= width,
+                    `Viewport clientWidth reflects at most a standard scrollbar: ${JSON.stringify(metrics)}`);
+            }
+            assert.deepEqual(metrics.images, [[160, 80], [expectedWideWidth, Math.round(expectedWideWidth / 2)]]);
         }
     } finally {
         await browser.dispose();

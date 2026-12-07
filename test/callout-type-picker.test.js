@@ -1310,3 +1310,20 @@ test('callout type picker, format picker, and format button support Mac Ctrl+P/N
         assert.ok(recorded.some(entry => entry.dir === 'left' && entry.fromCommand === false));
     } finally { f.restore(); }
 });
+
+test('Escape closes an open format picker and returns focus to the button even if focus drifted outside options', async () => {
+    const f = await fixture(':::note warn\nBody.\n:::\n');
+    try {
+        const formatButton = f.block.querySelector('.mdw-callout-format-toggle');
+        for (const target of [f.document.body, formatButton]) {
+            assert.equal(f.manager.openFormatPicker(formatButton), true);
+            assert.ok(f.document.querySelector('.mdw-callout-format-picker'));
+            const esc = new f.window.Event('keydown', { bubbles: true, cancelable: true });
+            Object.assign(esc, { key: 'Escape' });
+            target.dispatchEvent(esc);
+            assert.equal(esc.defaultPrevented, true);
+            assert.equal(!!f.document.querySelector('.mdw-callout-format-picker'), false);
+            assert.equal(f.document.activeElement, formatButton);
+        }
+    } finally { f.restore(); }
+});

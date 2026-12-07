@@ -535,7 +535,10 @@ export async function renderPdf(options: {
         if (options.signal.aborted) { throw new Error('PDF generation cancelled.'); }
         return { ...mapped, warnings: loaded.warnings };
     } catch (error) {
-        if (!options.signal.aborted && !pooled.browser.connection.isUsable) {
+        if (options.signal.aborted) {
+            throw new Error('PDF generation cancelled.');
+        }
+        if (!pooled.browser.connection.isUsable) {
             browserFailed = true;
         }
         throw error;

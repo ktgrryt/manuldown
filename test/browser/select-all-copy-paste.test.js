@@ -28,6 +28,12 @@ async function focusNodeText(ed, selector) {
     await ed.settle();
 }
 
+async function reloadEditor(ed) {
+    await ed.evaluate(`window.__manulDownReloadMarker = true`);
+    await ed.connection.send('Page.reload', {}, ed.sessionId);
+    await ed.waitFor(`!window.__manulDownReloadMarker && document.body && document.body.dataset.editorState === 'ready'`);
+}
+
 async function clearEditorToEmptyParagraph(ed) {
     await ed.evaluate(`(() => {
         const editor = document.getElementById('editor');
@@ -109,12 +115,11 @@ test('Cmd+A select-all copy and paste preserves headings, tables, code blocks, a
     await dispatchShortcut(ed, 'c', 'KeyC', 67, 'copy');
     await new Promise(resolve => setTimeout(resolve, 200));
 
-    await ed.connection.send('Page.reload', {}, ed.sessionId);
-    await ed.waitFor(`document.body && document.body.dataset.editorState === 'ready'`);
+    await reloadEditor(ed);
     await ed.reset('');
     await clearEditorToEmptyParagraph(ed);
     await dispatchShortcut(ed, 'v', 'KeyV', 86, 'paste');
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await ed.waitFor(`document.querySelector('#editor h1')?.textContent === 'Heading 1'`);
     snapshot = await ed.evaluate(`(() => ({
         h1Text: document.querySelector('#editor h1')?.textContent,
         h2Text: document.querySelector('#editor h2')?.textContent,
@@ -201,12 +206,11 @@ test('Cmd+A select-all copy and paste preserves headings, tables, code blocks, a
     await dispatchShortcut(ed, 'a', 'KeyA', 65, 'selectAll');
     await dispatchShortcut(ed, 'x', 'KeyX', 88, 'cut');
     await new Promise(resolve => setTimeout(resolve, 200));
-    await ed.connection.send('Page.reload', {}, ed.sessionId);
-    await ed.waitFor(`document.body && document.body.dataset.editorState === 'ready'`);
+    await reloadEditor(ed);
     await ed.reset('');
     await clearEditorToEmptyParagraph(ed);
     await dispatchShortcut(ed, 'v', 'KeyV', 86, 'paste');
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await ed.waitFor(`document.querySelector('#editor h1')?.textContent === 'Cut Title'`);
     snapshot = await ed.evaluate(`(() => ({
         h1Text: document.querySelector('#editor h1')?.textContent,
         imgAlt: document.querySelector('#editor img')?.getAttribute('alt'),
