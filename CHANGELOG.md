@@ -6,6 +6,20 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [2.6.11] - 2026-12-07
+
+### Added
+- Add a `Heading breaks` layout option (`Off`, `Before H1`, `Before H1–H2`, `Before H1–H3`) in the PDF preview to automatically start chapters or sections on a new page.
+- Support manual page breaks before individual list items and table body rows in the PDF preview, with source-anchored persistence and repeated table headers.
+
+### Changed
+- Improve automatic PDF pagination for short tables, lists, footnotes, inline TOCs, long code blocks (`widows`/`orphans`), nested list parent items, colon-terminated lead-in lines, extra blank lines after headings, and tall images or Mermaid diagrams following headings.
+- Replace the injected `Footnotes` heading in PDF and HTML exports with a subtle top divider line.
+- Reorder the PDF preview toolbar to `Layout ▾`, `Page breaks`, `Reset`, `|`, `Export…`, remove the permanent refresh button in favor of stale-document refresh and error-banner `Retry` actions.
+
+### Fixed
+- Fix PDF cancellation error handling, callout picker `Escape` handling, and browser test stability.
+
 ## [2.6.10] - 2026-12-07
 
 ### Changed
