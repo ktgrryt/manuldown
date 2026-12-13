@@ -5,8 +5,7 @@ const test = require('node:test');
 const domino = require('@mixmark-io/domino');
 
 function importModule(relativePath) {
-    const source = fs.readFileSync(path.join(__dirname, '..', relativePath), 'utf8');
-    return import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+    return import(require('node:url').pathToFileURL(path.join(__dirname, '..', relativePath)).href);
 }
 
 const domUtilsModulePromise = importModule('media/modules/DOMUtils.js');

@@ -4,6 +4,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'media', 'editor.js'), 'utf8');
+const imageResizeSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', 'ImageResizeController.js'), 'utf8');
 
 function extractFunction(name) {
     const start = source.indexOf(`    function ${name}(`);
@@ -13,10 +14,15 @@ function extractFunction(name) {
 }
 
 function extractListener(target, event) {
-    const start = source.indexOf(`        ${target}.addEventListener('${event}', () => {`);
-    const end = source.indexOf('\n        });', start);
-    assert.ok(start >= 0 && end > start, `${event} listener exists`);
-    return source.slice(start, end + '\n        });'.length);
+    for (const [src, ind] of [[source, '        '], [imageResizeSource, '    ']]) {
+        const start = src.indexOf(`${ind}${target}.addEventListener('${event}', () => {`);
+        if (start >= 0) {
+            const end = src.indexOf(`\n${ind}});`, start);
+            assert.ok(end > start, `${event} listener exists`);
+            return src.slice(start, end + `\n${ind}});`.length);
+        }
+    }
+    assert.fail(`${event} listener exists`);
 }
 
 function rect(left, top, width, height) {

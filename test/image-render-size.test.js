@@ -9,17 +9,25 @@ const editorSource = fs.readFileSync(
     path.join(__dirname, '..', 'media', 'editor.js'),
     'utf8'
 );
+const imageResizeSource = fs.readFileSync(
+    path.join(__dirname, '..', 'media', 'modules', 'ImageResizeController.js'),
+    'utf8'
+);
 const editorCss = fs.readFileSync(
     path.join(__dirname, '..', 'media', 'editor.css'),
     'utf8'
 );
 
 function extractEditorFunction(name, indent = '    ') {
-    const start = editorSource.indexOf(`${indent}function ${name}(`);
-    assert.notEqual(start, -1, `${name} is defined in editor.js`);
-    const end = editorSource.indexOf(`\n${indent}}\n`, start);
-    assert.notEqual(end, -1, `${name} closing brace found in editor.js`);
-    return editorSource.slice(start, end + `\n${indent}}`.length);
+    for (const [src, ind] of [[editorSource, indent], [imageResizeSource, '    ']]) {
+        const start = src.indexOf(`${ind}function ${name}(`);
+        if (start !== -1) {
+            const end = src.indexOf(`\n${ind}}\n`, start);
+            assert.notEqual(end, -1, `${name} closing brace found`);
+            return src.slice(start, end + `\n${ind}}`.length);
+        }
+    }
+    assert.fail(`${name} is defined`);
 }
 
 function createHarness({ clientWidth = 0, paddingLeft = 20, paddingRight = 20 } = {}) {
@@ -231,6 +239,14 @@ test('image resize overlay suppresses duplicate whole-block selection outline wh
         let imageResizeOverlay = overlay;
         let activeResizeImage = null;
         let imageResizeState = null;
+        const imageResizeRefs = {
+            get imageResizeOverlay() { return imageResizeOverlay; },
+            set imageResizeOverlay(v) { imageResizeOverlay = v; },
+            get activeResizeImage() { return activeResizeImage; },
+            set activeResizeImage(v) { activeResizeImage = v; },
+            get imageResizeState() { return imageResizeState; },
+            set imageResizeState(v) { imageResizeState = v; },
+        };
         function ensureImageResizeOverlay() { return imageResizeOverlay; }
         function focusEditorWithoutScroll() {}
         function selectImageNode(image) { onSelectImage(image); return true; }

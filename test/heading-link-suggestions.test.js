@@ -6,7 +6,7 @@ const domino = require('@mixmark-io/domino');
 
 const slugSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', 'MarkdownHeadingSlug.js'), 'utf8');
 const slugModule = import(`data:text/javascript;base64,${Buffer.from(slugSource).toString('base64')}`);
-const editorSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'editor.js'), 'utf8');
+const linkPopoverSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', 'LinkPopoverController.js'), 'utf8');
 
 function fixture(html) {
     const window = domino.createWindow(`<div id="editor">${html}</div>`);
@@ -15,10 +15,10 @@ function fixture(html) {
 }
 
 function extractFunction(name) {
-    const start = editorSource.indexOf(`        function ${name}(`);
-    const end = editorSource.indexOf('\n        }\n', start);
+    const start = linkPopoverSource.indexOf(`    function ${name}(`);
+    const end = linkPopoverSource.indexOf('\n    }\n', start);
     assert.ok(start >= 0 && end > start);
-    return editorSource.slice(start, end + '\n        }'.length);
+    return linkPopoverSource.slice(start, end + '\n    }'.length);
 }
 
 test('opening link insertion lists current-document headings with their Markdown levels', async () => {

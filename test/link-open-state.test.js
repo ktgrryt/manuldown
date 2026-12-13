@@ -5,15 +5,21 @@ const test = require('node:test');
 const domino = require('@mixmark-io/domino');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'media/editor.js'), 'utf8');
+const linkPopoverSource = fs.readFileSync(path.join(__dirname, '..', 'media/modules/LinkPopoverController.js'), 'utf8');
 const securitySource = fs.readFileSync(path.join(__dirname, '..', 'media/modules/WorkspaceLinkSecurity.js'), 'utf8');
 const security = new Function(`${securitySource.replaceAll('export function ', 'function ')}
     return { linkInputLooksLikeNativeAbsolutePath, getWorkspaceLinkSuggestionQuery, linkInputRequiresWorkspaceResolution };`)();
 
 function extract(name, indent = '        ') {
-    const start = source.indexOf(`${indent}function ${name}(`);
-    const end = source.indexOf(`\n${indent}}\n`, start);
-    assert.ok(start >= 0 && end > start, name);
-    return source.slice(start, end + indent.length + 2);
+    for (const [src, ind] of [[source, indent], [linkPopoverSource, '    ']]) {
+        const start = src.indexOf(`${ind}function ${name}(`);
+        if (start >= 0) {
+            const end = src.indexOf(`\n${ind}}\n`, start);
+            assert.ok(end > start, name);
+            return src.slice(start, end + ind.length + 2);
+        }
+    }
+    assert.fail(name);
 }
 
 function fixture(url = './notes.md') {
@@ -25,10 +31,10 @@ function fixture(url = './notes.md') {
     let saved = 0;
     let opened = 0;
     let hidden = 0;
-    const start = source.indexOf('        let linkPopover = null;');
-    const end = source.indexOf('        function createLinkPopover()', start);
-    const refreshStart = source.indexOf('        refreshLinkOpenState = () => {');
-    const refreshEnd = source.indexOf('        function syncLinkPopoverOpenButtonState', refreshStart);
+    const start = linkPopoverSource.indexOf('    let linkPopover = null;');
+    const end = linkPopoverSource.indexOf('    function createLinkPopover()', start);
+    const refreshStart = linkPopoverSource.indexOf('    const refreshLinkOpenState = () => {');
+    const refreshEnd = linkPopoverSource.indexOf('    function syncLinkPopoverOpenButtonState', refreshStart);
     const dependencies = {
         window, document, editor, settingsState, ...security,
         vscode: { postMessage: message => messages.push(message) },
@@ -38,13 +44,12 @@ function fixture(url = './notes.md') {
         submitLinkPopoverInput() { assert.fail('a stored path should open without rewriting its href'); },
     };
     const ui = new Function(...Object.keys(dependencies), `
-        ${source.slice(start, end)}
-        let refreshLinkOpenState;
+        ${linkPopoverSource.slice(start, end)}
         ${['hasExplicitScheme', 'sanitizeLinkHref'].map(name => extract(name, '    ')).join('\n')}
         ${['createLinkPopover', 'isStoredCurrentLinkHref', 'linkPopoverInputNeedsHostResolution',
             'linkPopoverInputAwaitsWorkspaceSuggestion', 'isOpenableLinkUrl', 'getLinkPopoverOpenMessage',
             'syncLinkPopoverOpenButtonState', 'openLink'].map(name => extract(name)).join('\n')}
-        ${source.slice(refreshStart, refreshEnd)}
+        ${linkPopoverSource.slice(refreshStart, refreshEnd)}
         linkPopover = createLinkPopover();
         linkPopover.style.display = 'flex';
         currentLink = editor.querySelector('a');

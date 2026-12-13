@@ -5,13 +5,19 @@ const test = require('node:test');
 const domino = require('@mixmark-io/domino');
 
 const editorSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'editor.js'), 'utf8');
+const linkPopoverSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', 'LinkPopoverController.js'), 'utf8');
 const stateSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', 'StateManager.js'), 'utf8');
 
 function extractFunction(name, indent = '        ') {
-    const start = editorSource.indexOf(`${indent}function ${name}(`);
-    const end = editorSource.indexOf(`\n${indent}}\n`, start);
-    assert.ok(start >= 0 && end > start, `${name} exists`);
-    return editorSource.slice(start, end + indent.length + 2);
+    for (const [src, ind] of [[editorSource, indent], [linkPopoverSource, '    ']]) {
+        const start = src.indexOf(`${ind}function ${name}(`);
+        if (start >= 0) {
+            const end = src.indexOf(`\n${ind}}\n`, start);
+            assert.ok(end > start, `${name} exists`);
+            return src.slice(start, end + ind.length + 2);
+        }
+    }
+    assert.fail(`${name} exists`);
 }
 
 function fixture(html = '<p>before link after</p>') {
@@ -61,18 +67,24 @@ function fixture(html = '<p>before link after</p>') {
         `${stateSource.replace('export class StateManager', 'class StateManager')}\nreturn StateManager;`
     )(window, document);
     const manager = new StateManager(editor, { postMessage() {} });
-    const declarationsStart = editorSource.indexOf('        let linkPopover = null;');
-    const declarationsEnd = editorSource.indexOf('        function createLinkPopover()', declarationsStart);
+    const declarationsStart = linkPopoverSource.indexOf('    let linkPopover = null;');
+    const declarationsEnd = linkPopoverSource.indexOf('    function createLinkPopover()', declarationsStart);
     const keydownStart = editorSource.indexOf("        document.addEventListener('keydown', (e) => {",
         editorSource.indexOf('// ポップオーバー内でEnter/Escapeキーで閉じる'));
     const keydownEnd = editorSource.indexOf('\n        });', keydownStart) + '\n        });'.length;
     assert.ok(keydownStart >= 0 && keydownEnd > keydownStart);
     const ui = new Function(
         'window', 'document', 'editor', 'stateManager', 'setTimeout', 'clearTimeout', 'revealCaretAfterKeyboardNavigation', 'onSave',
-        `${editorSource.slice(declarationsStart, declarationsEnd)}
+        `${linkPopoverSource.slice(declarationsStart, declarationsEnd)}
         const localUpdateRevision = 0;
+        const getLocalUpdateRevision = () => localUpdateRevision;
         const activeResizeImage = null;
         const activeCompositionElement = null;
+        const getActiveCompositionElement = () => activeCompositionElement;
+        const linkPopoverController = {
+            getLinkPopover: () => linkPopover,
+            getLinkCreationRange: () => linkCreationRange,
+        };
         const isMac = false;
         const isImeInteractionKeydown = (event) => event.isComposing;
         const selectionCanBecomeWorkspaceLink = () => true;

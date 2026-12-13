@@ -992,7 +992,11 @@ test('VS Code history keybindings use the ManulDown Webview as the single histor
     assert.match(editorSource, /case 'historyCommand':/);
     assert.match(editorSource, /isHistoryCommandBlockedByComposition\(\)/);
     assert.match(editorSource, /!isMac && e\.ctrlKey[^\n]+key === 'y'/);
-    assert.match(editorSource, /execEditorCommand\(direction === 'redo' \? 'redo' : 'undo'\)/);
+    const linkPopoverSource = fs.readFileSync(
+        path.join(__dirname, '..', 'media', 'modules', 'LinkPopoverController.js'),
+        'utf8'
+    );
+    assert.match(linkPopoverSource, /execEditorCommand\(direction === 'redo' \? 'redo' : 'undo'\)/);
     assert.doesNotMatch(editorSource, /pendingHistoryCommandEcho/);
     assert.doesNotMatch(stateManagerSource, /type:\s*'undoRedo'/);
     assert.doesNotMatch(providerSource, /case 'undoRedo':/);
@@ -1000,10 +1004,10 @@ test('VS Code history keybindings use the ManulDown Webview as the single histor
 });
 
 test('link input history is committed to document history only when the popover closes', () => {
-    const linkStart = editorSource.indexOf('// リンクポップオーバー');
-    const linkEnd = editorSource.indexOf('function syncImageResizeOverlayPosition()', linkStart);
-    assert.ok(linkStart >= 0 && linkEnd > linkStart);
-    const linkSource = editorSource.slice(linkStart, linkEnd);
+    const linkSource = fs.readFileSync(
+        path.join(__dirname, '..', 'media', 'modules', 'LinkPopoverController.js'),
+        'utf8'
+    );
 
     const saveStart = linkSource.indexOf('function saveLinkUrlIfChanged(options = {})');
     const saveEnd = linkSource.indexOf('function performLinkInputHistory(direction)', saveStart);

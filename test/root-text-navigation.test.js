@@ -5,8 +5,7 @@ const test = require('node:test');
 const domino = require('@mixmark-io/domino');
 
 function importModule(name) {
-    const source = fs.readFileSync(path.join(__dirname, '..', 'media/modules', name), 'utf8');
-    return import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+    return import(require('node:url').pathToFileURL(path.join(__dirname, '..', 'media/modules', name)).href);
 }
 const modules = Promise.all([importModule('DOMUtils.js'), importModule('CursorManager.js')]);
 const editorSource = fs.readFileSync(path.join(__dirname, '..', 'media/editor.js'), 'utf8');

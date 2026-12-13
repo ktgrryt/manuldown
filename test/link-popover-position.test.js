@@ -3,16 +3,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
-const editorSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'editor.js'), 'utf8');
+const linkPopoverSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', 'LinkPopoverController.js'), 'utf8');
 const caretScrollSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', 'CaretScroll.js'), 'utf8');
 const caretScrollModule = import(`data:text/javascript;base64,${Buffer.from(caretScrollSource).toString('base64')}`);
 
 function extractFunction(name) {
-    const start = editorSource.indexOf(`        function ${name}(`);
+    const start = linkPopoverSource.indexOf(`    function ${name}(`);
     assert.ok(start >= 0, `${name} exists`);
-    const end = editorSource.indexOf('\n        }\n', start);
+    const end = linkPopoverSource.indexOf('\n    }\n', start);
     assert.ok(end > start);
-    return editorSource.slice(start, end + '\n        }'.length);
+    return linkPopoverSource.slice(start, end + '\n    }'.length);
 }
 
 function rect(left, top, width, height) {

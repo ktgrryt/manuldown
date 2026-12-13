@@ -12,7 +12,7 @@ const footnoteModule = import(moduleUrl(moduleSource('FootnoteManager.js')));
 const calloutModule = import(moduleUrl(moduleSource('../vendor/callout-manager.bundle.js')));
 const historyModule = import(moduleUrl(moduleSource('StateManager.js')));
 const domUtilsModule = import(moduleUrl(moduleSource('DOMUtils.js')));
-const cursorModule = import(moduleUrl(moduleSource('CursorManager.js')));
+const cursorModule = import(require('node:url').pathToFileURL(path.join(__dirname, '..', 'media', 'modules', 'CursorManager.js')).href);
 const editorSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'editor.js'), 'utf8');
 const pasteControllerSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', 'PasteController.js'), 'utf8');
 
@@ -253,6 +253,7 @@ function clipboardPasteFixture({ editor, document, window, range, copy, calloutM
             'tryInsertAutoLinkedTextFromPastedText',
         ].map(name => [name, () => false])),
         vscode: { postMessage: message => messages.push(message) },
+        linkPopoverController: { getCurrentLink: () => null },
     };
     const rootFunctions = [
         'hasExplicitScheme', 'sanitizeLinkHref', 'unwrapElement', 'sanitizeFragmentForEditor',

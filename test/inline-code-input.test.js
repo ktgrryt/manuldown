@@ -6,8 +6,7 @@ const domino = require('@mixmark-io/domino');
 
 const domUtilsSource = fs.readFileSync(path.join(__dirname, '..', 'media/modules/DOMUtils.js'), 'utf8');
 const domUtilsModule = import(`data:text/javascript;base64,${Buffer.from(domUtilsSource).toString('base64')}`);
-const cursorManagerSource = fs.readFileSync(path.join(__dirname, '..', 'media/modules/CursorManager.js'), 'utf8');
-const cursorManagerModule = import(`data:text/javascript;base64,${Buffer.from(cursorManagerSource).toString('base64')}`);
+const cursorManagerModule = import(require('node:url').pathToFileURL(path.join(__dirname, '..', 'media/modules/CursorManager.js')).href);
 const editorSource = fs.readFileSync(path.join(__dirname, '..', 'media/editor.js'), 'utf8');
 const stripStart = editorSource.indexOf('    function stripEditorControlCharacters(');
 const stripEnd = editorSource.indexOf('    function stripListPlaceholderCharactersFromTextNode(', stripStart);

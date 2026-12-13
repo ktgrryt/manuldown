@@ -35,6 +35,10 @@ const editorSource = fs.readFileSync(
     path.join(__dirname, '..', 'media', 'editor.js'),
     'utf8'
 );
+const linkPopoverSource = fs.readFileSync(
+    path.join(__dirname, '..', 'media', 'modules', 'LinkPopoverController.js'),
+    'utf8'
+);
 const editorCss = fs.readFileSync(
     path.join(__dirname, '..', 'media', 'editor.css'),
     'utf8'
@@ -438,47 +442,47 @@ test('inline link path guard blocks whitespace-wrapped native paths before href 
 });
 
 test('inline workspace suggestions are debounced, request-scoped, and rendered as text', () => {
-    assert.match(editorSource, /role="combobox"/);
-    assert.match(editorSource, /role="listbox"/);
-    assert.match(editorSource, /setTimeout\(\(\) => \{[\s\S]*?requestWorkspaceLinkSuggestions[\s\S]*?\}, 150\)/);
-    assert.match(editorSource, /type: 'cancelWorkspaceLinkSuggestions'/);
-    assert.match(editorSource, /type: 'resolveWorkspaceLinkSuggestion'/);
-    assert.match(editorSource, /searchRequestId: suggestion\?\.searchRequestId \|\| ''/);
-    assert.match(editorSource, /candidateId: suggestion\?\.candidateId \|\| ''/);
-    assert.match(editorSource, /requestId !== activeLinkSuggestionRequestId/);
-    assert.match(editorSource, /query !== activeLinkSuggestionQuery/);
-    assert.match(editorSource, /input\.value !== query/);
-    assert.match(editorSource, /sanitizeInsertedLinkHref\(item\?\.path, 'workspace'\)/);
-    assert.match(editorSource, /function linkPopoverInputAwaitsWorkspaceSuggestion/);
-    assert.match(editorSource, /openButton\.disabled = isBusy \|\| awaitsWorkspaceSuggestion/);
-    assert.match(editorSource, /applyButton\.disabled = isBusy \|\| awaitsWorkspaceSuggestion/);
+    assert.match(linkPopoverSource, /role="combobox"/);
+    assert.match(linkPopoverSource, /role="listbox"/);
+    assert.match(linkPopoverSource, /setTimeout\(\(\) => \{[\s\S]*?requestWorkspaceLinkSuggestions[\s\S]*?\}, 150\)/);
+    assert.match(linkPopoverSource, /type: 'cancelWorkspaceLinkSuggestions'/);
+    assert.match(linkPopoverSource, /type: 'resolveWorkspaceLinkSuggestion'/);
+    assert.match(linkPopoverSource, /searchRequestId: suggestion\?\.searchRequestId \|\| ''/);
+    assert.match(linkPopoverSource, /candidateId: suggestion\?\.candidateId \|\| ''/);
+    assert.match(linkPopoverSource, /requestId !== activeLinkSuggestionRequestId/);
+    assert.match(linkPopoverSource, /query !== activeLinkSuggestionQuery/);
+    assert.match(linkPopoverSource, /input\.value !== query/);
+    assert.match(linkPopoverSource, /sanitizeInsertedLinkHref\(item\?\.path, 'workspace'\)/);
+    assert.match(linkPopoverSource, /function linkPopoverInputAwaitsWorkspaceSuggestion/);
+    assert.match(linkPopoverSource, /openButton\.disabled = isBusy \|\| awaitsWorkspaceSuggestion/);
+    assert.match(linkPopoverSource, /applyButton\.disabled = isBusy \|\| awaitsWorkspaceSuggestion/);
     assert.match(
         editorSource,
         /e\.preventDefault\(\);[\s\S]*?linkPopoverInputAwaitsWorkspaceSuggestion\(input\.value\)[\s\S]*?return;/
     );
 
-    const receiverStart = editorSource.indexOf('receiveWorkspaceLinkSuggestions = (message) =>');
-    const receiverEnd = editorSource.indexOf('function repositionLinkPopoverWithinViewport', receiverStart);
-    const receiverSource = editorSource.slice(receiverStart, receiverEnd);
+    const receiverStart = linkPopoverSource.indexOf('const receiveWorkspaceLinkSuggestions = (message) =>');
+    const receiverEnd = linkPopoverSource.indexOf('function repositionLinkPopoverWithinViewport', receiverStart);
+    const receiverSource = linkPopoverSource.slice(receiverStart, receiverEnd);
     assert.match(receiverSource, /renderLinkSuggestions\(/);
-    const rendererStart = editorSource.indexOf('function renderLinkSuggestions(items)');
-    const rendererEnd = editorSource.indexOf('function getLinkPopoverAnchorRect', rendererStart);
-    const rendererSource = editorSource.slice(rendererStart, rendererEnd);
+    const rendererStart = linkPopoverSource.indexOf('function renderLinkSuggestions(items)');
+    const rendererEnd = linkPopoverSource.indexOf('function getLinkPopoverAnchorRect', rendererStart);
+    const rendererSource = linkPopoverSource.slice(rendererStart, rendererEnd);
     assert.match(rendererSource, /document\.createElement\('button'\)/);
     assert.match(rendererSource, /label\.textContent = item\.label/);
     assert.match(rendererSource, /pathText\.textContent = item\.kind === 'heading'[\s\S]*?This document · #[\s\S]*?: item\.path/);
     assert.doesNotMatch(receiverSource, /innerHTML/);
     assert.doesNotMatch(rendererSource, /innerHTML/);
-    assert.match(editorSource, /event\.key === 'ArrowDown' \|\| event\.key === 'ArrowUp'/);
-    assert.match(editorSource, /event\.key === 'Enter'/);
-    assert.match(editorSource, /event\.key === 'Escape'/);
+    assert.match(linkPopoverSource, /event\.key === 'ArrowDown' \|\| event\.key === 'ArrowUp'/);
+    assert.match(linkPopoverSource, /event\.key === 'Enter'/);
+    assert.match(linkPopoverSource, /event\.key === 'Escape'/);
     assert.match(
-        editorSource,
+        linkPopoverSource,
         /input\.addEventListener\('compositionstart',[\s\S]*?linkInputIsComposing = true/
     );
-    assert.match(editorSource, /isLinkInputImeInteraction\(event, input\)/);
+    assert.match(linkPopoverSource, /isLinkInputImeInteraction\(event, input\)/);
     assert.match(
-        editorSource,
+        linkPopoverSource,
         /linkInputIsComposing \|\|[\s\S]*?compositionUpdateGate\.composing/
     );
     assert.match(editorSource, /document\.addEventListener\('visibilitychange'/);
@@ -495,11 +499,11 @@ test('inline workspace suggestions are debounced, request-scoped, and rendered a
         /\.link-popover-suggestion\s*\{[\s\S]*?box-sizing: border-box/
     );
     assert.match(
-        editorSource,
+        linkPopoverSource,
         /if \(requestKind === 'suggestion'\)[\s\S]*?clearWorkspaceLinkSuggestions\(\{ cancelHost: true \}\)/
     );
     assert.match(
-        editorSource,
+        linkPopoverSource,
         /linkPopoverInputNeedsHostResolution\(input\.value\)[\s\S]*?restoreLinkHrefToBaseline\(\)/
     );
 });
@@ -514,14 +518,15 @@ test('link entry opens the inline URL or path UI without a native Files action',
     assert.match(requestSource, /openInlineLinkPopover\(range\.cloneRange\(\), existingLink\)/);
     assert.doesNotMatch(requestSource, /vscode\.postMessage/);
 
-    assert.match(editorSource, /placeholder="URL, heading, or workspace file path"/);
-    assert.doesNotMatch(editorSource, /data-action="browse"|Files…/);
-    assert.match(editorSource, /data-action="apply">Apply<\/button>/);
-    assert.match(editorSource, /type: 'requestLinkInputResolution'/);
+    assert.match(linkPopoverSource, /placeholder="URL, heading, or workspace file path"/);
+    assert.doesNotMatch(linkPopoverSource, /data-action="browse"|Files…/);
+    assert.match(linkPopoverSource, /data-action="apply">Apply<\/button>/);
+    assert.match(linkPopoverSource, /type: 'requestLinkInputResolution'/);
     assert.doesNotMatch(editorSource, /type: 'requestWorkspaceLink'/);
-    assert.match(editorSource, /linkPopoverInputNeedsHostResolution\(input\.value\)/);
+    assert.doesNotMatch(linkPopoverSource, /type: 'requestWorkspaceLink'/);
+    assert.match(linkPopoverSource, /linkPopoverInputNeedsHostResolution\(input\.value\)/);
     assert.match(
-        editorSource,
+        linkPopoverSource,
         /linkInputBaselineValue = input\.value;[\s\S]*?syncLinkPopoverOpenButtonState\(input\.value\)/
     );
     assert.match(editorSource, /shouldApplyInlineLinkResponse\(requestId\)/);
@@ -530,7 +535,7 @@ test('link entry opens the inline URL or path UI without a native Files action',
         /finishInlineLinkRequest\(requestId, true, href\);[\s\S]*?notifyChangeImmediate\(\)/
     );
     assert.match(
-        editorSource,
+        linkPopoverSource,
         /function openLink\(\)[\s\S]*?linkPopoverInputNeedsHostResolution\(input\.value\)[\s\S]*?submitLinkPopoverInput\(\)/
     );
 
@@ -637,9 +642,9 @@ test('Webview accepts picker results only for a live exact request and inserts t
     assert.match(editorSource, /stateManager\.commitStateAfterChange\(\{/);
     assert.match(editorSource, /case 'workspaceLinkCancelled':/);
     assert.match(editorSource, /discardPendingWorkspaceLinkInsertion/);
-    assert.match(editorSource, /type: 'cancelWorkspaceLinkRequest'/);
+    assert.match(linkPopoverSource, /type: 'cancelWorkspaceLinkRequest'/);
     assert.match(
-        editorSource,
+        linkPopoverSource,
         /linkPopoverInputNeedsHostResolution\(input\.value\)[\s\S]*?restoreLinkHrefToBaseline\(\)/
     );
     assert.match(editorSource, /linkInputLooksLikeNativeAbsolutePath,/);

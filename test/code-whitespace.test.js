@@ -2775,8 +2775,12 @@ test('clipboard HTML cannot opt into trusted editor metadata', () => {
         editorSource,
         /createSyncSnapshot\(\{ preservePendingUpdate: true \}\)/
     );
+    const linkPopoverSource = fs.readFileSync(
+        path.join(__dirname, '..', 'media', 'modules', 'LinkPopoverController.js'),
+        'utf8'
+    );
     assert.match(
-        editorSource,
+        linkPopoverSource,
         /commitPendingTransientEditorUi = \(\) => saveLinkUrlIfChanged\(\{[\s\S]*?revertInvalid: false/
     );
     assert.match(

@@ -4,16 +4,12 @@ const path = require('node:path');
 const test = require('node:test');
 const domino = require('@mixmark-io/domino');
 
-const cursorManagerSource = fs.readFileSync(
-    path.join(__dirname, '..', 'media', 'modules', 'CursorManager.js'),
-    'utf8'
-);
 const editorSource = fs.readFileSync(
     path.join(__dirname, '..', 'media', 'editor.js'),
     'utf8'
 );
 const cursorManagerModulePromise = import(
-    `data:text/javascript;base64,${Buffer.from(cursorManagerSource).toString('base64')}`
+    require('node:url').pathToFileURL(path.join(__dirname, '..', 'media', 'modules', 'CursorManager.js')).href
 );
 const INLINE_CODE_LEFT_CARET_ANCHOR = '\uFEFF';
 const INLINE_CODE_RIGHT_CARET_ANCHOR = '\u200B';

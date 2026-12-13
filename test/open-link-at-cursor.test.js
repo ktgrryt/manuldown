@@ -5,16 +5,22 @@ const test = require('node:test');
 const domino = require('@mixmark-io/domino');
 
 const editorSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'editor.js'), 'utf8');
+const linkPopoverSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', 'LinkPopoverController.js'), 'utf8');
 const extensionSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'extension.ts'), 'utf8');
 const packageJson = require('../package.json');
 const slugSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', 'MarkdownHeadingSlug.js'), 'utf8');
 const slugModule = import(`data:text/javascript;base64,${Buffer.from(slugSource).toString('base64')}`);
 
 function extractFunction(name, indent = '    ') {
-    const start = editorSource.indexOf(`${indent}function ${name}(`);
-    const end = editorSource.indexOf(`\n${indent}}\n`, start);
-    assert.ok(start >= 0 && end > start, `${name} exists`);
-    return editorSource.slice(start, end + indent.length + 2);
+    for (const [src, ind] of [[editorSource, indent], [linkPopoverSource, '    ']]) {
+        const start = src.indexOf(`${ind}function ${name}(`);
+        if (start >= 0) {
+            const end = src.indexOf(`\n${ind}}\n`, start);
+            assert.ok(end > start, `${name} exists`);
+            return src.slice(start, end + ind.length + 2);
+        }
+    }
+    assert.fail(`${name} exists`);
 }
 
 async function fixture(html, options = {}) {
@@ -42,9 +48,13 @@ async function fixture(html, options = {}) {
         'document', 'window', 'Node', 'editor', 'vscode', 'assignStableHeadingIds',
         `const isMac = ${options.isMac !== false};
         const isUpdating = ${!!options.isUpdating};
+        const getIsUpdating = () => isUpdating;
         const editorLoadFailed = ${!!options.editorLoadFailed};
+        const getEditorLoadFailed = () => editorLoadFailed;
         const isComposing = ${!!options.isComposing};
+        const getIsComposing = () => isComposing;
         const activeCompositionElement = ${options.activeCompositionElement ? '{}' : 'null'};
+        const getActiveCompositionElement = () => activeCompositionElement;
         const compositionUpdateGate = ${JSON.stringify({ composing: !!options.composing, finalizing: !!options.finalizing })};
         const settingsState = { allowFileLinks: ${!!options.allowFileLinks} };
         ${functions}
