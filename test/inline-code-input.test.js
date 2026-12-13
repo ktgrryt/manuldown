@@ -189,7 +189,7 @@ async function editingFixture(t, html, offset = 0) {
     const { CursorManager } = await cursorManagerModule;
     const cursorManager = new CursorManager(f.editor, f.domUtils);
     const start = editorSource.indexOf('    function handleInlineCodeDelete(');
-    const end = editorSource.indexOf('    function handleBackspaceKeydown(', start);
+    const end = editorSource.indexOf('    function handleBlockquoteForwardDelete(', start);
     const checkpoints = [];
     const commands = [];
     let notifications = 0;
@@ -310,7 +310,7 @@ test('Shift+Left outside code selects from its visible end and keeps the stable 
     after.mdwCaretAnchor = '\u200B';
     f.placeCaret(after, 1);
     const start = editorSource.indexOf('    function prepareInlineCodeSelectionArrow(');
-    const end = editorSource.indexOf('    function handleArrowKeydown(', start);
+    const end = editorSource.indexOf('\n    }\n', start) + '\n    }'.length;
     const prepare = new Function('domUtils', 'cursorManager', 'placeCollapsedCaret',
         `${editorSource.slice(start, end)}\nreturn prepareInlineCodeSelectionArrow;`
     )(f.domUtils, f.cursorManager, (_selection, node, offset) => f.placeCaret(node, offset));

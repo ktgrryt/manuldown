@@ -992,7 +992,7 @@ test('VS Code history keybindings use the ManulDown Webview as the single histor
     assert.match(editorSource, /case 'historyCommand':/);
     assert.match(editorSource, /isHistoryCommandBlockedByComposition\(\)/);
     assert.match(editorSource, /!isMac && e\.ctrlKey[^\n]+key === 'y'/);
-    assert.match(editorSource, /document\.execCommand\(direction === 'redo' \? 'redo' : 'undo'\)/);
+    assert.match(editorSource, /execEditorCommand\(direction === 'redo' \? 'redo' : 'undo'\)/);
     assert.doesNotMatch(editorSource, /pendingHistoryCommandEcho/);
     assert.doesNotMatch(stateManagerSource, /type:\s*'undoRedo'/);
     assert.doesNotMatch(providerSource, /case 'undoRedo':/);

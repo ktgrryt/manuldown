@@ -5,6 +5,7 @@
  */
 import { sanitizeMermaidDomTree } from './MermaidSanitizer.js';
 import { formatFrontMatterPreviewSummary } from './FrontMatterHelper.js';
+import { execEditorCommand, isExecCommandAvailable } from './ExecCommandHelper.js';
 
 const MAX_MERMAID_PNG_PIXELS = 32 * 1024 * 1024;
 
@@ -1189,7 +1190,7 @@ export class CodeBlockManager {
     }
 
     _writeTextToClipboardWithExecCommand(text) {
-        if (typeof document === 'undefined' || typeof document.execCommand !== 'function') {
+        if (!isExecCommandAvailable()) {
             throw new Error('document.execCommand("copy") is unavailable.');
         }
 
@@ -1221,7 +1222,7 @@ export class CodeBlockManager {
             textarea.focus();
             textarea.select();
             textarea.setSelectionRange(0, textarea.value.length);
-            didCopy = document.execCommand('copy');
+            didCopy = execEditorCommand('copy');
         } finally {
             textarea.remove();
 

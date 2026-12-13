@@ -5,11 +5,16 @@ const test = require('node:test');
 const domino = require('@mixmark-io/domino');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'media', 'editor.js'), 'utf8');
+const pasteControllerSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', 'PasteController.js'), 'utf8');
 function slice(startMarker, endMarker) {
-    const start = source.indexOf(startMarker);
-    const end = source.indexOf(endMarker, start);
-    assert.ok(start >= 0 && end > start);
-    return source.slice(start, end);
+    for (const haystack of [source, pasteControllerSource]) {
+        const start = haystack.indexOf(startMarker);
+        if (start >= 0) {
+            const end = haystack.indexOf(endMarker, start);
+            if (end > start) return haystack.slice(start, end);
+        }
+    }
+    assert.fail(`slice markers not found: ${startMarker} .. ${endMarker}`);
 }
 
 function pasteIntoSelection(html, pastedText) {
@@ -69,7 +74,7 @@ function pasteIntoSelection(html, pastedText) {
         slice('const isRangeInsideCodeBlock =', 'const findMarkdownClosingBracket ='),
         slice('const hasVisibleLinkText =', 'const getSingleListItemSelectedAtListBoundary ='),
         slice('const insertPlainTextPreservingLineBreaks =', '// Footnote numbers and formulas'),
-        slice('const insertTextWithPasteBehavior =', 'applyTextInsertionWithPasteRules ='),
+        slice('const insertTextWithPasteBehavior =', '\n    return {'),
         slice("editor.addEventListener('paste', (e) => {", '// Snapshot the selection before the native context menu'),
     ].join('\n');
     new Function(...Object.keys(env), declarations)(...Object.values(env));
@@ -168,7 +173,7 @@ test('pasting a bare URL when caret sits directly on PRE inserts literal text in
         slice('const isRangeInsideCodeBlock =', 'const findMarkdownClosingBracket ='),
         slice('const hasVisibleLinkText =', 'const getSingleListItemSelectedAtListBoundary ='),
         slice('const insertPlainTextPreservingLineBreaks =', '// Footnote numbers and formulas'),
-        slice('const insertTextWithPasteBehavior =', 'applyTextInsertionWithPasteRules ='),
+        slice('const insertTextWithPasteBehavior =', '\n    return {'),
         slice("editor.addEventListener('paste', (e) => {", '// Snapshot the selection before the native context menu'),
     ].join('\n');
     new Function(...Object.keys(env), declarations)(...Object.values(env));

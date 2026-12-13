@@ -119,9 +119,10 @@ test('local URI strings cannot grant file access, even with forged source metada
 
 test('the Webview refuses local URLs supplied through every drag string format', () => {
     const source = syncFs.readFileSync(path.join(__dirname, '..', 'media/editor.js'), 'utf8');
-    const start = source.indexOf('        const isImagePathLike = (value) => {');
-    const end = source.indexOf('        const moveCaretToClientPoint =', start);
-    const extract = new Function(`${source.slice(start, end)};return extractImageUriFromDataTransfer;`)();
+    const pasteSource = syncFs.readFileSync(path.join(__dirname, '..', 'media/modules/PasteController.js'), 'utf8');
+    const start = pasteSource.indexOf('    const isImagePathLike = (value) => {');
+    const end = pasteSource.indexOf('    const moveCaretToClientPoint =', start);
+    const extract = new Function(`${pasteSource.slice(start, end)};return extractImageUriFromDataTransfer;`)();
     const policyStart = source.indexOf('    function isImportableImageUri(');
     const policyEnd = source.indexOf('\n    }\n', policyStart) + '\n    }'.length;
     const permits = new Function('settingsState', 'isWebviewResourceUrl',

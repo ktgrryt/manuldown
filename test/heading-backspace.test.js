@@ -5,16 +5,21 @@ const test = require('node:test');
 const domino = require('@mixmark-io/domino');
 
 const editorSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'editor.js'), 'utf8');
+const backspaceHandlerSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', 'BackspaceHandler.js'), 'utf8');
 const domUtilsSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', 'DOMUtils.js'), 'utf8');
 const domUtilsPromise = import(`data:text/javascript;base64,${Buffer.from(domUtilsSource).toString('base64')}`);
 const listManagerSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', 'ListManager.js'), 'utf8');
 const listManagerPromise = import(`data:text/javascript;base64,${Buffer.from(listManagerSource).toString('base64')}`);
 
 function extractFunction(name) {
-    const start = editorSource.indexOf(`    function ${name}(`);
-    assert.notEqual(start, -1);
-    const end = editorSource.indexOf('\n    }\n', start);
-    return editorSource.slice(start, end + '\n    }'.length);
+    for (const src of [editorSource, backspaceHandlerSource]) {
+        const start = src.indexOf(`    function ${name}(`);
+        if (start !== -1) {
+            const end = src.indexOf('\n    }\n', start);
+            return src.slice(start, end + '\n    }'.length);
+        }
+    }
+    assert.fail(`missing ${name}`);
 }
 
 // Domino has no Range; implement the collapsed caret and prefix text read by Backspace.
@@ -94,12 +99,14 @@ async function createFixture(html, onNativeDelete = () => {}) {
         'handleBackspaceRemoveBlankLineBeforeNestedList', 'isRangeInListItemDirectContent',
     ];
     const handlers = new Function('window', 'editor', 'domUtils', 'notifyChange', 'deferCaretPlacement',
-        'cursorManager', 'codeBlockManager', 'stateManager', 'listManager',
+        'cursorManager', 'codeBlockManager', 'stateManager', 'listManager', 'execEditorCommand', 'pendingDeletionState',
         `${names.map(extractFunction).join('\n')}\nreturn { backspace: handleBackspace, emptyDelete: handleEmptyNestedListItemDelete, blankDelete: handleBackspaceRemoveBlankLineBeforeNestedList };`
     )(window, editor, domUtils, () => changes++, callback => caretPlacements.push(callback),
         { getCodeBlockText: code => code.textContent },
         { _editMathSource: pre => editedMathBlocks.push(pre) },
-        { saveState: () => history.push('save'), saveStateDebounced: () => history.push('commit') }, listManager);
+        { saveState: () => history.push('save'), saveStateDebounced: () => history.push('commit') }, listManager,
+        (command, value = null) => document.execCommand(command, false, value),
+        { pendingDeleteListItem: null, pendingStrikeCleanup: false, pendingRangeDeleteListContext: null, pendingForwardMergeListItem: null });
     return {
         editor, selection, backspace: handlers.backspace, history, editedMathBlocks,
         pressListBackspace() {

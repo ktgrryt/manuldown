@@ -5,12 +5,17 @@ const test = require('node:test');
 const domino = require('@mixmark-io/domino');
 
 const editorSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'editor.js'), 'utf8');
+const enterKeyHandlerSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', 'EnterKeyHandler.js'), 'utf8');
 
 function sliceEditorSource(startMarker, endMarker) {
-    const start = editorSource.indexOf(startMarker);
-    const end = editorSource.indexOf(endMarker, start);
-    assert.ok(start !== -1 && end !== -1, `editor.js must define ${startMarker}`);
-    return editorSource.slice(start, end);
+    for (const src of [editorSource, enterKeyHandlerSource]) {
+        const start = src.indexOf(startMarker);
+        if (start !== -1) {
+            const end = src.indexOf(endMarker, start);
+            if (end !== -1) return src.slice(start, end);
+        }
+    }
+    assert.fail(`editor.js must define ${startMarker}`);
 }
 
 // The editor.js helpers with a frame queue the test advances by hand.
@@ -101,7 +106,7 @@ test('a pointer click after code-fence conversion keeps its new caret and focus 
         });
         const codeHandler = sliceEditorSource('function handleCodeBlockFenceEnterKeydown(', 'function handleCodeBlockEnterKeydown(');
         const env = {
-            editor: f.editor, document: f.document, isComposing: false,
+            editor: f.editor, document: f.document, isComposing: false, getIsComposing: () => false,
             domUtils: { getParentElement: (node, tag) => (node.nodeType === 3 ? node.parentElement : node).closest(tag) },
             stateManager: { saveState() {} },
             codeBlockManager: { addCodeBlockControls() {}, _isMathLanguage: () => false },
@@ -252,7 +257,7 @@ test('key, input and composition events flush a deferred caret placement', () =>
 });
 
 test('list Enter never moves the caret on a bare animation frame', () => {
-    const source = sliceEditorSource('function handleListItemEnterKeydown(e, context)', 'function handleTabKeydown(');
+    const source = sliceEditorSource('function handleListItemEnterKeydown(e, context)', 'function handlePlainEnterKeydown(');
     assert.doesNotMatch(source, /requestAnimationFrame\(/);
     assert.match(source, /deferCaretPlacement\(/);
 });

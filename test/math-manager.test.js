@@ -12,6 +12,7 @@ const modules = Promise.all([
     importModule('CursorManager.js'),
 ]);
 const editorSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'editor.js'), 'utf8');
+const keyboardNavHandlerSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', 'KeyboardNavHandler.js'), 'utf8');
 
 const formulaHtml = (tex, mode = 'inline') =>
     `<span class="mdw-math" data-mdw-math="${mode}" contenteditable="false">${tex}</span>`;
@@ -153,10 +154,15 @@ const key = (name, modifiers = {}) => ({
 });
 
 function extractEditorFunction(name) {
-    const start = editorSource.indexOf(`    function ${name}(`);
-    const end = editorSource.indexOf('\n    }\n', start);
-    assert.ok(start >= 0 && end > start, `${name} exists`);
-    return editorSource.slice(start, end + 6);
+    for (const src of [editorSource, keyboardNavHandlerSource]) {
+        const start = src.indexOf(`    function ${name}(`);
+        if (start >= 0) {
+            const end = src.indexOf('\n    }\n', start);
+            assert.ok(end > start, `${name} exists`);
+            return src.slice(start, end + 6);
+        }
+    }
+    assert.fail(`${name} exists`);
 }
 
 test('one Mac Ctrl navigation step selects a formula for both host and DOM delivery orders', async () => {

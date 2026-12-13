@@ -7,6 +7,7 @@ const { createWindow } = require('@mixmark-io/domino');
 const source = fs.readFileSync(path.join(__dirname, '../media/modules/DOMUtils.js'), 'utf8');
 const modulePromise = import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 const editorSource = fs.readFileSync(path.join(__dirname, '../media/editor.js'), 'utf8');
+const backspaceHandlerSource = fs.readFileSync(path.join(__dirname, '../media/modules/BackspaceHandler.js'), 'utf8');
 
 async function fixture(html) {
     const { DOMUtils } = await modulePromise;
@@ -70,18 +71,20 @@ test('toolbar and slash quote handlers do not mutate the document at the maximum
 });
 
 function extractEditorFunction(name) {
-    const start = editorSource.indexOf(`    function ${name}(`);
-    assert.notEqual(start, -1, `missing ${name}`);
-    let depth = 0;
-    let index = editorSource.indexOf('{', start);
-    for (; index < editorSource.length; index++) {
-        if (editorSource[index] === '{') depth++;
-        else if (editorSource[index] === '}') {
-            depth--;
-            if (depth === 0) return editorSource.slice(start, index + 1);
+    for (const src of [editorSource, backspaceHandlerSource]) {
+        const start = src.indexOf(`    function ${name}(`);
+        if (start === -1) continue;
+        let depth = 0;
+        let index = src.indexOf('{', start);
+        for (; index < src.length; index++) {
+            if (src[index] === '{') depth++;
+            else if (src[index] === '}') {
+                depth--;
+                if (depth === 0) return src.slice(start, index + 1);
+            }
         }
     }
-    throw new Error(`unclosed ${name}`);
+    throw new Error(`unclosed or missing ${name}`);
 }
 
 class TestRange {
@@ -270,7 +273,7 @@ async function quoteEditingFixture(t, html) {
         'window', 'document', 'Node', 'NodeFilter', 'editor', 'domUtils',
         'stateManager', 'tableManager', 'cursorManager', 'codeBlockManager', 'listManager',
         'deferCaretPlacement', 'notifyChange', 'notifyChangeImmediate', 'finishCtrlKDocumentChange',
-        `let emacsKillBuffer = '';\nconst getActiveTextNodeAtCursor = (r) => r.startContainer.nodeType === 3 ? { textNode: r.startContainer, offset: r.startOffset } : null;\nconst getDirectNodesFromEditor = () => [];\n${names.map(extractEditorFunction).join('\n')}\nreturn { handleBackspace, handleBlockquoteForwardDelete, deleteEmptyLineForCtrlK, tryWrapQuoteAtCaret, tryWrapQuoteFromSelection, insertEmptyQuote };`
+        `let emacsKillBuffer = '';\nconst pendingDeletionState = { pendingDeleteListItem: null, pendingStrikeCleanup: false, pendingRangeDeleteListContext: null, pendingForwardMergeListItem: null };\nconst execEditorCommand = (command, value = null) => document.execCommand(command, false, value);\nconst getActiveTextNodeAtCursor = (r) => r.startContainer.nodeType === 3 ? { textNode: r.startContainer, offset: r.startOffset } : null;\nconst getDirectNodesFromEditor = () => [];\n${names.map(extractEditorFunction).join('\n')}\nreturn { handleBackspace, handleBlockquoteForwardDelete, deleteEmptyLineForCtrlK, tryWrapQuoteAtCaret, tryWrapQuoteFromSelection, insertEmptyQuote };`
     )(
         window, document, window.Node, window.NodeFilter, editor, domUtils,
         { saveState: () => { saves++; }, saveStateDebounced: () => {} },

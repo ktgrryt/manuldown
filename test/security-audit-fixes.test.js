@@ -263,8 +263,8 @@ test('classifyImageSourceForEditor blocks trailing-dot, internal, and special IP
 });
 
 test('detectedLinkPattern runs in linear time on adversarial input without ReDoS', () => {
-    const editorSource = syncFs.readFileSync(path.join(__dirname, '..', 'media/editor.js'), 'utf8');
-    const match = editorSource.match(/const detectedLinkPattern = (\/.*\/[a-z]+);/);
+    const pasteSource = syncFs.readFileSync(path.join(__dirname, '..', 'media/modules/PasteController.js'), 'utf8');
+    const match = pasteSource.match(/const detectedLinkPattern = (\/.*\/[a-z]+);/);
     assert.ok(match);
     const pattern = new Function(`return ${match[1]};`)();
 

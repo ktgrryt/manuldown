@@ -445,13 +445,14 @@ test('an editor-level code-only boundary enters inside-left even if logical stat
 });
 
 test('editor routes a valid active inline-code boundary before competing arrow handlers', () => {
-    const activeRoute = editorSource.indexOf('const isPlainInlineBoundaryArrow =');
-    const movedResult = editorSource.indexOf('const moved =', activeRoute);
-    const movedGuard = editorSource.indexOf('if (moved) {', movedResult);
-    const preventDefault = editorSource.indexOf('e.preventDefault();', movedGuard);
-    const tableRoute = editorSource.indexOf('if (tableManager.handleArrowKeydown(e)) {', activeRoute);
-    const nativeTopLineRoute = editorSource.indexOf('if (shouldUseNativeArrowForTopLine(e)) {', activeRoute);
-    const inlineExitRoute = editorSource.indexOf('if (moveCursorOutOfInlineCodeRight()) {', activeRoute);
+    const navSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', 'KeyboardNavHandler.js'), 'utf8');
+    const activeRoute = navSource.indexOf('const isPlainInlineBoundaryArrow =');
+    const movedResult = navSource.indexOf('const moved =', activeRoute);
+    const movedGuard = navSource.indexOf('if (moved) {', movedResult);
+    const preventDefault = navSource.indexOf('e.preventDefault();', movedGuard);
+    const tableRoute = navSource.indexOf('if (tableManager.handleArrowKeydown(e)) {', activeRoute);
+    const nativeTopLineRoute = navSource.indexOf('if (shouldUseNativeArrowForTopLine(e)) {', activeRoute);
+    const inlineExitRoute = navSource.indexOf('if (moveCursorOutOfInlineCodeRight()) {', activeRoute);
 
     assert.notEqual(activeRoute, -1);
     assert.notEqual(movedResult, -1);

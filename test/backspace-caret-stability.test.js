@@ -5,6 +5,7 @@ const test = require('node:test');
 const domino = require('@mixmark-io/domino');
 
 const editorSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'editor.js'), 'utf8');
+const backspaceHandlerSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', 'BackspaceHandler.js'), 'utf8');
 const importModule = name => {
     const source = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', name), 'utf8');
     return import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
@@ -12,10 +13,14 @@ const importModule = name => {
 const modules = Promise.all([importModule('DOMUtils.js'), importModule('StateManager.js')]);
 
 function extractFunction(name) {
-    const start = editorSource.indexOf(`    function ${name}(`);
-    assert.notEqual(start, -1, `editor.js must define ${name}`);
-    const end = editorSource.indexOf('\n    }\n', start);
-    return editorSource.slice(start, end + '\n    }'.length);
+    for (const src of [editorSource, backspaceHandlerSource]) {
+        const start = src.indexOf(`    function ${name}(`);
+        if (start !== -1) {
+            const end = src.indexOf('\n    }\n', start);
+            return src.slice(start, end + '\n    }'.length);
+        }
+    }
+    assert.fail(`editor.js must define ${name}`);
 }
 
 // Domino has no Range implementation. Native character deletion below supplies
@@ -110,6 +115,13 @@ async function createFixture(html) {
         const normalizeListRenderingAfterStructureChange = () => {};
         const notifyChange = () => {};
         const isComposing = false;
+        const pendingDeletionState = {
+            pendingDeleteListItem: null,
+            pendingStrikeCleanup: false,
+            pendingRangeDeleteListContext: null,
+            pendingForwardMergeListItem: null,
+        };
+        const execEditorCommand = (command, value = null) => document.execCommand(command, false, value);
         ${editorSource.slice(deferredStart, deferredEnd)}
         ${editorSource.slice(keyFlushStart, keyFlushEnd)}
         ${names.map(extractFunction).join('\n')}

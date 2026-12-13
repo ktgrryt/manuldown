@@ -1,15 +1,11 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { pathToFileURL } = require('node:url');
 const domino = require('@mixmark-io/domino');
 
-const toolbarManagerSource = fs.readFileSync(
-    path.join(__dirname, '..', 'media', 'modules', 'ToolbarManager.js'),
-    'utf8'
-);
 const toolbarManagerModulePromise = import(
-    `data:text/javascript;base64,${Buffer.from(toolbarManagerSource).toString('base64')}`
+    pathToFileURL(path.join(__dirname, '..', 'media', 'modules', 'ToolbarManager.js')).href
 );
 
 async function createToolbarManager() {

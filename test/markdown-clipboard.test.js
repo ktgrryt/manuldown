@@ -14,6 +14,7 @@ const historyModule = import(moduleUrl(moduleSource('StateManager.js')));
 const domUtilsModule = import(moduleUrl(moduleSource('DOMUtils.js')));
 const cursorModule = import(moduleUrl(moduleSource('CursorManager.js')));
 const editorSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'editor.js'), 'utf8');
+const pasteControllerSource = fs.readFileSync(path.join(__dirname, '..', 'media', 'modules', 'PasteController.js'), 'utf8');
 
 function extractEditorFunction(name) {
     const start = editorSource.indexOf(`    function ${name}(`);
@@ -122,10 +123,14 @@ class FixtureRange {
 
 function clipboardPasteFixture({ editor, document, window, range, copy, calloutManager, domUtils, cursorManager }, options = {}) {
     const slice = (startMarker, endMarker) => {
-        const start = editorSource.indexOf(startMarker);
-        const end = editorSource.indexOf(endMarker, start);
-        assert.ok(start >= 0 && end > start, startMarker);
-        return editorSource.slice(start, end);
+        for (const haystack of [editorSource, pasteControllerSource]) {
+            const start = haystack.indexOf(startMarker);
+            if (start >= 0) {
+                const end = haystack.indexOf(endMarker, start);
+                if (end > start) return haystack.slice(start, end);
+            }
+        }
+        assert.fail(`slice markers not found: ${startMarker} .. ${endMarker}`);
     };
     let currentRange = range(editor);
     const selection = {
@@ -277,7 +282,7 @@ function clipboardPasteFixture({ editor, document, window, range, copy, calloutM
         slice('const tryInsertMarkdownBlockquoteFromPastedText =', 'const tryInsertMarkdownHeadingsFromPastedText ='),
         slice('const insertPlainTextPreservingLineBreaks =', '// Footnote numbers and formulas'),
         slice('// Footnote numbers and formulas have no editable text position.', 'const tryInsertInternalHtmlFromClipboard ='),
-        slice('const insertTextWithPasteBehavior =', 'applyTextInsertionWithPasteRules ='),
+        slice('const insertTextWithPasteBehavior =', '\n    return {'),
         slice('const tryInsertInternalHtmlFromClipboard =', 'const appendTextTokenWithLineBreaks ='),
         slice('const handleEditorCopy =', '// カットを補助:'),
         slice('// カットを補助:', '// キーボードイベント'),
@@ -1533,15 +1538,15 @@ test('image imports remember an explicit paste location instead of the current c
 });
 
 test('native PNG file imports carry their target range and original image description', () => {
-    const start = editorSource.indexOf('        const saveImageFileToWorkspace =');
-    const end = editorSource.indexOf('        const getSelectionRangeForPaste =', start);
+    const start = pasteControllerSource.indexOf('    const saveImageFileToWorkspace =');
+    const end = pasteControllerSource.indexOf('    const getSelectionRangeForPaste =', start);
     const file = new File(['png'], 'image.png', { type: 'image/png' });
     const target = {};
     const messages = [];
     const save = new Function('FileReader', 'beginImageInsertionRequest', 'vscode', `
         const MAX_IMPORTED_IMAGE_BYTES = 20 * 1024 * 1024;
         const discardPendingImageInsertion = () => {};
-        ${editorSource.slice(start, end)}
+        ${pasteControllerSource.slice(start, end)}
         return saveImageFileToWorkspace;
     `)(class {
         readAsDataURL(value) {

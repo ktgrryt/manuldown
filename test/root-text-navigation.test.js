@@ -10,12 +10,18 @@ function importModule(name) {
 }
 const modules = Promise.all([importModule('DOMUtils.js'), importModule('CursorManager.js')]);
 const editorSource = fs.readFileSync(path.join(__dirname, '..', 'media/editor.js'), 'utf8');
+const keyboardNavHandlerSource = fs.readFileSync(path.join(__dirname, '..', 'media/modules/KeyboardNavHandler.js'), 'utf8');
 
 function extractEditorFunction(name) {
-    const start = editorSource.indexOf(`    function ${name}(`);
-    const end = editorSource.indexOf('\n    }', start);
-    assert.ok(start >= 0 && end > start, `${name} exists`);
-    return editorSource.slice(start, end + '\n    }'.length);
+    for (const src of [editorSource, keyboardNavHandlerSource]) {
+        const start = src.indexOf(`    function ${name}(`);
+        if (start >= 0) {
+            const end = src.indexOf('\n    }', start);
+            assert.ok(end > start, `${name} exists`);
+            return src.slice(start, end + '\n    }'.length);
+        }
+    }
+    assert.fail(`${name} exists`);
 }
 
 function childIndex(node) {

@@ -865,9 +865,11 @@ test('typing, IME input, Enter, Backspace and ArrowLeft all see a pasted image r
     assert.notEqual(textInputRedirect, -1);
     assert.ok(textInputRedirect < imeEarlyReturn, 'IME input moves below the image before composition starts');
 
-    assert.notEqual(editorSource.indexOf('moveCaretToParagraphAfterImageRightEdgeForTextInput({ newLine: true })'), -1);
-    const backspace = editorSource.indexOf('if (moveCaretToImageRightEdgeFromFollowingBlockStartForBackspace(range, selection)) {');
-    const backspaceImageCheck = editorSource.indexOf('const imageAtRightEdge = getImageAtCaretRightEdge(range);', backspace);
+    const enterHandlerSource = fs.readFileSync(path.join(__dirname, '../media/modules/EnterKeyHandler.js'), 'utf8');
+    const backspaceHandlerSource = fs.readFileSync(path.join(__dirname, '../media/modules/BackspaceHandler.js'), 'utf8');
+    assert.notEqual(enterHandlerSource.indexOf('moveCaretToParagraphAfterImageRightEdgeForTextInput({ newLine: true })'), -1);
+    const backspace = backspaceHandlerSource.indexOf('if (moveCaretToImageRightEdgeFromFollowingBlockStartForBackspace(range, selection)) {');
+    const backspaceImageCheck = backspaceHandlerSource.indexOf('const imageAtRightEdge = getImageAtCaretRightEdge(range);', backspace);
     assert.ok(backspace !== -1 && backspaceImageCheck - backspace < 400, 'Backspace deletes a pasted image');
 });
 
@@ -946,15 +948,16 @@ test('a pasted image clears the empty line placeholder before it is inserted', (
 });
 
 test('ArrowDown tries the trailing image line before the generic downward navigation', () => {
-    const arrowDownBranch = editorSource.indexOf(
+    const navSource = fs.readFileSync(path.join(__dirname, '../media/modules/KeyboardNavHandler.js'), 'utf8');
+    const arrowDownBranch = navSource.indexOf(
         "if (e.key === 'ArrowDown' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {",
-        editorSource.indexOf('function handleArrowKeydown(e)')
+        navSource.indexOf('function handleArrowKeydown(e)')
     );
-    const trailingImageRoute = editorSource.indexOf(
+    const trailingImageRoute = navSource.indexOf(
         'if (moveCursorDownBelowTrailingImageBlock(range, selection)) {',
         arrowDownBranch
     );
-    const genericMove = editorSource.indexOf('cursorManager.moveCursorDown(notifyChange);', arrowDownBranch);
+    const genericMove = navSource.indexOf('cursorManager.moveCursorDown(notifyChange);', arrowDownBranch);
 
     assert.notEqual(arrowDownBranch, -1);
     assert.notEqual(trailingImageRoute, -1);

@@ -3,6 +3,7 @@
  * ツールバー管理モジュール
  * ツールバーボタンのイベント処理とコマンド実行を担当
  */
+import { execEditorCommand } from './ExecCommandHelper.js';
 
 const exportFormats = new Map([
     ['exportPdf', 'PDF'],
@@ -910,13 +911,13 @@ export class ToolbarManager {
 
         switch (command) {
             case 'bold':
-                document.execCommand('bold', false, null);
+                execEditorCommand('bold', null);
                 break;
             case 'italic':
-                document.execCommand('italic', false, null);
+                execEditorCommand('italic', null);
                 break;
             case 'strikethrough':
-                document.execCommand('strikeThrough', false, null);
+                execEditorCommand('strikeThrough', null);
                 break;
             case 'h1':
             case 'h2':
@@ -943,7 +944,7 @@ export class ToolbarManager {
         }
         if (!this.convertCheckboxListItemToListType(command)) {
             const marker = this._placeCollapsedCaretMarker();
-            document.execCommand(command === 'ol' ? 'insertOrderedList' : 'insertUnorderedList', false, null);
+            execEditorCommand(command === 'ol' ? 'insertOrderedList' : 'insertUnorderedList', null);
             this._restoreCollapsedCaretMarker(marker);
             if (this._unwrapListsFromParagraphs()) {
                 this._dispatchEditorInputEvent();
@@ -2272,7 +2273,7 @@ export class ToolbarManager {
         }
 
         // 見出しでない場合、formatBlockを使用
-        document.execCommand('formatBlock', false, tag);
+        execEditorCommand('formatBlock', tag);
     }
 }
 

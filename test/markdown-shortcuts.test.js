@@ -434,9 +434,9 @@ test('inline shortcuts keep user zero-width characters in the prefix and formatt
 });
 
 test('pasted list parsing preserves invisible characters in the item content', () => {
-    const source = fs.readFileSync(path.join(__dirname, '..', 'media/editor.js'), 'utf8');
-    const start = source.indexOf('        const clipboardVariationSelectorPattern =');
-    const end = source.indexOf('        const pastedTextLooksLikeList =', start);
+    const source = fs.readFileSync(path.join(__dirname, '..', 'media/modules/PasteController.js'), 'utf8');
+    const start = source.indexOf('    const clipboardVariationSelectorPattern =');
+    const end = source.indexOf('    const pastedTextLooksLikeList =', start);
     const parse = new Function(`${source.slice(start, end)}\nreturn parsePastedListLine;`)();
     const text = '\u200ba\u2060b\u200dc\ufeff';
     for (const marker of ['-', '•', '1.']) {

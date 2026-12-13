@@ -1,12 +1,13 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { pathToFileURL } = require('node:url');
 const domino = require('@mixmark-io/domino');
 const { toolbarItemDefaults } = require('../out/editor/ToolbarItems');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'media/modules/ToolbarManager.js'), 'utf8');
-const modulePromise = import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const modulePromise = import(
+    pathToFileURL(path.join(__dirname, '..', 'media', 'modules', 'ToolbarManager.js')).href
+);
 
 async function fixture(t, initialWidth, { withFootnote = false, withToc = false, withExport = false, withCleanupImages = false, withTranscribe = false, withBacklinks = false, extraTools = false, toolbarItems } = {}) {
     const window = domino.createWindow(`

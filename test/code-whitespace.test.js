@@ -2789,41 +2789,45 @@ test('clipboard HTML cannot opt into trusted editor metadata', () => {
         /candidate\.html !== html \|\|[\s\S]*?candidate\.plainText !== normalizeClipboardPlainText/,
         'Image metadata restoration must require an exact recently copied payload'
     );
+    const pasteControllerSource = fs.readFileSync(
+        path.join(__dirname, '..', 'media', 'modules', 'PasteController.js'),
+        'utf8'
+    );
     assert.match(
-        editorSource,
+        pasteControllerSource,
         /restoreInternalClipboardImagePaths = \([\s\S]*?trustedImages,[\s\S]*?requireTrustedPaths/,
         'Sanitized internal image HTML must use the authenticated image manifest'
     );
     assert.match(
-        editorSource,
+        pasteControllerSource,
         /convertInlineMarkdownTextNodesInContainer\(container\);[\s\S]*?if \(!restoreInternalClipboardImagePaths\(\s*container,\s*trustedImages,\s*requireTrustedImagePaths\s*\)\)/,
         'Images created from Markdown text must be authenticated after conversion too'
     );
     assert.match(
-        editorSource,
+        pasteControllerSource,
         /createImageElementFromMarkdown = \([\s\S]*?options\.applySourcePolicy !== false[\s\S]*?allowImages: false,[\s\S]*?containsDeferredMarkdownImage[\s\S]*?return false;/,
         'Rich HTML Markdown images must fall back before source-policy side effects'
     );
     assert.match(
-        editorSource,
+        pasteControllerSource,
         /requireTrustedImagePaths &&\s*!Array\.isArray\(trustedImages\) &&\s*\/<img\\b\/i\.test\(rawHtml\)[\s\S]*?return false;/,
         'Unauthenticated internal image HTML must be rejected before sanitization'
     );
     assert.match(
-        editorSource,
+        pasteControllerSource,
         /extractSingleImageFromClipboardHtml = \([\s\S]*?requireTrustedImagePaths &&\s*!Array\.isArray\(trustedImages\) &&\s*\/<img\\b\/i\.test\(rawHtml\)[\s\S]*?return null;[\s\S]*?createSanitizedContainerFromHtml/,
         'Single-image extraction must reject unauthenticated internal HTML before sanitization'
     );
 });
 
 test('empty code block deletion records its post-delete Undo state', () => {
-    const editorSource = fs.readFileSync(
-        path.join(__dirname, '..', 'media', 'editor.js'),
+    const backspaceSource = fs.readFileSync(
+        path.join(__dirname, '..', 'media', 'modules', 'BackspaceHandler.js'),
         'utf8'
     );
 
     assert.match(
-        editorSource,
+        backspaceSource,
         /if \(isEmptyCodeBlock\) \{\s*deleteCodeBlock\(preBlock, selection\);\s*notifyChange\(\);\s*stateManager\.saveStateDebounced\(\);/
     );
 });

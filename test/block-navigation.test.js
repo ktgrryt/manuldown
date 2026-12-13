@@ -19,6 +19,10 @@ const editorSource = fs.readFileSync(
     path.join(__dirname, '..', 'media', 'editor.js'),
     'utf8'
 );
+const keyboardNavHandlerSource = fs.readFileSync(
+    path.join(__dirname, '..', 'media', 'modules', 'KeyboardNavHandler.js'),
+    'utf8'
+);
 
 function childIndex(node) {
     return Array.from(node.parentNode.childNodes).indexOf(node);
@@ -257,17 +261,26 @@ async function createFixture(editorHtml) {
 }
 
 function extractEditorFunction(name) {
-    const start = editorSource.indexOf(`    function ${name}(`);
-    assert.notEqual(start, -1, `${name} is defined in editor.js`);
-    const end = editorSource.indexOf('\n    }\n', start);
-    return editorSource.slice(start, end + '\n    }'.length);
+    for (const src of [editorSource, keyboardNavHandlerSource]) {
+        const start = src.indexOf(`    function ${name}(`);
+        if (start !== -1) {
+            const end = src.indexOf('\n    }\n', start);
+            return src.slice(start, end + '\n    }'.length);
+        }
+    }
+    assert.fail(`${name} is defined in editor.js or KeyboardNavHandler.js`);
 }
 
 // Loads editor.js functions into one scope. `stubs` stands in for helpers the
 // tested paths do not reach.
 function loadEditorFunctions(fixture, names, stubs = {}) {
     const sources = names.map(extractEditorFunction);
-    const values = { codeBlockManager: fixture.codeBlockManager, lastCaretIntentSource: 'pointer', ...stubs };
+    const values = {
+        codeBlockManager: fixture.codeBlockManager,
+        lastCaretIntentSource: 'pointer',
+        navKillState: { pendingCtrlKDeleteSync: false, emacsKillBuffer: '', suppressNextNativeCtrlKDelete: false },
+        ...stubs
+    };
     const stubNames = Object.keys(values);
     const factory = new Function(
         'editor',
