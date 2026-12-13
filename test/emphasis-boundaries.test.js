@@ -56,7 +56,8 @@ test('standalone and already safe emphasis keep ordinary Markdown and their full
         ['前 <strong>「文字」</strong> 後', '前 **「文字」** 後'],
         ['（<strong>「文字」</strong>）', '（**「文字」**）'],
         ['前<strong>文字</strong>後', '前**文字**後'],
-        ['前<strong>😀文字😀</strong>後', '前**😀文字😀**後'],
+        ['前<strong>𠮷文字𠮷</strong>後', '前**𠮷文字𠮷**後'],
+        ['前<strong>😀文字😀</strong>後', '前😀**文字**😀後'],
         ['前<em>文字</em>後', '前*文字*後'],
     ]) {
         assert.equal(serialize(`<p>${html}</p>`), expected);

@@ -67,7 +67,7 @@ test('crossed tags and an unmatched parent retain their original raw block bound
         '<div>\n<section>\ninner\n</div>\n', '</section>\n',
     ]);
     assert.deepEqual(render('<div>\n<div>\ninner\n</div>\n').blocks, [
-        '<div>\n\n', '<div>\ninner\n</div>\n',
+        '<div>', '<div>\ninner\n</div>\n',
     ]);
 });
 
@@ -76,7 +76,7 @@ test('hyphen and colon tag prefixes retain the existing word-boundary pairing', 
         const source = `<div>\n<${child}>\ninner\n</div>\n</div>\n`;
         assert.deepEqual(render(source).blocks, [source]);
         assert.deepEqual(render(`<div>\n<${child}>\ninner\n</${child}>\n</div>\n`).blocks, [
-            '<div>\n\n', `<${child}>\ninner\n</${child}>\n`, '</div>\n',
+            '<div>', `<${child}>\ninner\n</${child}>\n`, '</div>\n',
         ]);
     }
 });

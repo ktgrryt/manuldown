@@ -18,9 +18,9 @@ interface Pair {
     active: boolean;
 }
 
-// Match Marked's delimiter-flanking rules, including symbols that it treats as
-// punctuation. Emoji and other ordinary Unicode characters are left unchanged.
-const punctuation = /[\p{P}$+<=>`^|~]/u;
+// Match Marked's delimiter-flanking rules (CommonMark 0.31 Unicode punctuation
+// and symbols). Ordinary letters, numbers and combining marks stay unchanged.
+const punctuation = /[\p{P}\p{S}]/u;
 const whitespace = /\s/u;
 const escapable = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/;
 
@@ -89,8 +89,19 @@ export class EmphasisBoundarySerializer {
                 delete piece.wrap;
             }
         }
-        const isOrdinary = (value: string | undefined): boolean =>
-            value !== undefined && !whitespace.test(value) && !punctuation.test(value);
+        const isOrdinaryOutside = (value: string | undefined, opening: boolean): boolean => {
+            if (value === undefined) {
+                return false;
+            }
+            // Marked passes a single UTF-16 code unit (`src[index - 1]`) as the
+            // character preceding an opening delimiter, which splits surrogate
+            // pairs (such as astral-plane emoji) into an unpaired low surrogate
+            // that fails `/[\p{P}\p{S}]/u` and acts like an ordinary character.
+            if (opening && value.length > 1) {
+                return true;
+            }
+            return !whitespace.test(value) && !punctuation.test(value);
+        };
         const invalid = (piece: Piece, opening: boolean): boolean => {
             let start = pieces.indexOf(piece);
             let end = start + 1;
@@ -106,7 +117,7 @@ export class EmphasisBoundarySerializer {
             const inside = opening ? after : before;
             const outside = opening ? before : after;
             return inside !== undefined && (whitespace.test(inside) ||
-                (punctuation.test(inside) && isOrdinary(outside)));
+                (punctuation.test(inside) && isOrdinaryOutside(outside, opening)));
         };
         const unwrap = (pair: Pair): void => {
             pieces.splice(pieces.indexOf(pair.closing), 1);

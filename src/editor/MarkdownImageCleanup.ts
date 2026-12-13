@@ -3,6 +3,7 @@ import { promises as fs } from 'fs';
 import * as path from 'path';
 import { collectMarkdownFilePaths } from '../utils/markdownImagePaths';
 import { runWithConcurrency } from '../utils/concurrency';
+import { sanitizeNotificationText } from '../utils/notificationText';
 import {
     isUriLexicallyWithinDirectory,
     relativeUriPath,
@@ -1137,7 +1138,7 @@ export async function runUnusedImageCleanup(
             return;
         case 'incomplete':
             void vscode.window.showWarningMessage(
-                `ManulDown stopped image cleanup to avoid deleting referenced files: ${scanResult.reason}`
+                `ManulDown stopped image cleanup to avoid deleting referenced files: ${sanitizeNotificationText(scanResult.reason)}`
             );
             return;
         case 'ok':
@@ -1145,13 +1146,14 @@ export async function runUnusedImageCleanup(
     }
 
     if (scanResult.candidates.length === 0) {
+        const safeScopeLabel = sanitizeNotificationText(scanResult.scopeLabel);
         const emptyMessage = scope.kind === 'workspace'
             ? (scanResult.scannedConfiguredFoldersOnly
                 ? 'No unused images found in workspace image folders.'
                 : 'No unused images found in the workspace.')
             : scanResult.singleDocument
-                ? `No unused images found for ${scanResult.scopeLabel}.`
-                : `No unused images found in ${scanResult.scopeLabel}.`;
+                ? `No unused images found for ${safeScopeLabel}.`
+                : `No unused images found in ${safeScopeLabel}.`;
         void vscode.window.showInformationMessage(emptyMessage);
         return;
     }
@@ -1174,7 +1176,7 @@ export async function runUnusedImageCleanup(
             void vscode.window.showWarningMessage('ManulDown requires a trusted workspace to clean up unused images.');
         } else if (verifiedScan.status === 'incomplete') {
             void vscode.window.showWarningMessage(
-                `ManulDown stopped image cleanup to avoid deleting referenced files: ${verifiedScan.reason}`
+                `ManulDown stopped image cleanup to avoid deleting referenced files: ${sanitizeNotificationText(verifiedScan.reason)}`
             );
         }
         return;

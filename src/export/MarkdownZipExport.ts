@@ -3,6 +3,7 @@ import type * as vscode from 'vscode';
 import { createZipArchive, type ZipEntry } from './ZipArchive';
 import { decodeImageDataUrl, imageExtension } from '../utils/importedImages';
 import { sanitizeSvgBytes } from '../utils/svgSanitizer';
+import { sanitizeNotificationText } from '../utils/notificationText';
 import { collectMarkdownImagePaths, rewriteMarkdownImagePaths } from '../utils/markdownImagePaths';
 import { encodeMarkdownRelativePath } from '../utils/workspaceLinks';
 import { exportDocumentFile } from './ExportFile';
@@ -199,14 +200,14 @@ export async function buildMarkdownZip(
 
         if (!resolved || !/^data:image\/[a-z0-9.+-]+[;,]/i.test(resolved)) {
             bundledImages.set(parsed.dedupeKey, null);
-            warnings.add(`Image unavailable or blocked: ${parsed.raw.slice(0, 160)}`);
+            warnings.add(`Image unavailable or blocked: ${sanitizeNotificationText(parsed.raw, 160)}`);
             continue;
         }
 
         const decoded = decodeImageDataUrl(resolved, '', maxExportImageBytes);
         if ('error' in decoded) {
             bundledImages.set(parsed.dedupeKey, null);
-            warnings.add(`Image unavailable or blocked: ${parsed.raw.slice(0, 160)}`);
+            warnings.add(`Image unavailable or blocked: ${sanitizeNotificationText(parsed.raw, 160)}`);
             continue;
         }
 
@@ -219,7 +220,7 @@ export async function buildMarkdownZip(
             const sanitized = sanitizeSvgBytes(imageBytes);
             if (!sanitized) {
                 bundledImages.set(parsed.dedupeKey, null);
-                warnings.add(`Image unavailable or blocked: ${parsed.raw.slice(0, 160)}`);
+                warnings.add(`Image unavailable or blocked: ${sanitizeNotificationText(parsed.raw, 160)}`);
                 continue;
             }
             imageBytes = sanitized;
@@ -227,7 +228,7 @@ export async function buildMarkdownZip(
 
         if (totalImageBytes + imageBytes.byteLength > maxTotalZipImageBytes) {
             bundledImages.set(parsed.dedupeKey, null);
-            warnings.add(`Image skipped because the ZIP image size limit was exceeded: ${parsed.raw.slice(0, 160)}`);
+            warnings.add(`Image skipped because the ZIP image size limit was exceeded: ${sanitizeNotificationText(parsed.raw, 160)}`);
             continue;
         }
 

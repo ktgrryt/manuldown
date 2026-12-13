@@ -8,6 +8,7 @@ import { emptyMarkdownTocHtml, markdownTocRanges, parseMarkdownTocBlock, renderM
 import { calloutRanges, parseCallout, renderCallout, unsupportedCalloutSource } from './Callouts';
 import { boundedBlockquote, markdownNesting, MAX_CALLOUT_DEPTH, MAX_QUOTE_DEPTH, withMarkdownNesting } from './MarkdownNesting';
 import { matchTableHeaderCommentPrefix, renderConfiguredTableHtml, TableHeaderConfig } from './TableHeaders';
+import { detectListIndentSize as detectSharedListIndentSize, getVisualIndentWidth as getSharedVisualIndentWidth } from './MarkdownListIndent';
 
 function escapeOpaqueSourceForHtml(value: string): string {
     return value
@@ -146,7 +147,18 @@ marked.use({
                             const quote = (this.lexer as any).tokenizer.blockquote(source) as Tokens.Blockquote | undefined;
                             if (!quote || quote.raw.replace(/\n+$/, '') !== callout.raw.replace(/\n+$/, '')) {return;}
                         }
-                        return { type: 'callout', raw: callout.raw, callout, tokens: this.lexer.blockTokens(callout.body) };
+                        const lexerState = (this.lexer as any).state;
+                        const previousTop = lexerState?.top;
+                        if (lexerState) {
+                            lexerState.top = true;
+                        }
+                        try {
+                            return { type: 'callout', raw: callout.raw, callout, tokens: this.lexer.blockTokens(callout.body) };
+                        } finally {
+                            if (lexerState) {
+                                lexerState.top = previousTop;
+                            }
+                        }
                     } finally {
                         nesting.callouts--;
                     }
@@ -204,7 +216,13 @@ marked.use({
             // Only the per-document lexer below creates these tokens. Keeping
             // the marker outside the following block lets Marked recognize an
             // item's leading quote, heading or code fence normally.
-            renderer(token) { return token.raw; }
+            renderer(token) {
+                if (typeof token.checked === 'boolean') {
+                    const checkedAttr = token.checked ? 'checked="" ' : '';
+                    return `<input ${checkedAttr}type="checkbox"> ${String(token.marker ?? '')}`;
+                }
+                return token.raw;
+            }
         },
         {
             name: 'mathBlock',
@@ -449,7 +467,7 @@ export class MarkdownDocument {
                 listIndentMarkerPrefix
             );
             const listBlockMarker = new RegExp(
-                `^${listIndentMarkerPrefix}\\d+M[0-9a-f]{2}END ` +
+                `^(?:\\[([ xX])\\][ \\t]+)?(${listIndentMarkerPrefix}\\d+M[0-9a-f]{2}END )` +
                 '(?= {0,3}(?:>|#{1,6}(?:[ \\t]|$)|`{3,}|~{3,}|<!--\\s*manuldown:table\\b|' +
                 '(?:[*+-]|\\d+[.)])(?:[ \\t]|$)|(?:[*_-][ \\t]*){3,}(?:\\n|$)))'
             );
@@ -460,7 +478,18 @@ export class MarkdownDocument {
                     block: [
                         (source: string) => {
                             const match = source.match(listBlockMarker);
-                            return match ? { type: 'listSourceIndent', raw: match[0] } : undefined;
+                            if (!match) {
+                                return undefined;
+                            }
+                            if (match[1] !== undefined) {
+                                return {
+                                    type: 'listSourceIndent',
+                                    raw: match[0],
+                                    marker: match[2],
+                                    checked: match[1] !== ' ',
+                                };
+                            }
+                            return { type: 'listSourceIndent', raw: match[0] };
                         },
                         ...(marked.defaults.extensions?.block ?? []),
                     ],
@@ -695,71 +724,13 @@ export class MarkdownDocument {
     }
 
     private getVisualIndentWidth(value: string): number {
-        let width = 0;
-        for (const char of value) {
-            width += char === '\t' ? 4 : 1;
-        }
-        return width;
+        return getSharedVisualIndentWidth(value);
     }
 
     private detectListIndentSize(markdown: string): number | null {
-        const lines = markdown.split(/\r?\n/);
         const fencedLines = this.getFencedCodeLines(markdown);
-        const indentDeltaCandidates: number[] = [];
-        const positiveIndentSamples: number[] = [];
-        const previousIndentByBlockquoteDepth = new Map<number, number>();
-
-        for (const [index, line] of lines.entries()) {
-            if (fencedLines[index] && fencedLines[index]!.kind !== 'open') {
-                continue;
-            }
-
-            const blockquotePrefixMatch = line.match(/^((?:\s*>[ \t]?)*)(.*)$/);
-            const blockquotePrefix = blockquotePrefixMatch?.[1] ?? '';
-            const lineWithoutBlockquotePrefix = blockquotePrefixMatch?.[2] ?? line;
-            const trimmed = lineWithoutBlockquotePrefix.trim();
-            if (/^([*-])(?:\s*\1){2,}\s*$/.test(trimmed)) {
-                continue;
-            }
-
-            const listMatch = lineWithoutBlockquotePrefix.match(/^([ \t]*)(?:[*+-]|\d+[.)])\s+/);
-            if (!listMatch) {
-                continue;
-            }
-
-            const indentWidth = this.getVisualIndentWidth(listMatch[1]);
-            const blockquoteDepth = (blockquotePrefix.match(/>/g) || []).length;
-            const previousIndent = previousIndentByBlockquoteDepth.get(blockquoteDepth);
-            if (typeof previousIndent === 'number' && indentWidth > previousIndent) {
-                indentDeltaCandidates.push(indentWidth - previousIndent);
-            }
-            previousIndentByBlockquoteDepth.set(blockquoteDepth, indentWidth);
-
-            if (indentWidth > 0) {
-                positiveIndentSamples.push(indentWidth);
-            }
-        }
-
-        const delta2Count = indentDeltaCandidates.filter((value) => value === 2).length;
-        const delta4Count = indentDeltaCandidates.filter((value) => value === 4).length;
-        if (delta2Count > 0 || delta4Count > 0) {
-            return delta2Count > 0 ? 2 : 4;
-        }
-
-        const indent2Count = positiveIndentSamples.filter((value) => value === 2).length;
-        const indent4Count = positiveIndentSamples.filter((value) => value === 4).length;
-        if (indent2Count > 0 || indent4Count > 0) {
-            return indent2Count > 0 ? 2 : 4;
-        }
-
-        if (positiveIndentSamples.length > 0) {
-            const minimumIndent = Math.min(...positiveIndentSamples);
-            if (minimumIndent >= 4) {
-                return 4;
-            }
-        }
-
-        return null;
+        const fencedMask = fencedLines.map((entry) => Boolean(entry && entry.kind !== 'open'));
+        return detectSharedListIndentSize(markdown, fencedMask);
     }
 
     private annotateListItemSourceIndents(
@@ -2084,21 +2055,19 @@ export class MarkdownDocument {
         // or Markdown serialization.
         // Work one actual IMG tag at a time. A global attribute regex can cross
         // escaped source text inside an opaque node (for example
-        // "&lt;img ... data-md-path=...&gt;") and truncate that node.
-        return html.replace(/<img\b[^>]*>/gi, (imageTag) => {
-            const cleanedImageTag = imageTag.replace(
-                /\sdata-md-path\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
-                ''
-            );
-            const sourceMatch = cleanedImageTag.match(/^<img([^>]*?)src="([^"]+)"([^>]*?)>$/i);
-            if (!sourceMatch) {
-                return cleanedImageTag;
+        // "&lt;img ... data-md-path=...&gt;") and truncate that node, and a regex
+        // over raw attributes can match inside quoted values like alt="... data-md-path=x".
+        return html.replace(/<img\b(?:"[^"]*"|'[^']*'|[^'">])*>/gi, (imageTag) => {
+            attributeContainer.innerHTML = imageTag;
+            const imageElement = attributeContainer.firstElementChild;
+            if (!imageElement || imageElement.tagName !== 'IMG' || attributeContainer.childNodes.length !== 1) {
+                return imageTag;
             }
-            const [, before, , after] = sourceMatch;
-            // The renderer has HTML-escaped this attribute. Read its DOM value
-            // before resolving the filename or escaping it into data-md-path.
-            attributeContainer.innerHTML = cleanedImageTag;
-            const src = attributeContainer.querySelector('img').getAttribute('src');
+            imageElement.removeAttribute('data-md-path');
+            const src = imageElement.getAttribute('src');
+            if (!src) {
+                return imageElement.outerHTML;
+            }
             // Decode URL-encoded src (marked encodes non-ASCII characters like Japanese)
             let decodedSrc = src;
             try {
@@ -2109,14 +2078,15 @@ export class MarkdownDocument {
 
             // Skip if already an absolute URL or data URI
             if (/^(?:https?:\/\/|data:)/i.test(decodedSrc)) {
-                return cleanedImageTag;
+                return imageElement.outerHTML;
             }
 
             // Never grant a local resource URI during synchronous rendering.
             // The Webview requests this original path; the host verifies its
             // canonical location before returning bounded image bytes.
-            const markdownPath = escapeAttribute(src);
-            return `<img${before} data-md-path="${markdownPath}"${after}>`;
+            imageElement.removeAttribute('src');
+            imageElement.setAttribute('data-md-path', src);
+            return imageElement.outerHTML;
         });
     }
 }

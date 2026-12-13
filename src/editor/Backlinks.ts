@@ -525,6 +525,14 @@ export async function scanWorkspaceBacklinks(
         matches: BacklinkMatch[];
     }> = [];
     let totalBytesScanned = 0;
+    let lastYieldAt = Date.now();
+    const yieldIfNeeded = async (): Promise<void> => {
+        const now = Date.now();
+        if (now - lastYieldAt >= 16) {
+            lastYieldAt = now;
+            await new Promise<void>(resolve => setImmediate(resolve));
+        }
+    };
 
     await runWithConcurrency(
         candidateEntries,
@@ -595,6 +603,11 @@ export async function scanWorkspaceBacklinks(
             }
 
             if (token?.isCancellationRequested || !mightContainTargetLink(markdown, targetExtension)) {
+                return;
+            }
+
+            await yieldIfNeeded();
+            if (token?.isCancellationRequested) {
                 return;
             }
 

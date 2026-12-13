@@ -13,9 +13,16 @@ export interface ImagePathReference {
     quote?: string;
 }
 
+interface NormalizedSourceText {
+    text: string;
+    indices: number[];
+    sourceToNormalized: number[];
+}
+
 interface SourceText {
     text: string;
     offsets: number[];
+    normalized?: NormalizedSourceText;
 }
 
 interface PathReference extends ImagePathReference {
@@ -42,6 +49,38 @@ function slice(source: SourceText, start: number, end = source.text.length): Sou
     return { text: source.text.slice(start, end), offsets: source.offsets.slice(start, end) };
 }
 
+function getNormalizedSourceText(source: SourceText): NormalizedSourceText {
+    if (source.normalized) {
+        return source.normalized;
+    }
+    const chunks: string[] = [];
+    const indices: number[] = [];
+    const sourceToNormalized = new Array<number>(source.text.length + 1);
+    let normalizedLength = 0;
+    for (let index = 0; index < source.text.length; index++) {
+        sourceToNormalized[index] = normalizedLength;
+        let mappedIndex = index;
+        if (source.text[index] === '\\' && source.text[index + 1] === '|') {
+            index++;
+            sourceToNormalized[index] = normalizedLength;
+            mappedIndex = index;
+        }
+        const character = source.text[mappedIndex];
+        if (character === '\t') {
+            chunks.push('    ');
+            indices.push(mappedIndex, mappedIndex, mappedIndex, mappedIndex);
+            normalizedLength += 4;
+        } else {
+            chunks.push(character);
+            indices.push(mappedIndex);
+            normalizedLength += 1;
+        }
+    }
+    sourceToNormalized[source.text.length] = normalizedLength;
+    source.normalized = { text: chunks.join(''), indices, sourceToNormalized };
+    return source.normalized;
+}
+
 // Nested list and quote tokens omit their container prefixes. Match their lines
 // independently so each character still refers to its position in the file.
 function locate(text: string, source: SourceText, from = 0): { source: SourceText; start: number; end: number } | undefined {
@@ -64,19 +103,9 @@ function locate(text: string, source: SourceText, from = 0): { source: SourceTex
         let positions: number[] | undefined;
         if (found === -1) {
             // Marked expands indentation tabs and removes table pipe escapes.
-            // Match their normalized forms, then map every token character
-            // (including a tab that remained literal) back to the source.
-            const remaining = source.text.slice(cursor);
-            const indices: number[] = [];
-            let unescaped = '';
-            for (let index = 0; index < remaining.length; index++) {
-                if (remaining[index] === '\\' && remaining[index + 1] === '|') {
-                    index++;
-                }
-                const expanded = remaining[index] === '\t' ? '    ' : remaining[index];
-                unescaped += expanded;
-                indices.push(...Array<number>(expanded.length).fill(cursor + index));
-            }
+            // Cache the normalized text and offset map once per source so repeated
+            // misses (such as table cells containing `\|`) stay linear overall.
+            const norm = getNormalizedSourceText(source);
             const tokenPositions: number[] = [];
             let normalized = '';
             for (let index = 0; index < content.length; index++) {
@@ -84,9 +113,10 @@ function locate(text: string, source: SourceText, from = 0): { source: SourceTex
                 tokenPositions.push(normalized.length);
                 normalized += character === '\t' ? '    ' : character;
             }
-            const match = unescaped.indexOf(normalized);
+            const startNorm = norm.sourceToNormalized[cursor] ?? norm.text.length;
+            const match = norm.text.indexOf(normalized, startNorm);
             if (match !== -1) {
-                positions = tokenPositions.map(position => indices[match + position]);
+                positions = tokenPositions.map(position => norm.indices[match + position]);
                 found = positions[0];
             }
         }
@@ -353,6 +383,12 @@ function collectPaths(
             }
             cursor = match.end;
             const raw = match.source;
+            if (token.type === 'def') {
+                if (block) {
+                    scanDefinitions(raw);
+                }
+                continue;
+            }
             if (token.type === 'code' || token.type === 'codespan') {
                 protectedRanges.push([raw.offsets[0], raw.offsets[raw.offsets.length - 1] + 1]);
                 continue;
@@ -382,13 +418,55 @@ function collectPaths(
             if (token.type === 'list') {
                 visit(token.items, raw, false, noteDepth, protectedRanges);
             } else if (token.type === 'table') {
-                let cellCursor = 0;
-                for (const cell of [...token.header, ...token.rows.flat()]) {
-                    const cellSource = locate(cell.text, raw, cellCursor);
-                    if (cellSource) {
-                        visit(cell.tokens, cellSource.source, false, noteDepth, protectedRanges);
-                        cellCursor = cellSource.end;
+                // Scope each table row to its own line slice so a non-matching cell
+                // cannot scan the rest of a large table.
+                const rowSlices: SourceText[] = [];
+                let lineStart = 0;
+                while (lineStart <= raw.text.length) {
+                    const newline = raw.text.indexOf('\n', lineStart);
+                    const lineEnd = newline === -1 ? raw.text.length : newline;
+                    rowSlices.push(slice(raw, lineStart, lineEnd));
+                    if (newline === -1) {
+                        break;
                     }
+                    lineStart = newline + 1;
+                }
+                const visitTableRow = (cells: typeof token.header, rowSlice: SourceText | undefined, fallbackCursor: number): number => {
+                    if (rowSlice) {
+                        let rowCursor = 0;
+                        let allMatched = true;
+                        const matchedCells: Array<{ cell: (typeof cells)[number]; source: SourceText }> = [];
+                        for (const cell of cells) {
+                            const cellSource = locate(cell.text, rowSlice, rowCursor);
+                            if (cellSource) {
+                                matchedCells.push({ cell, source: cellSource.source });
+                                rowCursor = cellSource.end;
+                            } else {
+                                allMatched = false;
+                                break;
+                            }
+                        }
+                        if (allMatched) {
+                            for (const { cell, source: cellSource } of matchedCells) {
+                                visit(cell.tokens, cellSource, false, noteDepth, protectedRanges);
+                            }
+                            return fallbackCursor;
+                        }
+                    }
+                    let cellCursor = fallbackCursor;
+                    for (const cell of cells) {
+                        const cellSource = locate(cell.text, raw, cellCursor);
+                        if (cellSource) {
+                            visit(cell.tokens, cellSource.source, false, noteDepth, protectedRanges);
+                            cellCursor = cellSource.end;
+                        }
+                    }
+                    return cellCursor;
+                };
+                let cellCursor = visitTableRow(token.header, rowSlices[0], 0);
+                for (let rowIndex = 0; rowIndex < token.rows.length; rowIndex++) {
+                    // Row 0 is the header, row 1 is the delimiter row, rows start at index 2.
+                    cellCursor = visitTableRow(token.rows[rowIndex], rowSlices[rowIndex + 2], cellCursor);
                 }
             } else if ('tokens' in token && token.tokens) {
                 const content = 'text' in token && typeof token.text === 'string'

@@ -171,7 +171,7 @@ export function sanitizeMermaidCssText(cssText) {
         sanitized = sanitized.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '');
         if (sanitized.includes('\\')) {
             const decoded = decodeMermaidCssEscapes(sanitized);
-            if (/@import\b|url\s*\(|(?:(?:-webkit-)?image-set|image|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(decoded)) {
+            if (/@import\b|url\s*\(|(?:(?:-webkit-)?image-set|image|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:|(?:^|[;{\s])(?:position|z-index|inset(?:-(?:block|inline)(?:-(?:start|end))?)?)\s*:/i.test(decoded)) {
                 sanitized = decoded;
             }
         }
@@ -186,13 +186,17 @@ export function sanitizeMermaidCssText(cssText) {
         sanitized = replaceMermaidCssFunctionCalls(sanitized, /(?:(?:-webkit-)?image-set|image|expression)\s*\(/gi, 'none');
         sanitized = sanitized
             .replace(/(?:-moz-binding|behavior)\s*:[^;{}]+/gi, ' ')
+            .replace(/(^|[;{\s])(?:position|z-index|inset(?:-(?:block|inline)(?:-(?:start|end))?)?)\s*:[^;{}]*(?:;|$)?/gi, '$1')
             .replace(/javascript\s*:/gi, ' ');
         if (sanitized === previous) {
             break;
         }
     }
     const finalDecoded = decodeMermaidCssEscapes(sanitized.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, ''));
-    if (/@import\b|(?:(?:-webkit-)?image-set|image|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i.test(finalDecoded) || hasDisallowedMermaidCssUrl(finalDecoded)) {
+    if (
+        /@import\b|(?:(?:-webkit-)?image-set|image|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:|(?:^|[;{\s])(?:position|z-index|inset(?:-(?:block|inline)(?:-(?:start|end))?)?)\s*:/i.test(finalDecoded) ||
+        hasDisallowedMermaidCssUrl(finalDecoded)
+    ) {
         return '';
     }
     return sanitized;

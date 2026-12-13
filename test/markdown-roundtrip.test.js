@@ -722,12 +722,12 @@ for (const [tag, renderedTag] of [['strong', 'strong'], ['b', 'strong'], ['em', 
                 new MarkdownDocument(createTextDocument(markdown)).toHtml()
             ).document;
             assert.equal(rendered.querySelector('p').textContent, before + selected + after, markdown);
-            const punctuation = /[\p{P}$+<=>`^|~]/u;
-            const ordinary = text => !!text && !/\s/u.test(text) && !punctuation.test(text);
-            const unsafe = (punctuation.test(Array.from(selected)[0]) && ordinary(Array.from(before).at(-1))) ||
-                (punctuation.test(Array.from(selected).at(-1)) && ordinary(Array.from(after)[0]));
+            const punctuation = /[\p{P}\p{S}]/u;
+            const ordinaryOutside = (text, opening) => !!text && ((opening && text.length > 1) || (!/\s/u.test(text) && !punctuation.test(text)));
+            const unsafe = (punctuation.test(Array.from(selected)[0]) && ordinaryOutside(Array.from(before).at(-1), true)) ||
+                (punctuation.test(Array.from(selected).at(-1)) && ordinaryOutside(Array.from(after)[0], false));
             const expected = unsafe
-                ? selected.replace(/^[\s\p{P}$+<=>`^|~]+|[\s\p{P}$+<=>`^|~]+$/gu, '') : selected;
+                ? selected.replace(/^[\s\p{P}\p{S}]+|[\s\p{P}\p{S}]+$/gu, '') : selected;
             const formatted = selected.startsWith('`') && unsafe ? '' : expected;
             assert.equal(rendered.querySelector(renderedTag)?.textContent || '', formatted, markdown);
             assert.doesNotMatch(markdown, /MDW|&#\d+;|<(?:strong|b|em|i)\b/);

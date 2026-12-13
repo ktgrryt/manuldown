@@ -19,6 +19,14 @@ const providerSource = fs.readFileSync(
     path.join(__dirname, '..', 'src', 'editor', 'MarkdownEditorProvider.ts'),
     'utf8'
 );
+const routerSource = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'editor', 'WebviewMessageRouter.ts'),
+    'utf8'
+);
+const linkResolverSource = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'editor', 'LinkResolver.ts'),
+    'utf8'
+);
 const pickerSource = fs.readFileSync(
     path.join(__dirname, '..', 'src', 'editor', 'WorkspaceLinkPicker.ts'),
     'utf8'
@@ -565,6 +573,7 @@ test('selected-text path paste keeps a literal fallback until a host-only relati
 
 test('workspace discovery is host-owned without the obsolete native picker protocol', () => {
     assert.doesNotMatch(providerSource, /case 'requestWorkspaceLink':/);
+    assert.doesNotMatch(routerSource, /case 'requestWorkspaceLink':/);
     assert.doesNotMatch(pickerSource, /pickWorkspaceFileLink|pickWorkspaceLink|showQuickPick/);
     assert.match(pickerSource, /new vscode\.RelativePattern\(workspaceFolder, '\*\*\/\*'\)/);
     assert.match(pickerSource, /maxWorkspaceFiles = 2000/);
@@ -574,10 +583,10 @@ test('workspace discovery is host-owned without the obsolete native picker proto
 });
 
 test('inline URL or path input is bounded and resolved entirely by the host', () => {
-    const requestCaseStart = providerSource.indexOf("case 'requestLinkInputResolution':");
-    const nextCaseStart = providerSource.indexOf("case 'cancelWorkspaceLinkRequest':", requestCaseStart);
+    const requestCaseStart = routerSource.indexOf("case 'requestLinkInputResolution':");
+    const nextCaseStart = routerSource.indexOf("case 'cancelWorkspaceLinkRequest':", requestCaseStart);
     assert.ok(requestCaseStart >= 0 && nextCaseStart > requestCaseStart);
-    const requestCase = providerSource.slice(requestCaseStart, nextCaseStart);
+    const requestCase = routerSource.slice(requestCaseStart, nextCaseStart);
 
     assert.match(requestCase, /workspaceLinkRequestIdPattern\.test\(requestId\)/);
     assert.match(requestCase, /rawInput\.length > 4096/);
@@ -593,19 +602,19 @@ test('inline URL or path input is bounded and resolved entirely by the host', ()
         /message\.(?:root|documentUri|workspaceFolder|allowOutside|href|label|linkKind)/
     );
 
-    const cancelCaseStart = providerSource.indexOf("case 'cancelWorkspaceLinkRequest':");
-    const cancelCaseEnd = providerSource.indexOf("case 'openImage':", cancelCaseStart);
-    const cancelCase = providerSource.slice(cancelCaseStart, cancelCaseEnd);
+    const cancelCaseStart = routerSource.indexOf("case 'cancelWorkspaceLinkRequest':");
+    const cancelCaseEnd = routerSource.indexOf("case 'openLink':", cancelCaseStart);
+    const cancelCase = routerSource.slice(cancelCaseStart, cancelCaseEnd);
     assert.match(cancelCase, /activeRequest\.cancellation\.cancel\(\)/);
-    assert.doesNotMatch(cancelCase, /activeWorkspaceLinkRequest = null/);
+    assert.doesNotMatch(cancelCase, /setActiveWorkspaceLinkRequest\(null\)/);
     assert.match(pickerSource, /readCancellationAwareStat/);
 });
 
 test('pasted path protocol is request-scoped and ignores Webview trust-boundary fields', () => {
-    const requestCaseStart = providerSource.indexOf("case 'requestPastedPathLink':");
-    const nextCaseStart = providerSource.indexOf("case 'requestWorkspaceLinkSuggestions':", requestCaseStart);
+    const requestCaseStart = routerSource.indexOf("case 'requestPastedPathLink':");
+    const nextCaseStart = routerSource.indexOf("case 'requestWorkspaceLinkSuggestions':", requestCaseStart);
     assert.ok(requestCaseStart >= 0 && nextCaseStart > requestCaseStart);
-    const requestCase = providerSource.slice(requestCaseStart, nextCaseStart);
+    const requestCase = routerSource.slice(requestCaseStart, nextCaseStart);
 
     assert.match(requestCase, /pastedPathLinkRequestIdPattern\.test\(requestId\)/);
     assert.match(requestCase, /activePastedPathLinkRequestId !== null/);
@@ -662,23 +671,27 @@ test('link entry points are contributed without stealing picker focus', () => {
 });
 
 test('relative link and image opening uses canonical workspace validation', () => {
-    const openLinkStart = providerSource.indexOf("case 'openLink':");
-    const openLinkEnd = providerSource.indexOf("case 'writeClipboard':", openLinkStart);
-    const openImageStart = providerSource.indexOf('private async openImageFile');
-    const openImageEnd = providerSource.indexOf(
-        'private async resolveImageSrcForWebview',
+    const imageServiceSource = fs.readFileSync(
+        path.join(__dirname, '..', 'src', 'editor', 'MarkdownImageService.ts'),
+        'utf8'
+    );
+    const openLinkStart = routerSource.indexOf("case 'openLink':");
+    const openLinkEnd = routerSource.indexOf('default:', openLinkStart);
+    const openImageStart = imageServiceSource.indexOf('public async openImageFile');
+    const openImageEnd = imageServiceSource.indexOf(
+        'public async resolveImageSrcForWebview',
         openImageStart
     );
     assert.match(
-        providerSource.slice(openLinkStart, openLinkEnd),
-        /await this\.resolveLinkOpenTarget\(message\.url, document\)/
+        routerSource.slice(openLinkStart, openLinkEnd),
+        /await ctx\.resolveLinkOpenTarget\(message\.url, document\)/
     );
     assert.match(
-        providerSource.slice(providerSource.indexOf('private async resolveLinkOpenTarget'), openImageStart),
+        linkResolverSource,
         /await isUriSecurelyWithinDirectory/
     );
     assert.match(
-        providerSource.slice(openImageStart, openImageEnd),
+        imageServiceSource.slice(openImageStart, openImageEnd),
         /await isUriSecurelyWithinDirectory/
     );
 });

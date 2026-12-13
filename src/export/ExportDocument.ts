@@ -2,6 +2,7 @@ import type * as vscode from 'vscode';
 import { MarkdownDocument } from '../editor/MarkdownDocument';
 import { imageRenderMaxWidthPx, parseImageAltSizeSpec } from '../editor/ImageSize';
 import { sanitizeSvgDataUrl } from '../utils/svgSanitizer';
+import { sanitizeNotificationText } from '../utils/notificationText';
 import { normalizeExternalLinkHref } from '../utils/workspaceLinks';
 
 const { createWindow } = require('@mixmark-io/domino');
@@ -72,7 +73,7 @@ export async function prepareExportDocument(
             placeholder.className = 'export-missing-image';
             placeholder.textContent = `[Image unavailable: ${label}]`;
             image.replaceWith(placeholder);
-            warnings.push(`Image unavailable or blocked: ${label.slice(0, 160)}`);
+            warnings.push(`Image unavailable or blocked: ${sanitizeNotificationText(label, 160)}`);
         }
     }
     return [...new Set(warnings)];

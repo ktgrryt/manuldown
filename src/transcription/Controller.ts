@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { sanitizeNotificationText } from '../utils/notificationText';
 import * as path from 'path';
 import * as fs from 'fs/promises';
 import { randomUUID } from 'crypto';
@@ -449,7 +450,7 @@ export class TranscriptionController {
             if (action === 'history' || (action === 'discard' && requestId !== undefined)) {
                 this.send(doc, { type: 'transcriptionHistory', requestId, error: true });
             } else if ((error as Error)?.name !== 'AbortError') {
-                void vscode.window.showErrorMessage('ManulDown · ' + (error instanceof Error ? error.message : String(error)));
+                void vscode.window.showErrorMessage('ManulDown · ' + sanitizeNotificationText(error instanceof Error ? error.message : String(error)));
             }
         }
     }
@@ -568,7 +569,7 @@ export class TranscriptionController {
             this.reminderPrompt = undefined;
             clearInterval(this.timer);
             this.status?.hide();
-            if (error) { void vscode.window.showErrorMessage('Recording interrupted: ' + error); }
+            if (error) { void vscode.window.showErrorMessage('Recording interrupted: ' + sanitizeNotificationText(error)); }
         } else { this.refreshStatus(); }
         this.updateTabDecoration();
         this.snapshot(doc);
@@ -666,7 +667,7 @@ export class TranscriptionController {
                 }
             } finally { this.setup = undefined; }
         } catch (error) {
-            if ((error as Error)?.name !== 'AbortError') { void vscode.window.showErrorMessage(String(error)); }
+            if ((error as Error)?.name !== 'AbortError') { void vscode.window.showErrorMessage(sanitizeNotificationText(error)); }
         }
     }
     private async export(session: Session) {

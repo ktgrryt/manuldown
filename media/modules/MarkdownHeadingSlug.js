@@ -14,6 +14,14 @@ const RESERVED_HEADING_UI_IDS = new Set([
     'toolbar-overflow-menu',
     'manuldown-editor-styles',
     'side-panel-switcher-menu',
+    // Prevent DOM named-property lookup on window from shadowing global libraries/APIs.
+    'mermaid',
+    'katex',
+    'prism',
+    'pdfjslib',
+    'manuldownmermaidsanitizer',
+    'acquirevscodeapi',
+    'vscode',
 ]);
 const RESERVED_HEADING_PREFIX = /^(?:editor-|toc-|toolbar-|manuldown-|transcript-|backlinks-|side-panel-)/i;
 

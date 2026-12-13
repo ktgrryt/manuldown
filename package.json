@@ -399,8 +399,18 @@
         "manulDown.transcription.model": {
           "type": "string",
           "scope": "application",
-          "enum": ["tiny", "base", "small", "medium"],
-          "enumDescriptions": ["Fastest, 74 MiB", "Balanced, 141 MiB", "More accurate, 465 MiB", "Most accurate, 1.43 GiB"],
+          "enum": [
+            "tiny",
+            "base",
+            "small",
+            "medium"
+          ],
+          "enumDescriptions": [
+            "Fastest, 74 MiB",
+            "Balanced, 141 MiB",
+            "More accurate, 465 MiB",
+            "Most accurate, 1.43 GiB"
+          ],
           "default": "base",
           "markdownDescription": "Model for the next local recording. Downloads automatically on first use. [Download this model](command:manulDown.downloadTranscriptionModel) · [Delete the cached model](command:manulDown.deleteTranscriptionModel)"
         },
@@ -471,7 +481,11 @@
           "properties": {
             "bold": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -482,7 +496,11 @@
             },
             "italic": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -493,7 +511,11 @@
             },
             "strikethrough": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -504,7 +526,11 @@
             },
             "inlinecode": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -515,7 +541,11 @@
             },
             "h1": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -526,7 +556,11 @@
             },
             "h2": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -537,7 +571,11 @@
             },
             "h3": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -548,7 +586,11 @@
             },
             "h4": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -559,7 +601,11 @@
             },
             "h5": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -570,7 +616,11 @@
             },
             "h6": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -581,7 +631,11 @@
             },
             "ul": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -592,7 +646,11 @@
             },
             "ol": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -603,7 +661,11 @@
             },
             "checkbox": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -614,7 +676,11 @@
             },
             "quote": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -625,7 +691,11 @@
             },
             "codeblock": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -636,7 +706,11 @@
             },
             "table": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -647,7 +721,11 @@
             },
             "link": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -658,7 +736,11 @@
             },
             "image": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -669,7 +751,11 @@
             },
             "footnote": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -680,7 +766,11 @@
             },
             "math": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -691,7 +781,11 @@
             },
             "mathblock": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -702,7 +796,11 @@
             },
             "transcribe": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -713,7 +811,11 @@
             },
             "backlinks": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -724,7 +826,11 @@
             },
             "export": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -735,7 +841,11 @@
             },
             "cleanupImages": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -746,7 +856,11 @@
             },
             "settings": {
               "type": "string",
-              "enum": ["toolbar", "menu", "hidden"],
+              "enum": [
+                "toolbar",
+                "menu",
+                "hidden"
+              ],
               "enumDescriptions": [
                 "Show on the toolbar (moves to … when narrow)",
                 "Always place in the … menu",
@@ -761,8 +875,28 @@
         "manulDown.callout.defaultService": {
           "type": "string",
           "default": "github",
-          "enum": ["github", "qiita", "zenn", "obsidian", "container", "mkdocs", "gitbook", "myst", "quarto"],
-          "enumItemLabels": ["GitHub / GitLab / Microsoft Learn", "Qiita", "Zenn", "Obsidian", "Docusaurus / VitePress", "MkDocs", "GitBook", "MyST / Jupyter Book", "Quarto"],
+          "enum": [
+            "github",
+            "qiita",
+            "zenn",
+            "obsidian",
+            "container",
+            "mkdocs",
+            "gitbook",
+            "myst",
+            "quarto"
+          ],
+          "enumItemLabels": [
+            "GitHub / GitLab / Microsoft Learn",
+            "Qiita",
+            "Zenn",
+            "Obsidian",
+            "Docusaurus / VitePress",
+            "MkDocs",
+            "GitBook",
+            "MyST / Jupyter Book",
+            "Quarto"
+          ],
           "description": "Initial service for /callout in each VS Code window. Choosing a service in a callout's format menu sets the service for new callouts across that window until it is reloaded or restarted."
         },
         "manulDown.toc.enabled": {
@@ -891,9 +1025,6 @@
     "@vscode/vsce": "4.1.0",
     "esbuild": "^0.28.1",
     "eslint": "^10.0.0",
-    "katex": "^0.18.2",
-    "mermaid": "^11.16.0",
-    "pdfjs-dist": "^6.5.438",
     "tinyglobby": "file:scripts/toolchain-glob",
     "typescript": "^5.3.3"
   },
@@ -905,8 +1036,11 @@
   "dependencies": {
     "@mixmark-io/domino": "^2.2.0",
     "docx": "^9.15.4",
-    "marked": "^11.1.1",
+    "katex": "^0.18.2",
+    "marked": "^18.4.1",
+    "mermaid": "^11.16.0",
     "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
     "prismjs": "^1.30.0",
     "turndown": "^7.2.2"
   }

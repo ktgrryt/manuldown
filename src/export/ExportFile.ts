@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { getNonce } from '../utils/getNonce';
+import { sanitizeNotificationText } from '../utils/notificationText';
 
 export async function exportDocumentFile(
     sourceUri: vscode.Uri,
@@ -28,7 +29,8 @@ export async function exportDocumentFile(
         }
     }
     if (warnings.length) {
-        void vscode.window.showWarningMessage(`${format} exported. ${warnings.join(' ')}`);
+        const sanitizedWarnings = warnings.map(warning => sanitizeNotificationText(warning, 300)).join(' ');
+        void vscode.window.showWarningMessage(`${format} exported. ${sanitizedWarnings}`);
     } else {
         void vscode.window.showInformationMessage(`${format} exported.`);
     }

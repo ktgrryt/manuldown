@@ -57,8 +57,10 @@ test('PDF preview ships browser assets and keeps its executable path in user set
         .filter((line) => line && !line.startsWith('#'));
     const pdfPreviewHtmlSource = readRepositoryFile('src', 'export', 'PdfPreviewHtml.ts');
     assert.equal(manifest.contributes.configuration.properties['manulDown.pdf.browserPath'].scope, 'application');
-    assert.ok(manifest.devDependencies['pdfjs-dist']);
-    assert.ok(!manifest.dependencies['pdfjs-dist']);
+    for (const pkg of ['katex', 'mermaid', 'pdfjs-dist', 'prismjs']) {
+        assert.ok(manifest.dependencies[pkg], `${pkg} ships in the extension bundle and belongs in dependencies`);
+        assert.ok(!manifest.devDependencies[pkg], `${pkg} must not be listed only under devDependencies`);
+    }
     for (const asset of ['pdf.mjs', 'pdf.worker.mjs', 'pdf.renderer.mjs', 'LICENSE']) {
         assert.ok(fs.existsSync(path.join(repositoryRoot, 'media/vendor/pdfjs', asset)), asset);
     }

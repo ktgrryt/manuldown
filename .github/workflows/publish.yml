@@ -32,7 +32,7 @@ jobs:
 
       - run: npm ci
 
-      # Mermaid and KaTeX are devDependencies but ship in the extension bundle.
+      # Audit both runtime dependencies and build/test devDependencies.
       - name: Audit dependency vulnerabilities
         run: npm audit --include=dev --audit-level=info
 

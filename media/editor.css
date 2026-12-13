@@ -1955,9 +1955,12 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
 }
 
 #editor pre .mermaid-preview {
+    position: relative;
+    contain: paint;
     padding: 8px 0;
     background: transparent;
     overflow-x: auto;
+    overflow-y: hidden;
     color: var(--md-mermaid-preview-foreground);
 }
 
