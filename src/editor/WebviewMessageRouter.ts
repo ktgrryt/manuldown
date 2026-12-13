@@ -149,10 +149,10 @@ async function handleExportAndTranscriptionMessage(
             ) {
                 await ctx.getTranscriptionController().handle(
                     documentKey,
-                    typeof message.action === 'string' ? message.action : '',
-                    typeof message.id === 'string' ? message.id : undefined,
-                    typeof message.source === 'string' ? message.source : undefined,
-                    typeof message.requestId === 'string' ? message.requestId : undefined
+                    message.action,
+                    message.id,
+                    message.source,
+                    message.requestId
                 );
             }
             return true;

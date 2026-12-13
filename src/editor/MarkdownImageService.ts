@@ -1098,7 +1098,7 @@ export class MarkdownImageService {
                     this.vscodeApi.window.showErrorMessage('Opening unsafe external image links is blocked.');
                     return;
                 }
-                await vscode.env.openExternal(this.vscodeApi.Uri.parse(safeExternalHref));
+                await this.vscodeApi.env.openExternal(this.vscodeApi.Uri.parse(safeExternalHref));
                 return;
             } else {
                 // Markdown paths are URL-encoded, while Uri.joinPath expects

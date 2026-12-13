@@ -1142,3 +1142,49 @@ test('the macOS recognizer asks for the GPU (Metal), falls back to the CPU, and 
         Object.defineProperty(process, 'arch', arch);
     }
 });
+
+test('WebviewMessageRouter forwards numeric transcription requestId values untouched', async () => {
+    const Module = require('node:module');
+    const origLoad = Module._load;
+    const mockVscode = {
+        Uri: { file: p => ({ fsPath: p, path: p, scheme: 'file', toString: () => `file://${p}` }) },
+    };
+    let routeWebviewMessage;
+    Module._load = function (request, parent, isMain) {
+        if (request === 'vscode') return mockVscode;
+        return origLoad.apply(this, arguments);
+    };
+    try {
+        ({ routeWebviewMessage } = require('../out/editor/WebviewMessageRouter'));
+    } finally {
+        Module._load = origLoad;
+    }
+
+    const calls = [];
+    const ctx = {
+        vscodeApi: mockVscode,
+        document: { uri: mockVscode.Uri.file('/workspace/notes.md') },
+        documentKey: 'file:///workspace/notes.md',
+        webviewPanel: { active: true, webview: { postMessage() {} } },
+        isEditorDisposed: () => false,
+        isCurrentPanel: () => true,
+        isActiveCurrentEditor: () => true,
+        getTranscriptionController: () => ({
+            handle: async (...args) => { calls.push(args); },
+        }),
+    };
+
+    await routeWebviewMessage(
+        { type: 'transcription', action: 'history', requestId: 7 },
+        ctx
+    );
+    await routeWebviewMessage(
+        { type: 'transcription', action: 'discard', id: 'rec-1', requestId: 8 },
+        ctx
+    );
+
+    assert.deepEqual(calls, [
+        ['file:///workspace/notes.md', 'history', undefined, undefined, 7],
+        ['file:///workspace/notes.md', 'discard', 'rec-1', undefined, 8],
+    ]);
+});
