@@ -6,6 +6,18 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [2.6.12] - 2026-12-14
+
+### Security
+- Harden Markdown/HTML parsing, DOM sanitization, export allowlists, Mermaid Shadow DOM isolation, SVG sanitization, local/remote symlink and URL validation, application-scoped security settings, ZIP archive entry validation, and ReDoS protections across editor, export, and transcription pipelines.
+- Guard Webview `message` listeners against embedded child iframes while preserving VS Code host messaging compatibility.
+
+### Changed
+- Refactor `MarkdownEditorProvider` and Webview editing/navigation controllers into focused modules.
+
+### Fixed
+- Fix transcription `requestId` forwarding and `vscodeApi` handling.
+
 ## [2.6.11] - 2026-12-07
 
 ### Added
