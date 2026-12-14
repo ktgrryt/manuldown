@@ -41,16 +41,10 @@ export class EmphasisBoundarySerializer {
         if (this.wraps.length === 0) {
             return markdown;
         }
-        const markers = new Map<string, { wrap: EmphasisWrap; opening: boolean }>();
-        for (const wrap of this.wraps) {
-            markers.set(wrap.openingMarker + wrap.delimiter, { wrap, opening: true });
-            markers.set(wrap.delimiter + wrap.closingMarker, { wrap, opening: false });
-            // Incomplete or unused wrappers still must not leak bookkeeping.
-            markers.set(wrap.openingMarker, { wrap, opening: true });
-            markers.set(wrap.closingMarker, { wrap, opening: false });
-        }
         const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const pattern = new RegExp(Array.from(markers.keys(), escapeRegExp).join('|'), 'g');
+        // Constant-size marker pattern avoids super-linear V8 RegExp slowdowns
+        // when restoring thousands of emphasis wrappers.
+        const pattern = new RegExp(`${escapeRegExp(this.namespace)}EMPHASIS(\\d+)(OPENEND|CLOSEEND)`, 'g');
         let pieces: Piece[] = [];
         const appendText = (text: string): void => {
             for (const value of text) {
@@ -61,25 +55,46 @@ export class EmphasisBoundarySerializer {
         const pairs = new Map<EmphasisWrap, Pair[]>();
         let offset = 0;
         for (const match of markdown.matchAll(pattern)) {
-            appendText(markdown.slice(offset, match.index));
-            const { wrap, opening } = markers.get(match[0])!;
-            if (match[0] !== wrap.openingMarker && match[0] !== wrap.closingMarker) {
-                const piece: Piece = { value: wrap.delimiter, wrap, opening };
-                pieces.push(piece);
-                if (opening) {
+            const matchIndex = match.index!;
+            if (matchIndex < offset) {
+                continue;
+            }
+            const wrapIndex = Number(match[1]);
+            const wrap = this.wraps[wrapIndex];
+            if (!wrap) {
+                continue;
+            }
+            const opening = match[2] === 'OPENEND';
+            const matchEnd = matchIndex + match[0].length;
+            if (opening) {
+                appendText(markdown.slice(offset, matchIndex));
+                if (markdown.startsWith(wrap.delimiter, matchEnd)) {
+                    const piece: Piece = { value: wrap.delimiter, wrap, opening: true };
+                    pieces.push(piece);
                     const starts = pending.get(wrap) ?? [];
                     starts.push(piece);
                     pending.set(wrap, starts);
+                    offset = matchEnd + wrap.delimiter.length;
                 } else {
+                    offset = matchEnd;
+                }
+            } else {
+                const preceding = markdown.slice(offset, matchIndex);
+                if (preceding.endsWith(wrap.delimiter)) {
+                    appendText(preceding.slice(0, preceding.length - wrap.delimiter.length));
+                    const piece: Piece = { value: wrap.delimiter, wrap, opening: false };
+                    pieces.push(piece);
                     const start = pending.get(wrap)?.pop();
                     if (start) {
                         const entries = pairs.get(wrap) ?? [];
                         entries.push({ opening: start, closing: piece, active: true });
                         pairs.set(wrap, entries);
                     }
+                } else {
+                    appendText(preceding);
                 }
+                offset = matchEnd;
             }
-            offset = match.index! + match[0].length;
         }
         appendText(markdown.slice(offset));
         const orderedPairs = this.wraps.flatMap(wrap => pairs.get(wrap) ?? []);
@@ -102,8 +117,26 @@ export class EmphasisBoundarySerializer {
             }
             return !whitespace.test(value) && !punctuation.test(value);
         };
+        let pieceIndex: Map<Piece, number> | null = null;
+        const indexOfPiece = (piece: Piece): number => {
+            if (!pieceIndex) {
+                pieceIndex = new Map<Piece, number>();
+                for (let idx = 0; idx < pieces.length; idx++) {
+                    if (pieces[idx].wrap) {
+                        pieceIndex.set(pieces[idx], idx);
+                    }
+                }
+            }
+            return pieceIndex.get(piece) ?? -1;
+        };
+        const invalidatePieceIndex = (): void => {
+            pieceIndex = null;
+        };
         const invalid = (piece: Piece, opening: boolean): boolean => {
-            let start = pieces.indexOf(piece);
+            let start = indexOfPiece(piece);
+            if (start < 0) {
+                return false;
+            }
             let end = start + 1;
             // Adjacent nested/sibling generated stars form one delimiter run.
             while (pieces[start - 1]?.wrap) {
@@ -120,8 +153,16 @@ export class EmphasisBoundarySerializer {
                 (punctuation.test(inside) && isOrdinaryOutside(outside, opening)));
         };
         const unwrap = (pair: Pair): void => {
-            pieces.splice(pieces.indexOf(pair.closing), 1);
-            pieces.splice(pieces.indexOf(pair.opening), 1);
+            const closingIdx = indexOfPiece(pair.closing);
+            if (closingIdx >= 0) {
+                pieces.splice(closingIdx, 1);
+                invalidatePieceIndex();
+            }
+            const openingIdx = indexOfPiece(pair.opening);
+            if (openingIdx >= 0) {
+                pieces.splice(openingIdx, 1);
+                invalidatePieceIndex();
+            }
             pair.active = false;
         };
 
@@ -141,6 +182,7 @@ export class EmphasisBoundarySerializer {
             const right = openingPairByPiece.get(pieces[i + 1]);
             if (left && right && left.active && right.active && left.opening.value === right.opening.value) {
                 pieces.splice(i, 2);
+                invalidatePieceIndex();
                 left.closing = right.closing;
                 closingPairByPiece.set(left.closing, left);
                 right.active = false;
@@ -158,8 +200,8 @@ export class EmphasisBoundarySerializer {
                 if (!pair.active || (!invalid(pair.opening, true) && !invalid(pair.closing, false))) {
                     continue;
                 }
-                const start = pieces.indexOf(pair.opening);
-                const end = pieces.indexOf(pair.closing);
+                const start = indexOfPiece(pair.opening);
+                const end = indexOfPiece(pair.closing);
                 const content = pieces.slice(start + 1, end);
                 const { prefix, suffix } = this.literalEdges(content);
                 if (prefix + suffix >= content.length || prefix + suffix === 0) {
@@ -169,6 +211,7 @@ export class EmphasisBoundarySerializer {
                         content.slice(0, prefix), [pair.opening],
                         content.slice(prefix, content.length - suffix), [pair.closing],
                         content.slice(content.length - suffix), pieces.slice(end + 1));
+                    invalidatePieceIndex();
                     // Links, code and other structural Markdown cannot have
                     // their punctuation moved safely. Keep them intact and
                     // omit only the wrapper that still cannot be represented.

@@ -104,7 +104,7 @@ const markdownReaderExtension = new RegExp(`\\.(?:${markdownExtensions.join('|')
 const markdownExcludePattern = '**/{.git,.hg,.svn,node_modules}/**';
 
 const imageExtensionPattern = /\.(?:png|jpe?g|gif|bmp|webp|svg|avif|ico|heic|heif|tiff?)$/i;
-const skippedDirectories = new Set(['.git', '.hg', '.svn', 'node_modules']);
+const skippedDirectories = new Set(['.git', '.hg', '.svn', '.vscode', 'node_modules']);
 
 export function isSupportedImagePath(uriPath: string): boolean {
     return imageExtensionPattern.test(uriPath);
@@ -222,9 +222,26 @@ async function safePath(
             if ((index < segments.length - 1 || requireDirectory) && !directory) {
                 return false;
             }
-        } catch (error) {
-            return allowMissing && isMissingError(error);
-        }
+            } catch (error) {
+                if (!allowMissing || !isMissingError(error)) {
+                    return false;
+                }
+                if (current.scheme !== 'file') {
+                    // Non-file providers report FileNotFound on dangling symlinks.
+                    // Check the parent directory listing before treating the entry as absent.
+                    const parentUri = current.with({ path: path.posix.dirname(current.path) });
+                    const targetName = segments[index].toLowerCase();
+                    try {
+                        const parentEntries = await vscode.workspace.fs.readDirectory(parentUri);
+                        if (parentEntries.some(([entryName]) => entryName.toLowerCase() === targetName)) {
+                            return false;
+                        }
+                    } catch {
+                        // Parent itself does not exist yet.
+                    }
+                }
+                return true;
+            }
     }
     return true;
 }
@@ -280,13 +297,21 @@ function resolveFolderScanTarget(folderUri: vscode.Uri): ScanTarget | undefined 
     if (!workspaceFolder) {
         return undefined;
     }
+    const relative = relativeUriPathWithinDirectory(folderUri, workspaceFolder.uri);
+    if (relative === null) {
+        return undefined;
+    }
+    const segments = relative.split('/').filter(Boolean);
+    if (segments.some(segment => skippedDirectories.has(segment.toLowerCase()))) {
+        return undefined;
+    }
     const isWorkspaceRoot = key(folderUri) === key(workspaceFolder.uri);
     return {
         directory: folderUri,
         workspaceRoot: workspaceFolder.uri,
         workspaceName: workspaceFolder.name || path.posix.basename(workspaceFolder.uri.path),
         recursive: true,
-        skipHidden: false,
+        skipHidden: isWorkspaceRoot,
         cleanupBoundary: isWorkspaceRoot ? undefined : folderUri,
     };
 }
@@ -319,7 +344,7 @@ async function findMatchingFoldersInWorkspace(
             if ((type & vscode.FileType.SymbolicLink) !== 0 || (type & vscode.FileType.Directory) === 0) {
                 continue;
             }
-            if (skippedDirectories.has(name)) {
+            if (skippedDirectories.has(name.toLowerCase())) {
                 continue;
             }
             const child = vscode.Uri.joinPath(directory, name);
@@ -493,7 +518,7 @@ async function collectCandidateImages(
             }
             const child = vscode.Uri.joinPath(directory, name);
             if ((type & vscode.FileType.Directory) !== 0) {
-                if (!target.recursive || skippedDirectories.has(name)) {
+                if (!target.recursive || skippedDirectories.has(name.toLowerCase())) {
                     continue;
                 }
                 if (target.skipHidden && name.startsWith('.')) {
@@ -673,6 +698,10 @@ export async function findUnusedImages(
                 return { status: 'cancelled' };
             }
             try {
+                const folder = vscode.workspace.getWorkspaceFolder(selectedUri);
+                if (!folder || !await safePath(selectedUri, folder.uri, false)) {
+                    continue;
+                }
                 const stat = await vscode.workspace.fs.stat(selectedUri);
                 if ((stat.type & vscode.FileType.SymbolicLink) !== 0) {
                     continue;

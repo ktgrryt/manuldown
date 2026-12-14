@@ -293,7 +293,11 @@ export function preserveMarkdownSource(html: string, source: string, originalHtm
                     if (output === '' && hasInsertedLeadingBlank && text.length > 0) {
                         output += text;
                     } else if (isTrailing && hasInsertedTrailingBlank && text.length > 0) {
-                        const existingTrailing = output.match(/\n*$/)?.[0].length ?? 0;
+                        let existingEnd = output.length;
+                        while (existingEnd > 0 && output.charCodeAt(existingEnd - 1) === 10) {
+                            existingEnd--;
+                        }
+                        const existingTrailing = output.length - existingEnd;
                         const desiredTrailing = Math.max(2, text.length + 1);
                         if (desiredTrailing > existingTrailing) {
                             output += '\n'.repeat(desiredTrailing - existingTrailing);
@@ -334,8 +338,33 @@ export function preserveMarkdownSource(html: string, source: string, originalHtm
                     restored = leading + restored.replace(/^(?:[ \t]*\n)+/, '');
                 }
                 if (!hasInsertedTrailingBlank) {
-                    const trailing = trailingBlankRetained ? source.match(/\n(?:[ \t]*\n)*$/)?.[0] || '' : '\n';
-                    restored = restored.replace(/\n*$/, '') + trailing;
+                    let trailing = '\n';
+                    if (trailingBlankRetained) {
+                        if (!source.endsWith('\n')) {
+                            trailing = '';
+                        } else {
+                            let idx = source.length - 1;
+                            let start = idx;
+                            while (idx > 0) {
+                                let j = idx - 1;
+                                while (j >= 0 && (source[j] === ' ' || source[j] === '\t')) {
+                                    j--;
+                                }
+                                if (j >= 0 && source[j] === '\n') {
+                                    start = j;
+                                    idx = j;
+                                } else {
+                                    break;
+                                }
+                            }
+                            trailing = source.slice(start);
+                        }
+                    }
+                    let trimmedEnd = restored.length;
+                    while (trimmedEnd > 0 && restored[trimmedEnd - 1] === '\n') {
+                        trimmedEnd--;
+                    }
+                    restored = restored.slice(0, trimmedEnd) + trailing;
                 }
             }
             return restored;

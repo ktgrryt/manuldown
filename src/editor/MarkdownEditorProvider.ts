@@ -2121,10 +2121,21 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     }
 
     private normalizeSaveWhitespace(text: string): string {
-        return text
-            .replace(/\r\n?/g, '\n')
-            .replace(/[ \t]+$/gm, '')
-            .replace(/\n+$/, '');
+        const lines = text.replace(/\r\n?/g, '\n').split('\n');
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            let end = line.length;
+            while (end > 0 && (line.charCodeAt(end - 1) === 32 || line.charCodeAt(end - 1) === 9)) {
+                end--;
+            }
+            if (end !== line.length) {
+                lines[i] = line.slice(0, end);
+            }
+        }
+        while (lines.length > 0 && lines[lines.length - 1] === '') {
+            lines.pop();
+        }
+        return lines.join('\n');
     }
 
     private getFullDocumentRange(document: vscode.TextDocument): vscode.Range {
@@ -2162,7 +2173,31 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     // (for example a string in settings.json) must not enable a security option
     // or reach the inline settings script.
     private getBooleanSetting(key: string, defaultValue: boolean): boolean {
-        const value = vscode.workspace.getConfiguration('manulDown').get<unknown>(key);
+        const config = vscode.workspace.getConfiguration('manulDown');
+        if (key.startsWith('security.') && typeof config.inspect === 'function') {
+            const inspected = config.inspect<unknown>(key) as
+                | {
+                    defaultValue?: unknown;
+                    globalValue?: unknown;
+                    globalLocalValue?: unknown;
+                    globalRemoteValue?: unknown;
+                }
+                | undefined;
+            if (inspected) {
+                for (const candidate of [
+                    inspected.globalValue,
+                    inspected.globalRemoteValue,
+                    inspected.globalLocalValue,
+                    inspected.defaultValue,
+                ]) {
+                    if (typeof candidate === 'boolean') {
+                        return candidate;
+                    }
+                }
+                return defaultValue;
+            }
+        }
+        const value = config.get<unknown>(key);
         return typeof value === 'boolean' ? value : defaultValue;
     }
 

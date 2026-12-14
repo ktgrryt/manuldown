@@ -6,17 +6,29 @@ window.manulPdfReady = (async () => {
     const deadline = (promise, label) => Promise.race([promise, new Promise((_, reject) => {
         setTimeout(() => reject(new Error(`${label} timed out. Please try again.`)), 20000);
     })]);
+    const MAX_EXPORT_EQUATIONS = 500;
+    const MAX_EXPORT_EQUATION_CHARS = 16_384;
+    const MAX_EXPORT_MERMAID_DIAGRAMS = 200;
+    const MAX_EXPORT_MERMAID_CHARS = 50_000;
+    let renderedEquations = 0;
     const formula = (node, tex, displayMode) => {
+        const source = String(tex || '');
+        if (renderedEquations >= MAX_EXPORT_EQUATIONS || source.length > MAX_EXPORT_EQUATION_CHARS) {
+            node.textContent = source;
+            warnings.push('Some formulas were kept as plain text because the export formula limit was exceeded.');
+            return;
+        }
+        renderedEquations++;
         try {
             if (!window.katex || typeof window.katex.renderToString !== 'function') {
                 throw new Error('KaTeX is unavailable');
             }
-            node.innerHTML = window.katex.renderToString(tex, {
+            node.innerHTML = window.katex.renderToString(source, {
                 displayMode, throwOnError: true, trust: false, strict: 'ignore', maxSize: 100, maxExpand: 1000,
             });
         } catch {
-            node.textContent = tex;
-            warnings.push(`Formula could not be rendered: ${tex.slice(0, 80)}`);
+            node.textContent = source;
+            warnings.push(`Formula could not be rendered: ${source.slice(0, 80)}`);
         }
     };
     const hasClassCaseInsensitive = (element, target) =>
@@ -31,6 +43,9 @@ window.manulPdfReady = (async () => {
         if (id) block.setAttribute('data-export-block', id);
         formula(block, code.textContent, true);
         code.parentElement.replaceWith(block);
+    }
+    if (window.Prism) {
+        window.Prism.manual = true;
     }
     if (window.Prism && typeof window.Prism.highlightElement === 'function') {
         const MAX_PRISM_HIGHLIGHT_CHARS = 100_000;
@@ -57,8 +72,16 @@ window.manulPdfReady = (async () => {
     }
     await deadline(document.fonts.ready, 'Font loading');
     if (window.mermaid && typeof window.mermaid.initialize === 'function' && typeof window.mermaid.render === 'function') {
-        window.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true, theme: 'default',
-            fontFamily: window.getComputedStyle(document.body).fontFamily });
+        window.mermaid.initialize({
+            startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true, theme: 'default',
+            secure: [
+                'secure', 'securityLevel', 'startOnLoad', 'maxTextSize',
+                'suppressErrorRendering', 'maxEdges', 'themeCSS',
+                'fontFamily', 'altFontFamily', 'themeVariables',
+                'dompurifyConfig',
+            ],
+            fontFamily: window.getComputedStyle(document.body).fontFamily,
+        });
         let sequence = 0;
         const allocateMermaidId = () => {
             let candidate;
@@ -71,13 +94,20 @@ window.manulPdfReady = (async () => {
             );
             return candidate;
         };
+        let renderedDiagrams = 0;
         for (const code of [...root.querySelectorAll('pre > code')].filter(el => hasClassCaseInsensitive(el, 'language-mermaid'))) {
+            const diagramSource = code.textContent || '';
+            if (renderedDiagrams >= MAX_EXPORT_MERMAID_DIAGRAMS || diagramSource.length > MAX_EXPORT_MERMAID_CHARS) {
+                warnings.push('Some diagrams were kept as plain text because the export diagram limit was exceeded.');
+                continue;
+            }
+            renderedDiagrams++;
             const container = document.createElement('div');
             container.className = 'export-diagram';
             const id = code.parentElement.getAttribute('data-export-block');
             if (id) container.setAttribute('data-export-block', id);
             try {
-                const { svg } = await deadline(window.mermaid.render(allocateMermaidId(), code.textContent), 'Diagram rendering');
+                const { svg } = await deadline(window.mermaid.render(allocateMermaidId(), diagramSource), 'Diagram rendering');
                 // Parse and sanitize in an inert <template> before attaching to the DOM.
                 const template = document.createElement('template');
                 template.innerHTML = typeof svg === 'string' ? svg : '';

@@ -8,7 +8,7 @@ export const MAX_INLINE_TOC_MAX_LEVEL = 6;
 export const markdownTocStart = '<!-- manuldown:toc -->';
 export const markdownTocEnd = '<!-- /manuldown:toc -->';
 
-const MARKDOWN_TOC_OPENING_LINE_PATTERN = /^ {0,3}<!--\s*manuldown:toc(?:\s+([^\r\n]*?))?\s*-->[ \t]*\n/i;
+const MARKDOWN_TOC_OPENING_LINE_PATTERN = /^ {0,3}<!--[\t ]*manuldown:toc(?:[\t ]+([^\r\n]*))?-->[ \t]*\r?$/i;
 
 export function normalizeInlineTocMaxLevel(value: unknown): number {
     if (typeof value === 'number' && Number.isInteger(value) &&
@@ -45,7 +45,15 @@ function parseTocOpeningMaxLevel(rawAttrs: string | undefined): number | null {
 
 /** A generated list has one Markdown link item per line and no literal code. */
 export function parseMarkdownTocBlock(source: string): { raw: string; maxLevel: number } | undefined {
-    const opening = MARKDOWN_TOC_OPENING_LINE_PATTERN.exec(source);
+    const firstNewline = source.indexOf('\n');
+    if (firstNewline < 0) {
+        return undefined;
+    }
+    const firstLine = source.slice(0, firstNewline);
+    if (!firstLine.includes('-->')) {
+        return undefined;
+    }
+    const opening = MARKDOWN_TOC_OPENING_LINE_PATTERN.exec(firstLine);
     if (!opening) {
         return undefined;
     }
@@ -54,12 +62,12 @@ export function parseMarkdownTocBlock(source: string): { raw: string; maxLevel: 
         return undefined;
     }
     const closing = /^ {0,3}<!-- \/manuldown:toc -->[ \t]*(?:\n|$)/gm;
-    closing.lastIndex = opening[0].length;
+    closing.lastIndex = firstNewline + 1;
     const end = closing.exec(source);
     if (!end) {
         return undefined;
     }
-    const lines = source.slice(opening[0].length, end.index)
+    const lines = source.slice(firstNewline + 1, end.index)
         .replace(/MDW_(?:BLOCKQUOTE_EMPTY_LINE|BLANK_LINE)_[A-Za-z0-9]{32}/g, '')
         .replace(/MDW_LIST_INDENT_[A-Za-z0-9]{32}\d+M[0-9a-f]{2}END /g, '')
         .split('\n');
@@ -115,6 +123,49 @@ export function emptyMarkdownTocHtml(maxLevel: number = DEFAULT_INLINE_TOC_MAX_L
     return `<div class="mdw-toc-block" data-mdw-toc="true" contenteditable="false" tabindex="0" role="group" aria-label="Table of contents"${maxLevelAttr}></div>\n`;
 }
 
+const RESERVED_TOC_HEADING_IDS = new Set([
+    'editor',
+    'editor-loading',
+    'editor-sync-warning',
+    'editor-scrollbar-indicator',
+    'editor-scrollbar-thumb',
+    'toc-resizer',
+    'toc-container',
+    'toc-content',
+    'toc-empty',
+    'toolbar-overflow-menu',
+    'manuldown-editor-styles',
+    'side-panel-switcher-menu',
+    'insert-command-list',
+    'link-open-message',
+    'link-workspace-suggestions',
+    'md-image-cleanup-title',
+    'md-image-cleanup-prompt',
+    'pdf-content',
+    'mermaid',
+    'katex',
+    'prism',
+    'pdfjslib',
+    'manuldownmermaidsanitizer',
+    'manulpdfconfig',
+    'manulpdfready',
+    'acquirevscodeapi',
+    'vscode',
+    'exports',
+    'module',
+    'define',
+    'global',
+    'require',
+    'process',
+]);
+
+const RESERVED_TOC_HEADING_ID_PREFIX = /^(?:editor-|toc-|toolbar-|manuldown-|transcript-|backlinks-|side-panel-|link-|md-image-cleanup-|insert-command-)/i;
+
+function isReservedTocHeadingId(id: string): boolean {
+    const lower = id.trim().toLowerCase();
+    return !lower || RESERVED_TOC_HEADING_IDS.has(lower) || RESERVED_TOC_HEADING_ID_PREFIX.test(lower);
+}
+
 function headings(root: any): Array<{ level: number; text: string; id: string }> {
     const used = new Set<string>();
     return Array.from<any>(root.querySelectorAll('h1,h2,h3,h4,h5,h6'))
@@ -122,11 +173,12 @@ function headings(root: any): Array<{ level: number; text: string; id: string }>
         .map((node, index) => {
             // Keep this slug algorithm aligned with MarkdownHeadingSlug.js.
             const raw = String(node.textContent || '');
-            const base = raw.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, '')
+            const slug = raw.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, '')
                 .replace(/\s+/g, '-') || `heading-${index}`;
+            const base = RESERVED_TOC_HEADING_ID_PREFIX.test(slug) ? `heading-${slug}` : slug;
             let id = base;
             let duplicate = 1;
-            while (used.has(id)) {
+            while (used.has(id) || isReservedTocHeadingId(id)) {
                 id = `${base}-${duplicate++}`;
             }
             used.add(id);

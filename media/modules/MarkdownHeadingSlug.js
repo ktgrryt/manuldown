@@ -1,7 +1,7 @@
 // @ts-nocheck
 
 const EXCLUDED_HEADING_CONTAINER_SELECTOR = '[data-mdw-toc="true"], [data-mdw-opaque-source], [data-exclude-from-markdown="true"]';
-const RESERVED_HEADING_UI_IDS = new Set([
+export const RESERVED_EDITOR_UI_IDS = new Set([
     'editor',
     'editor-loading',
     'editor-sync-warning',
@@ -14,16 +14,35 @@ const RESERVED_HEADING_UI_IDS = new Set([
     'toolbar-overflow-menu',
     'manuldown-editor-styles',
     'side-panel-switcher-menu',
+    'insert-command-list',
+    'link-open-message',
+    'link-workspace-suggestions',
+    'md-image-cleanup-title',
+    'md-image-cleanup-prompt',
+    'pdf-content',
     // Prevent DOM named-property lookup on window from shadowing global libraries/APIs.
     'mermaid',
     'katex',
     'prism',
     'pdfjslib',
     'manuldownmermaidsanitizer',
+    'manulpdfconfig',
+    'manulpdfready',
     'acquirevscodeapi',
     'vscode',
+    'exports',
+    'module',
+    'define',
+    'global',
+    'require',
+    'process',
 ]);
-const RESERVED_HEADING_PREFIX = /^(?:editor-|toc-|toolbar-|manuldown-|transcript-|backlinks-|side-panel-)/i;
+export const RESERVED_EDITOR_UI_ID_PREFIX = /^(?:editor-|toc-|toolbar-|manuldown-|transcript-|backlinks-|side-panel-|link-|md-image-cleanup-|insert-command-)/i;
+
+export function isReservedEditorElementId(idValue) {
+    const lower = String(idValue || '').trim().toLowerCase();
+    return !lower || RESERVED_EDITOR_UI_IDS.has(lower) || RESERVED_EDITOR_UI_ID_PREFIX.test(lower);
+}
 
 function isDocumentHeading(heading) {
     if (!heading || !/^H[1-6]$/.test(heading.tagName || '')) return false;
@@ -34,8 +53,7 @@ function isDocumentHeading(heading) {
 }
 
 function isHeadingIdReservedForChrome(heading, slug) {
-    const lower = String(slug || '').toLowerCase();
-    if (!lower || RESERVED_HEADING_UI_IDS.has(lower) || RESERVED_HEADING_PREFIX.test(slug)) {
+    if (isReservedEditorElementId(slug)) {
         return true;
     }
     const ownerDoc = heading?.ownerDocument;

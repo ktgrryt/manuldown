@@ -15,6 +15,7 @@ import {
 } from '../utils/remoteImageSecurity';
 import {
     encodeMarkdownRelativePath,
+    isNativePathSymlinkToNetworkShare,
     isUnsafeFileUri,
     isUriLexicallyWithinDirectory,
     isUriSecurelyWithinDirectory,
@@ -81,6 +82,7 @@ export class MarkdownImageService {
     private static readonly maxLocalImageCacheBytes = 32 * 1024 * 1024;
     private static readonly maxConcurrentLocalImageReads = 4;
     private static readonly maxInFlightLocalImageBytes = 32 * 1024 * 1024;
+    private static readonly maxConcurrentRemoteImageFetches = 4;
     private static readonly maxRemoteImageCacheEntries = 32;
     private static readonly maxRemoteImageCacheBytes = 16 * 1024 * 1024;
     private static readonly remoteImageCacheTtlMs = 5 * 60 * 1000;
@@ -96,6 +98,8 @@ export class MarkdownImageService {
     private remoteImageCache = new Map<string, { expiresAt: number; dataUrl: string; approxBytes: number }>();
     private remoteImageCacheBytes = 0;
     private inFlightRemoteImages = new Map<string, Promise<string | null>>();
+    private activeRemoteImageFetches = 0;
+    private remoteImageFetchWaiters: Array<() => void> = [];
     public pendingImageSavePaths = new Set<string>();
     public imagePickerOpen = false;
 
@@ -284,6 +288,14 @@ export class MarkdownImageService {
                 if ((error as vscode.FileSystemError).code !== 'FileNotFound') {
                     throw error;
                 }
+                const parentDir = directory.with({ path: path.posix.dirname(directory.path) });
+                const targetNameLower = path.posix.basename(directory.path).toLowerCase();
+                if (typeof this.vscodeApi.workspace.fs.readDirectory === 'function') {
+                    const parentEntries = await this.vscodeApi.workspace.fs.readDirectory(parentDir);
+                    if (parentEntries.some(([name]) => name.toLowerCase() === targetNameLower)) {
+                        throw new ImageImportError('The image save directory cannot be a symbolic link or conflicting entry.');
+                    }
+                }
                 await this.vscodeApi.workspace.fs.createDirectory(directory);
             }
         }
@@ -306,7 +318,7 @@ export class MarkdownImageService {
             sequence++;
 
             const imageUri = this.vscodeApi.Uri.joinPath(directory, filename);
-            const reservationKey = imageUri.toString();
+            const reservationKey = imageUri.toString().toLowerCase();
             if (this.pendingImageSavePaths.has(reservationKey)) {
                 continue;
             }
@@ -329,9 +341,10 @@ export class MarkdownImageService {
             }
 
             // Provider stat may report a dangling link as missing. A directory
-            // entry with this name is occupied regardless of its target.
+            // entry with this name (case-insensitively) is occupied regardless of its target.
             const entries = await this.vscodeApi.workspace.fs.readDirectory(directory);
-            if (entries.some(([name]) => name === filename)) {
+            const filenameLower = filename.toLowerCase();
+            if (entries.some(([name]) => name.toLowerCase() === filenameLower)) {
                 continue;
             }
 
@@ -592,7 +605,11 @@ export class MarkdownImageService {
 
     private getDocumentFileName(document: vscode.TextDocument): string {
         const parsed = path.posix.parse(document.uri.path);
-        return parsed.name || 'document';
+        const cleaned = (parsed.name || '').replace(/[\s.]+$/, '').trim();
+        if (!cleaned || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(cleaned.split('.')[0])) {
+            return 'document';
+        }
+        return cleaned;
     }
 
     private getDocumentDirectoryUri(document: vscode.TextDocument): vscode.Uri {
@@ -718,7 +735,11 @@ export class MarkdownImageService {
         if (pending) {
             return pending;
         }
-        const task = (async (): Promise<string | null> => {
+        const task = this.withRemoteImageFetchSlot(async (): Promise<string | null> => {
+            const rechecked = this.getCachedRemoteImage(source);
+            if (rechecked) {
+                return rechecked;
+            }
             const fetched = await this.invokeFetchRemoteImage(source, true);
             const rawMime = fetched.mimeType || this.getImageMimeTypeFromPath(source);
             const normalizedMime = normalizeImageMimeType(rawMime);
@@ -736,7 +757,7 @@ export class MarkdownImageService {
             const dataUrl = `data:${normalizedMime};base64,${Buffer.from(payloadBytes).toString('base64')}`;
             this.setCachedRemoteImage(source, dataUrl);
             return dataUrl;
-        })();
+        });
         this.inFlightRemoteImages.set(source, task);
         try {
             return await task;
@@ -835,25 +856,31 @@ export class MarkdownImageService {
         const rawUrl = typeof sourceUri === 'string'
             ? sourceUri
             : sourceUri.toString(true);
-        let currentUrl: URL;
-        let currentAddresses: string[];
-        try {
-            currentUrl = validateRemoteImageUrl(rawUrl, { httpsOnly });
-            currentAddresses = await assertSafeRemoteImageHost(
-                currentUrl,
-                host => this.invokeResolveRemoteHostAddresses(host)
-            );
-        } catch (error) {
-            throw new ImageImportError(error instanceof Error ? error.message : 'Blocked remote image URL.');
-        }
-
         const controller = new AbortController();
         let timedOut = false;
+        let abortReject: ((error: Error) => void) | null = null;
+        const timeoutAbortPromise = new Promise<never>((_resolve, reject) => {
+            abortReject = reject;
+        });
+        // Prevent unhandled rejection if timeout fires after lookup completes.
+        timeoutAbortPromise.catch(() => {});
         const timeout = setTimeout(() => {
             timedOut = true;
             controller.abort();
+            abortReject?.(new ImageImportError('Timed out while downloading the remote image.'));
         }, MarkdownImageService.remoteImageTimeoutMs);
 
+        const resolveHostWithTimeout = (url: URL): Promise<string[]> =>
+            Promise.race([
+                assertSafeRemoteImageHost(
+                    url,
+                    host => this.invokeResolveRemoteHostAddresses(host)
+                ),
+                timeoutAbortPromise,
+            ]);
+
+        let currentUrl: URL;
+        let currentAddresses: string[];
         let activeResponse: { cancel: () => Promise<void> } | null = null;
         const releaseResponse = async (response: { cancel: () => Promise<void> } | null): Promise<void> => {
             if (!response) {
@@ -866,6 +893,16 @@ export class MarkdownImageService {
         };
 
         try {
+            try {
+                currentUrl = validateRemoteImageUrl(rawUrl, { httpsOnly });
+                currentAddresses = await resolveHostWithTimeout(currentUrl);
+            } catch (error) {
+                if (error instanceof ImageImportError) {
+                    throw error;
+                }
+                throw new ImageImportError(error instanceof Error ? error.message : 'Blocked remote image URL.');
+            }
+
             let response = await this.invokeSendRemoteImageRequest(currentUrl, currentAddresses, controller.signal);
             activeResponse = response;
             for (let redirects = 0; [301, 302, 303, 307, 308].includes(response.status); redirects++) {
@@ -880,12 +917,12 @@ export class MarkdownImageService {
                 let nextAddresses: string[];
                 try {
                     nextUrl = validateRemoteImageUrl(nextRaw, { httpsOnly: hopHttpsOnly });
-                    nextAddresses = await assertSafeRemoteImageHost(
-                        nextUrl,
-                        host => this.invokeResolveRemoteHostAddresses(host)
-                    );
+                    nextAddresses = await resolveHostWithTimeout(nextUrl);
                 } catch (error) {
                     await releaseResponse(response);
+                    if (error instanceof ImageImportError) {
+                        throw error;
+                    }
                     throw new ImageImportError(
                         error instanceof Error ? error.message : 'Blocked remote image redirect.'
                     );
@@ -1024,7 +1061,7 @@ export class MarkdownImageService {
             if (this.vscodeApi.workspace.isTrusted === false) {
                 throw new ImageImportError('Saving images is disabled in an untrusted workspace.');
             }
-            const remoteImage = await this.invokeFetchRemoteImage(raw, true);
+            const remoteImage = await this.withRemoteImageFetchSlot(() => this.invokeFetchRemoteImage(raw, true));
             const mimeType = remoteImage.mimeType || this.getImageMimeTypeFromPath(sourceUri.path);
 
             await this.invokeSaveImageBytes(
@@ -1137,6 +1174,10 @@ export class MarkdownImageService {
             }
 
             const allowFileLinks = this.hooks.getBooleanSetting('security.allowFileLinks', false);
+            if (!this.getStrictImageMimeTypeFromPath(imageUri.path, true)) {
+                this.vscodeApi.window.showErrorMessage('The selected file is not a supported image format.');
+                return;
+            }
             const workspaceFolder = this.vscodeApi.workspace.getWorkspaceFolder(document.uri);
             const allowedRoot = workspaceFolder?.uri ?? this.getDocumentDirectoryUri(document);
             const isInsideWorkspace = await isUriSecurelyWithinDirectory(
@@ -1151,14 +1192,23 @@ export class MarkdownImageService {
                     );
                     return;
                 }
+                if (await isNativePathSymlinkToNetworkShare(imageUri.fsPath)) {
+                    this.vscodeApi.window.showErrorMessage('Opening images from network share paths is blocked.');
+                    return;
+                }
             }
 
-            // Check if file exists
+            // Check if file exists and is a regular file
+            let stat: vscode.FileStat;
             try {
-                await this.vscodeApi.workspace.fs.stat(imageUri);
+                stat = await this.vscodeApi.workspace.fs.stat(imageUri);
             } catch (statError) {
                 console.error('[openImageFile] File does not exist:', imageUri.fsPath);
                 this.vscodeApi.window.showErrorMessage(`Image file not found: ${sanitizeNotificationText(imageUri.fsPath)}`);
+                return;
+            }
+            if ((stat.type & this.vscodeApi.FileType.File) === 0 || (stat.type & this.vscodeApi.FileType.Directory) !== 0) {
+                this.vscodeApi.window.showErrorMessage('The selected path is not an image file.');
                 return;
             }
 
@@ -1171,6 +1221,29 @@ export class MarkdownImageService {
         } catch (error) {
             console.error('[openImageFile] Error opening image file:', error);
             this.vscodeApi.window.showErrorMessage('Failed to open image file.');
+        }
+    }
+
+    private async withRemoteImageFetchSlot<T>(task: () => Promise<T>): Promise<T> {
+        if (this.activeRemoteImageFetches < MarkdownImageService.maxConcurrentRemoteImageFetches) {
+            this.activeRemoteImageFetches++;
+        } else {
+            await new Promise<void>(resolve => {
+                this.remoteImageFetchWaiters.push(resolve);
+            });
+        }
+        try {
+            return await task();
+        } finally {
+            this.activeRemoteImageFetches = Math.max(0, this.activeRemoteImageFetches - 1);
+            if (
+                this.remoteImageFetchWaiters.length > 0 &&
+                this.activeRemoteImageFetches < MarkdownImageService.maxConcurrentRemoteImageFetches
+            ) {
+                const grant = this.remoteImageFetchWaiters.shift()!;
+                this.activeRemoteImageFetches++;
+                grant();
+            }
         }
     }
 
@@ -1234,12 +1307,9 @@ export class MarkdownImageService {
                     if (!sanitized) {
                         return null;
                     }
-                    if (Buffer.compare(sanitized, decoded.bytes) === 0) {
-                        return rawSrc;
-                    }
                     return `data:image/svg+xml;base64,${Buffer.from(sanitized).toString('base64')}`;
                 }
-                return rawSrc;
+                return `data:${decoded.mimeType};base64,${Buffer.from(decoded.bytes).toString('base64')}`;
             }
 
             if (/^https?:\/\//i.test(rawSrc)) {
@@ -1280,12 +1350,15 @@ export class MarkdownImageService {
             if (isUnsafeFileUri(sourceUri)) { return null; }
             let root = this.vscodeApi.workspace.getWorkspaceFolder(document.uri)?.uri || this.getDocumentDirectoryUri(document);
             if (!isUriLexicallyWithinDirectory(sourceUri, root)) {return null;}
+            // Verify non-symlink containment BEFORE calling fs.realpath so a symlink
+            // targeting a remote UNC share is never traversed by the OS.
+            if (!await isUriSecurelyWithinDirectory(sourceUri, root, uri => this.vscodeApi.workspace.fs.stat(uri))) {return null;}
             if (sourceUri.scheme === 'file') {
                 const [sourcePath, rootPath] = await Promise.all([fs.realpath(sourceUri.fsPath), fs.realpath(root.fsPath)]);
                 sourceUri = this.vscodeApi.Uri.file(sourcePath);
                 root = this.vscodeApi.Uri.file(rootPath);
+                if (!isUriLexicallyWithinDirectory(sourceUri, root)) {return null;}
             }
-            if (!await isUriSecurelyWithinDirectory(sourceUri, root, uri => this.vscodeApi.workspace.fs.stat(uri))) {return null;}
             const mime = this.getStrictImageMimeTypeFromPath(sourceUri.path, true);
             if (!mime) {return null;}
             const stat = await this.vscodeApi.workspace.fs.stat(sourceUri);

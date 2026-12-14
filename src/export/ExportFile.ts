@@ -29,7 +29,12 @@ export async function exportDocumentFile(
         }
     }
     if (warnings.length) {
-        const sanitizedWarnings = warnings.map(warning => sanitizeNotificationText(warning, 300)).join(' ');
+        const maxDisplayedWarnings = 20;
+        const displayed = warnings.slice(0, maxDisplayedWarnings).map(warning => sanitizeNotificationText(warning, 300));
+        if (warnings.length > maxDisplayedWarnings) {
+            displayed.push(`And ${warnings.length - maxDisplayedWarnings} more warnings.`);
+        }
+        const sanitizedWarnings = displayed.join(' ');
         void vscode.window.showWarningMessage(`${format} exported. ${sanitizedWarnings}`);
     } else {
         void vscode.window.showInformationMessage(`${format} exported.`);

@@ -237,8 +237,8 @@ const CSS_PRESENTATION_ATTRS = new Set([
     'background', 'background-image',
 ]);
 
-const FORBIDDEN_CSS_TOKEN_PATTERN = /@import\b|url\s*\(|(?:(?:-webkit-)?image-set|image|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i;
-const FORBIDDEN_CSS_FINAL_PATTERN = /@import\b|(?:(?:-webkit-)?image-set|image|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i;
+const FORBIDDEN_CSS_TOKEN_PATTERN = /@import\b|url\s*\(|(?:(?:-webkit-)?image-set|image|cross-fade|src|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i;
+const FORBIDDEN_CSS_FINAL_PATTERN = /@import\b|(?:(?:-webkit-)?image-set|image|cross-fade|src|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:/i;
 
 function hasDisallowedCssUrl(cssText: string): boolean {
     const pattern = /url\s*\(/gi;
@@ -295,7 +295,7 @@ export function sanitizeSvgCss(cssText: string): string {
             const cleaned = String(rawArg || '').trim().replace(/^['"]|['"]$/g, '').trim();
             return SAFE_FRAGMENT_REF.test(cleaned) ? `url(${cleaned})` : 'none';
         });
-        sanitized = replaceCssFunctionCalls(sanitized, /(?:(?:-webkit-)?image-set|image|expression)\s*\(/gi, 'none');
+        sanitized = replaceCssFunctionCalls(sanitized, /(?:(?:-webkit-)?image-set|image|cross-fade|src|expression)\s*\(/gi, 'none');
         sanitized = sanitized
             .replace(/(?:-moz-binding|behavior)\s*:[^;{}]+/gi, ' ')
             .replace(/javascript\s*:/gi, ' ');
@@ -453,6 +453,7 @@ export function sanitizeSvgMarkup(rawSource: string): string | null {
     const idMap = new Map<string, SvgUseNodeRecord>();
     const rootUseRefs: string[] = [];
     let totalStaticNodes = 0;
+    let totalUseRefEdges = 0;
     let styleBuffer: string[] | null = null;
     let skippedDepth = 0;
     let sawRootSvg = false;
@@ -606,28 +607,42 @@ export function sanitizeSvgMarkup(rawSource: string): string | null {
         const allowed = skippedDepth === 0 && ALLOWED_SVG_TAGS.has(tagLower) && !isInsideStyle();
         if (allowed) {
             const serializedAttrs: string[] = [];
+            const seenAttrLower = new Set<string>();
             let elementId: string | null = null;
-            let useHrefTarget: string | null = null;
-            let useXlinkTarget: string | null = null;
+            const useTargets: string[] = [];
             for (const attr of parsed.attrs) {
                 const attrLower = attr.name.toLowerCase();
+                if (seenAttrLower.has(attrLower)) {
+                    return null;
+                }
+                seenAttrLower.add(attrLower);
                 if (!isAllowedAttribute(attrLower)) {
+                    continue;
+                }
+                // Reject non-canonical casing on security-relevant XML attributes
+                // so XML case-sensitivity cannot mask id/href tracking.
+                if (
+                    (attrLower === 'id' && attr.name !== 'id') ||
+                    (attrLower === 'href' && attr.name !== 'href') ||
+                    (attrLower === 'xlink:href' && attr.name !== 'xlink:href')
+                ) {
                     continue;
                 }
                 const sanitizedValue = sanitizeAttributeValue(tagLower, attrLower, attr.value);
                 if (sanitizedValue === null) {
                     continue;
                 }
-                if (attrLower === 'id' && elementId === null && sanitizedValue.trim()) {
-                    elementId = sanitizedValue.trim();
-                } else if (tagLower === 'use' && attrLower === 'href' && sanitizedValue.startsWith('#')) {
-                    useHrefTarget = sanitizedValue.slice(1);
-                } else if (tagLower === 'use' && attrLower === 'xlink:href' && sanitizedValue.startsWith('#')) {
-                    useXlinkTarget = sanitizedValue.slice(1);
+                if (attr.name === 'id' && elementId === null && sanitizedValue.length > 0) {
+                    elementId = sanitizedValue;
+                } else if (tagLower === 'use' && (attr.name === 'href' || attr.name === 'xlink:href') && sanitizedValue.startsWith('#')) {
+                    useTargets.push(sanitizedValue.slice(1));
                 }
                 serializedAttrs.push(` ${attr.name}="${escapeXmlAttr(sanitizedValue)}"`);
             }
             totalStaticNodes++;
+            if (totalStaticNodes > MAX_SVG_EXPANDED_NODES) {
+                return null;
+            }
             for (const frame of openStack) {
                 if (frame.idRecord) {
                     frame.idRecord.staticCount++;
@@ -638,15 +653,23 @@ export function sanitizeSvgMarkup(rawSource: string): string | null {
                 currentIdRecord = { staticCount: 1, useRefs: [] };
                 idMap.set(elementId, currentIdRecord);
             }
-            const resolvedUseTarget = useHrefTarget ?? useXlinkTarget;
-            if (resolvedUseTarget) {
+            for (const resolvedUseTarget of useTargets) {
+                if (++totalUseRefEdges > MAX_SVG_EXPANDED_NODES) {
+                    return null;
+                }
                 rootUseRefs.push(resolvedUseTarget);
                 for (const frame of openStack) {
                     if (frame.idRecord) {
+                        if (++totalUseRefEdges > MAX_SVG_EXPANDED_NODES) {
+                            return null;
+                        }
                         frame.idRecord.useRefs.push(resolvedUseTarget);
                     }
                 }
                 if (currentIdRecord) {
+                    if (++totalUseRefEdges > MAX_SVG_EXPANDED_NODES) {
+                        return null;
+                    }
                     currentIdRecord.useRefs.push(resolvedUseTarget);
                 }
             }

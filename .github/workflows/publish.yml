@@ -40,6 +40,9 @@ jobs:
 
       - run: npm test
 
+      - name: Run browser tests
+        run: npm run test:pdf
+
       - name: Package VSIX
         run: npm run package:vsix -- --out manuldown.vsix
 

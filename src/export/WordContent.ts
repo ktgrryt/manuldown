@@ -11,6 +11,8 @@ type PrismHighlighter = {
 const prismCache = new Map<string, Promise<PrismHighlighter>>();
 const MAX_PRISM_HIGHLIGHT_CHARS = 100_000;
 const MAX_PRISM_HIGHLIGHT_LINE_CHARS = 4096;
+const MAX_WORD_EQUATION_CHARS = 16_384;
+const MAX_WORD_EQUATIONS = 500;
 
 function safeDecodeURIComponent(value: string): string {
     try {
@@ -86,11 +88,38 @@ function prepareAlignment(math: any, preview: any, source: string): void {
     }
 }
 
+const MAX_FALLBACK_LATEX_CHARS = 2048;
+const MAX_FALLBACK_LATEX_BRACE_DEPTH = 16;
+
+function isSafeFallbackLatexForDocx(source: string): boolean {
+    if (source.length > MAX_FALLBACK_LATEX_CHARS) {
+        return false;
+    }
+    let depth = 0;
+    for (let i = 0; i < source.length; i++) {
+        const ch = source[i];
+        if (ch === '\\') {
+            i++;
+            continue;
+        }
+        if (ch === '{') {
+            depth++;
+            if (depth > MAX_FALLBACK_LATEX_BRACE_DEPTH) {
+                return false;
+            }
+        } else if (ch === '}') {
+            depth = Math.max(0, depth - 1);
+        }
+    }
+    return true;
+}
+
 async function prepareEquations(root: any, mediaRoot: string, figures: WordFigure[]): Promise<void> {
     const formulas = Array.from<any>(root.querySelectorAll('[data-mdw-math], pre > code[class~="language-math" i]'));
     if (!formulas.length) { return; }
     const katex: typeof import('katex') = require(path.join(mediaRoot, 'vendor/katex/katex.min.js'));
     const { latexToMath } = await import('docx/math');
+    let renderedEquations = 0;
     for (const formula of formulas) {
         const fenced = formula.tagName === 'CODE';
         const display = fenced || formula.getAttribute('data-mdw-math') === 'display';
@@ -100,6 +129,13 @@ async function prepareEquations(root: any, mediaRoot: string, figures: WordFigur
         const wrapper = root.ownerDocument.createElement('span');
         if (display) { wrapper.className = 'word-display-equation'; }
         (fenced ? formula.parentElement : formula).replaceWith(wrapper);
+        if (renderedEquations >= MAX_WORD_EQUATIONS || source.length > MAX_WORD_EQUATION_CHARS) {
+            // Keep over-budget equations as plain text without data-latex so docx/html
+            // does not pass unbounded TeX into docx/math's synchronous latexToMath().
+            wrapper.textContent = source;
+            continue;
+        }
+        renderedEquations++;
         try {
             wrapper.innerHTML = katex.renderToString(source, {
                 output: display ? 'htmlAndMathml' : 'mathml', displayMode: display, throwOnError: true, trust: false,
@@ -127,13 +163,17 @@ async function prepareEquations(root: any, mediaRoot: string, figures: WordFigur
                 figures.push({ kind: display ? 'display-math' : 'inline-math', source, element: wrapper });
             }
         } catch {
-            // The native parser also accepts some TeX beyond KaTeX. If both fail,
-            // docx/html retains the source and reports the formula through onWarning.
+            // The native parser also accepts some TeX beyond KaTeX. Only forward bounded,
+            // shallowly nested formulas to docx/math; keep large/complex ones as literal text.
             wrapper.textContent = '';
-            const literal = root.ownerDocument.createElement('span');
-            literal.setAttribute('data-latex', source);
-            literal.textContent = source;
-            wrapper.appendChild(literal);
+            if (isSafeFallbackLatexForDocx(source)) {
+                const literal = root.ownerDocument.createElement('span');
+                literal.setAttribute('data-latex', source);
+                literal.textContent = source;
+                wrapper.appendChild(literal);
+            } else {
+                wrapper.textContent = source;
+            }
         }
     }
 }

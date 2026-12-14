@@ -4,6 +4,7 @@ import * as vscode from 'vscode';
 import { closingBracket, collectMarkdownLinkPaths } from '../utils/markdownImagePaths';
 import { runWithConcurrency } from '../utils/concurrency';
 import {
+    checkNativePathNoSymlinksWithinDirectory,
     isUnsafeFileUri,
     isUriLexicallyWithinDirectory,
     isUriSecurelyWithinDirectory,
@@ -211,36 +212,41 @@ function parseInlineLinkTail(text: string, openParen: number): { destination: st
     return { destination: destination.trim(), end: index + 1 };
 }
 
+const maxBacklinkSnippetInputChars = 4096;
+
 function simplifyMarkdownLinksForSnippet(text: string, depth = 0): string {
     if (!text || depth > 4) {
         return text;
     }
+    const bounded = text.length > maxBacklinkSnippetInputChars
+        ? text.slice(0, maxBacklinkSnippetInputChars)
+        : text;
 
     let result = '';
     let index = 0;
 
-    while (index < text.length) {
-        const ch = text[index];
+    while (index < bounded.length) {
+        const ch = bounded[index];
 
         // Preserve inline code spans verbatim.
         if (ch === '`') {
             let ticks = 1;
-            while (index + ticks < text.length && text[index + ticks] === '`') {
+            while (index + ticks < bounded.length && bounded[index + ticks] === '`') {
                 ticks++;
             }
             const fence = '`'.repeat(ticks);
-            let closeAt = text.indexOf(fence, index + ticks);
+            let closeAt = bounded.indexOf(fence, index + ticks);
             while (closeAt !== -1) {
                 const after = closeAt + ticks;
-                const beforeIsTick = closeAt > index + ticks && text[closeAt - 1] === '`';
-                const afterIsTick = after < text.length && text[after] === '`';
+                const beforeIsTick = closeAt > index + ticks && bounded[closeAt - 1] === '`';
+                const afterIsTick = after < bounded.length && bounded[after] === '`';
                 if (!beforeIsTick && !afterIsTick) {
                     break;
                 }
-                closeAt = text.indexOf(fence, closeAt + 1);
+                closeAt = bounded.indexOf(fence, closeAt + 1);
             }
             if (closeAt !== -1) {
-                result += text.slice(index, closeAt + ticks);
+                result += bounded.slice(index, closeAt + ticks);
                 index = closeAt + ticks;
                 continue;
             }
@@ -250,32 +256,32 @@ function simplifyMarkdownLinksForSnippet(text: string, depth = 0): string {
         }
 
         // Preserve escaped characters outside links.
-        if (ch === '\\' && index + 1 < text.length) {
-            result += text.slice(index, index + 2);
+        if (ch === '\\' && index + 1 < bounded.length) {
+            result += bounded.slice(index, index + 2);
             index += 2;
             continue;
         }
 
         // Simplify Markdown links [label](url), reference links [label][ref], and images ![alt](url).
-        if (ch === '[' || (ch === '!' && text[index + 1] === '[')) {
+        if (ch === '[' || (ch === '!' && bounded[index + 1] === '[')) {
             const isImage = ch === '!';
             const bracketStart = isImage ? index + 1 : index;
-            const closing = closingBracket(text, bracketStart);
+            const closing = closingBracket(bounded, bracketStart);
             if (closing !== -1) {
-                const rawLabel = text.slice(bracketStart + 1, closing);
-                if (text[closing + 1] === '(') {
-                    const tail = parseInlineLinkTail(text, closing + 1);
+                const rawLabel = bounded.slice(bracketStart + 1, closing);
+                if (bounded[closing + 1] === '(') {
+                    const tail = parseInlineLinkTail(bounded, closing + 1);
                     if (tail) {
                         const simplifiedLabel = simplifyMarkdownLinksForSnippet(rawLabel, depth + 1).trim();
                         result += simplifiedLabel || (isImage ? '' : tail.destination);
                         index = tail.end;
                         continue;
                     }
-                } else if (text[closing + 1] === '[') {
-                    const refClose = closingBracket(text, closing + 1);
+                } else if (bounded[closing + 1] === '[') {
+                    const refClose = closingBracket(bounded, closing + 1);
                     if (refClose !== -1) {
                         const simplifiedLabel = simplifyMarkdownLinksForSnippet(rawLabel, depth + 1).trim();
-                        const refLabel = text.slice(closing + 2, refClose).trim();
+                        const refLabel = bounded.slice(closing + 2, refClose).trim();
                         result += simplifiedLabel || (isImage ? '' : refLabel);
                         index = refClose + 1;
                         continue;
@@ -286,22 +292,30 @@ function simplifyMarkdownLinksForSnippet(text: string, depth = 0): string {
 
         // Simplify HTML anchor tags <a href="...">label</a> and autolinks <url>.
         if (ch === '<') {
-            const remaining = text.slice(index);
-            const anchorMatch = /^<a\b((?:"[^"]*"|'[^']*'|[^'">])*)>([\s\S]*?)<\/a>/i.exec(remaining);
-            if (anchorMatch) {
-                const attrs = anchorMatch[1] || '';
-                const innerText = anchorMatch[2].replace(/<[^>]+>/g, '').trim();
-                const hrefMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs);
-                const href = (hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? '').trim();
-                result += innerText || href;
-                index += anchorMatch[0].length;
-                continue;
+            const remaining = bounded.slice(index);
+            if (remaining.length >= 3 && (remaining[1] === 'a' || remaining[1] === 'A') && /[\s>]/.test(remaining[2])) {
+                const closeTagAt = remaining.toLowerCase().indexOf('</a>');
+                if (closeTagAt !== -1) {
+                    const anchorMatch = /^<a\b((?:"[^"]*"|'[^']*'|[^'">])*)>([\s\S]*?)<\/a>/i.exec(remaining.slice(0, closeTagAt + 4));
+                    if (anchorMatch) {
+                        const attrs = anchorMatch[1] || '';
+                        const innerText = anchorMatch[2].replace(/<[^>]+>/g, '').trim();
+                        const hrefMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs);
+                        const href = (hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? '').trim();
+                        result += innerText || href;
+                        index += anchorMatch[0].length;
+                        continue;
+                    }
+                }
             }
-            const autolinkMatch = /^<((?:[a-z][a-z0-9+.-]*:|\.{0,2}\/)[^\s<>]+)>/i.exec(remaining);
-            if (autolinkMatch) {
-                result += autolinkMatch[1];
-                index += autolinkMatch[0].length;
-                continue;
+            const autolinkEnd = remaining.indexOf('>');
+            if (autolinkEnd > 1) {
+                const autolinkMatch = /^<((?:[a-z][a-z0-9+.-]*:|\.{0,2}\/)[^\s<>]+)>$/i.exec(remaining.slice(0, autolinkEnd + 1));
+                if (autolinkMatch) {
+                    result += autolinkMatch[1];
+                    index += autolinkMatch[0].length;
+                    continue;
+                }
             }
         }
 
@@ -412,8 +426,27 @@ export async function scanWorkspaceBacklinks(
     targetUri: vscode.Uri,
     options: BacklinkScanOptions = {}
 ): Promise<BacklinkScanResult> {
-    const folders = vscode.workspace.workspaceFolders;
-    if (!folders || folders.length === 0) {
+    const allFolders = vscode.workspace.workspaceFolders;
+    if (!allFolders || allFolders.length === 0) {
+        return {
+            status: 'no-workspace',
+            items: [],
+            totalLinks: 0,
+            urisById: new Map(),
+        };
+    }
+    // In Restricted Mode, confine automatic backlink scanning to the open
+    // document's own workspace folder so an untrusted root cannot inspect
+    // sibling roots in a multi-root workspace.
+    const folders = vscode.workspace.isTrusted === false
+        ? (() => {
+            const ownFolder = typeof vscode.workspace.getWorkspaceFolder === 'function'
+                ? vscode.workspace.getWorkspaceFolder(targetUri)
+                : allFolders.find(folder => isUriLexicallyWithinDirectory(targetUri, folder.uri));
+            return ownFolder ? [ownFolder] : [];
+        })()
+        : allFolders;
+    if (folders.length === 0) {
         return {
             status: 'no-workspace',
             items: [],
@@ -443,15 +476,25 @@ export async function scanWorkspaceBacklinks(
         }
         return pending;
     };
-    const resolveLinkKey = (uri: vscode.Uri): Promise<string> => {
+    const resolveLinkKey = async (uri: vscode.Uri): Promise<string> => {
         const lexical = lexicalUriKey(uri);
         if (
             vscode.workspace.isTrusted === false ||
             uri.scheme !== 'file' ||
-            isUnsafeFileUri(uri) ||
-            !folders.some(folder => isUriLexicallyWithinDirectory(uri, folder.uri))
+            isUnsafeFileUri(uri)
         ) {
-            return Promise.resolve(lexical);
+            return lexical;
+        }
+        const containingFolder = folders.find(folder => isUriLexicallyWithinDirectory(uri, folder.uri));
+        if (!containingFolder) {
+            return lexical;
+        }
+        const segmentCheck = await checkNativePathNoSymlinksWithinDirectory(
+            uri.fsPath,
+            containingFolder.uri.fsPath
+        );
+        if (segmentCheck !== 'safe') {
+            return lexical;
         }
         return resolveKey(uri);
     };
@@ -548,12 +591,13 @@ export async function scanWorkspaceBacklinks(
             if (targetKeys.has(candidateLexicalKey)) {
                 return;
             }
-            const candidateCanonicalKey = await resolveKey(uri);
-            if (targetKeys.has(candidateCanonicalKey)) {
+            // Validate non-symlink workspace containment BEFORE calling fs.realpath
+            // so a symlink pointing to an external share is never traversed.
+            if (!await isUriSecurelyWithinDirectory(uri, folder.uri, readStat)) {
                 return;
             }
-
-            if (!await isUriSecurelyWithinDirectory(uri, folder.uri, readStat)) {
+            const candidateCanonicalKey = await resolveKey(uri);
+            if (targetKeys.has(candidateCanonicalKey)) {
                 return;
             }
 

@@ -154,7 +154,12 @@ export async function findPdfBrowser(configuredPath = ''): Promise<string> {
     ] : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium',
         '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge', '/opt/google/chrome/chrome', '/snap/bin/chromium'];
     for (const candidate of candidates) {
-        if (!path.isAbsolute(candidate) || /^\\\\|^\/\//.test(candidate) || /[\u0000-\u001f\u007f]/.test(candidate)) {
+        if (
+            !path.isAbsolute(candidate) ||
+            /^[\\/]{2}/.test(candidate) ||
+            /[\u0000-\u001f\u007f]/.test(candidate) ||
+            (process.platform === 'win32' && (!/^[a-z]:[\\/]/i.test(candidate) || candidate.slice(2).includes(':')))
+        ) {
             continue;
         }
         try {
@@ -266,7 +271,8 @@ type PooledBrowser = {
 
 const PDF_BROWSER_IDLE_TIMEOUT_MS = 30_000;
 let pooledBrowser: PooledBrowser | null = null;
-let pendingBrowserOpen: { executable: string; promise: Promise<PooledBrowser> } | null = null;
+let pendingBrowserOpen: { executable: string; generation: number; promise: Promise<PooledBrowser> } | null = null;
+let poolGeneration = 0;
 
 function disposePooledEntry(entry: PooledBrowser): Promise<void> {
     if (entry.idleTimer) {
@@ -317,6 +323,7 @@ async function acquirePooledPdfBrowser(executable: string): Promise<PooledBrowse
         }
     }
 
+    const launchGeneration = poolGeneration;
     const openPromise = openPdfBrowser(executable).then(browser => {
         const entry: PooledBrowser = {
             executable,
@@ -324,10 +331,15 @@ async function acquirePooledPdfBrowser(executable: string): Promise<PooledBrowse
             activeCount: 0,
             disposing: false,
         };
+        if (launchGeneration !== poolGeneration) {
+            entry.disposing = true;
+            void browser.dispose().catch(() => {});
+            throw new Error('PDF generation cancelled.');
+        }
         pooledBrowser = entry;
         return entry;
     });
-    const pending = { executable, promise: openPromise };
+    const pending = { executable, generation: launchGeneration, promise: openPromise };
     pendingBrowserOpen = pending;
     try {
         const entry = await openPromise;
@@ -367,11 +379,15 @@ function releasePooledPdfBrowser(entry: PooledBrowser, failed: boolean): void {
 }
 
 export async function disposePdfBrowserPool(): Promise<void> {
+    poolGeneration++;
     const current = pooledBrowser;
     pooledBrowser = null;
-    if (current) {
-        await disposePooledEntry(current);
-    }
+    const pending = pendingBrowserOpen;
+    pendingBrowserOpen = null;
+    await Promise.all([
+        current ? disposePooledEntry(current) : Promise.resolve(),
+        pending ? pending.promise.then(entry => disposePooledEntry(entry), () => {}) : Promise.resolve(),
+    ]);
 }
 
 async function embedCalloutIcons(mediaRoot: string, html: string): Promise<{ html: string; css: string }> {
@@ -437,7 +453,17 @@ async function buildExportPage(
     const nonce = getNonce();
     const config = JSON.stringify({ format, breaks, headingBreaks: layout.headingBreaks, probePrefix,
         width: (width - margin * 2) * 96 / 25.4, height: (height - margin * 2) * 96 / 25.4 }).replace(/</g, '\\u003c');
-    const scripts = [prism, katex, mermaid, mermaidSanitizer, `window.manulPdfConfig=${config};\n${script}`]
+    // Shadow UMD globals (exports/module/define) so DOM clobbering cannot hijack
+    // third-party library initialization, and force Prism manual mode before loading
+    // prism.bundle.js so DOMContentLoaded never triggers Prism.highlightAll().
+    const wrapUmdScript = (source: string): string =>
+        `(function(exports,module,define){\n${source}\n}).call(window,void 0,void 0,void 0);`;
+    const wrappedPrism = prism
+        ? `window.Prism=window.Prism||{};window.Prism.manual=true;\n${wrapUmdScript(prism)}`
+        : '';
+    const wrappedKatex = katex ? wrapUmdScript(katex) : '';
+    const wrappedMermaid = mermaid ? wrapUmdScript(mermaid) : '';
+    const scripts = [wrappedPrism, wrappedKatex, wrappedMermaid, mermaidSanitizer, `window.manulPdfConfig=${config};\n${script}`]
         .filter(Boolean).map(source => `<script nonce="${nonce}">${source.replace(/<\/script/gi, '<\\/script')}</script>`).join('');
     return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -469,9 +495,23 @@ export async function buildHtmlPage(mediaRoot: string, html: string, title: stri
 }
 
 /** Load only the embedded resources and wait for the export's fonts and illustrations. */
-export async function loadPrintPage(cdp: ChromiumConnection, html: string): Promise<{ sessionId: string; targetId: string; warnings: string[] }> {
-    const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+export async function loadPrintPage(cdp: ChromiumConnection, html: string): Promise<{ sessionId: string; targetId: string; browserContextId?: string; warnings: string[] }> {
+    let browserContextId: string | undefined;
     try {
+        const created = await cdp.send('Target.createBrowserContext', { disposeOnDetach: true });
+        if (typeof created?.browserContextId === 'string') {
+            browserContextId = created.browserContextId;
+        }
+    } catch {
+        // Older Chromium builds or minimal mocks may not support ephemeral contexts.
+    }
+    let targetId: string | undefined;
+    try {
+        const createdTarget = await cdp.send(
+            'Target.createTarget',
+            browserContextId ? { url: 'about:blank', browserContextId } : { url: 'about:blank' }
+        );
+        targetId = createdTarget.targetId;
         const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
         await cdp.send('Emulation.setEmulatedMedia', { media: 'print' }, sessionId);
         await cdp.send('Network.enable', {}, sessionId);
@@ -485,9 +525,14 @@ export async function loadPrintPage(cdp: ChromiumConnection, html: string): Prom
             throw new Error(result.exceptionDetails.exception?.description?.split('\n')[0] || 'Print layout failed.');
         }
         if (!Array.isArray(result.result?.value)) { throw new Error('Print content could not be prepared.'); }
-        return { sessionId, targetId, warnings: result.result.value };
+        return { sessionId, targetId: targetId!, browserContextId, warnings: result.result.value };
     } catch (error) {
-        await cdp.send('Target.closeTarget', { targetId }).catch(() => {});
+        if (targetId) {
+            await cdp.send('Target.closeTarget', { targetId }).catch(() => {});
+        }
+        if (browserContextId) {
+            await cdp.send('Target.disposeBrowserContext', { browserContextId }).catch(() => {});
+        }
         throw error;
     }
 }
@@ -503,15 +548,22 @@ export async function renderPdf(options: {
     if (options.signal.aborted) { throw new Error('PDF generation cancelled.'); }
     const pooled = await acquirePooledPdfBrowser(executable);
     let targetId: string | undefined;
+    let browserContextId: string | undefined;
     let browserFailed = false;
     const closeTarget = () => {
-        if (!targetId) { return; }
-        const id = targetId;
-        targetId = undefined;
-        void pooled.browser.connection.send('Target.closeTarget', { targetId: id }).catch(() => {});
+        if (targetId) {
+            const id = targetId;
+            targetId = undefined;
+            void pooled.browser.connection.send('Target.closeTarget', { targetId: id }).catch(() => {});
+        }
+        if (browserContextId) {
+            const ctxId = browserContextId;
+            browserContextId = undefined;
+            void pooled.browser.connection.send('Target.disposeBrowserContext', { browserContextId: ctxId }).catch(() => {});
+        }
     };
     const abort = () => {
-        if (targetId) {
+        if (targetId || browserContextId) {
             closeTarget();
         }
     };
@@ -521,6 +573,7 @@ export async function renderPdf(options: {
         const cdp = pooled.browser.connection;
         const loaded = await loadPrintPage(cdp, html);
         targetId = loaded.targetId;
+        browserContextId = loaded.browserContextId;
         if (options.signal.aborted) { throw new Error('PDF generation cancelled.'); }
         const { data } = await cdp.send('Page.printToPDF', {
             printBackground: true, preferCSSPageSize: true,
@@ -548,6 +601,13 @@ export async function renderPdf(options: {
             const id = targetId;
             targetId = undefined;
             await pooled.browser.connection.send('Target.closeTarget', { targetId: id }).catch(() => {
+                browserFailed = true;
+            });
+        }
+        if (browserContextId) {
+            const ctxId = browserContextId;
+            browserContextId = undefined;
+            await pooled.browser.connection.send('Target.disposeBrowserContext', { browserContextId: ctxId }).catch(() => {
                 browserFailed = true;
             });
         }

@@ -92,21 +92,37 @@ export function matchesFencedCloser(spec: FencedDescriptor, footer: string): boo
         (spec.dialect === 'quarto' || close[1].length >= spec.fence.length);
 }
 
+function trimTrailingTabsAndSpaces(value: string): string {
+    let end = value.length;
+    while (end > 0 && (value.charCodeAt(end - 1) === 32 || value.charCodeAt(end - 1) === 9)) {
+        end--;
+    }
+    return value.slice(0, end);
+}
+
 export function fencedDescriptor(header: string): FencedDescriptor | null {
     if (/[\r\n]/.test(header)) { return null; }
-    const myst = /^( {0,3}(:{3,}|`{3,})[ \t]*\{)([a-z]+)\}(?:[ \t]+(.*?))?[ \t]*$/.exec(header);
-    if (myst) {
-        if (myst[2][0] === '`' && myst[4]?.includes('`')) { return null; }
-        return descriptor(header, 'myst', myst[2], myst[3], myst[1].length, myst[4] || undefined);
+    const myst = /^( {0,3}(:{3,}|`{3,})[ \t]*\{)([a-z]+)\}(.*)$/.exec(header);
+    if (myst && (!myst[4] || myst[4][0] === ' ' || myst[4][0] === '\t')) {
+        const trimmedTitle = myst[4].trim();
+        if (myst[2][0] === '`' && trimmedTitle.includes('`')) { return null; }
+        return descriptor(header, 'myst', myst[2], myst[3], myst[1].length, trimmedTitle || undefined);
     }
-    const gitbook = /^( {0,3}\{%[ \t]+hint[ \t]+)(.*?)[ \t]+%\}[ \t]*$/.exec(header);
-    if (gitbook) {
-        const attrs = readAttributes(gitbook[2]);
-        const styles = attrs?.filter(attr => attr.key === 'style');
-        if (!attrs || styles?.length !== 1 || attrs.some(attr => attr.key !== 'style' &&
-            !(attr.key === 'icon' && /^[\w-]+$/.test(attr.value))) || attrs.length > 2) { return null; }
-        const style = styles[0];
-        return descriptor(header, 'gitbook', '', style.value, gitbook[1].length + style.offset, undefined, attrs.length > 1);
+    const gitbookPrefix = /^( {0,3}\{%[ \t]+hint[ \t]+)/.exec(header);
+    if (gitbookPrefix) {
+        const trimmedRight = trimTrailingTabsAndSpaces(header);
+        if (trimmedRight.endsWith('%}')) {
+            const innerWithSpace = trimmedRight.slice(gitbookPrefix[1].length, -2);
+            const inner = trimTrailingTabsAndSpaces(innerWithSpace);
+            if (innerWithSpace.length > inner.length) {
+                const attrs = readAttributes(inner);
+                const styles = attrs?.filter(attr => attr.key === 'style');
+                if (!attrs || styles?.length !== 1 || attrs.some(attr => attr.key !== 'style' &&
+                    !(attr.key === 'icon' && /^[\w-]+$/.test(attr.value))) || attrs.length > 2) { return null; }
+                const style = styles[0];
+                return descriptor(header, 'gitbook', '', style.value, gitbookPrefix[1].length + style.offset, undefined, attrs.length > 1);
+            }
+        }
     }
     const bareQuarto = /^( {0,3}(:{3,})[ \t]+callout-)([a-z]+)[ \t]*(?::{3,}[ \t]*)?$/.exec(header);
     if (bareQuarto) {

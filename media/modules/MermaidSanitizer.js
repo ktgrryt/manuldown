@@ -64,6 +64,59 @@ const MERMAID_CSS_PRESENTATION_ATTRS = new Set([
 ]);
 
 const SAFE_FRAGMENT_REF = /^#[A-Za-z0-9_.:-]+$/;
+const RESERVED_MERMAID_IDS = new Set([
+    'editor',
+    'editor-loading',
+    'editor-sync-warning',
+    'editor-scrollbar-indicator',
+    'editor-scrollbar-thumb',
+    'toc-resizer',
+    'toc-container',
+    'toc-content',
+    'toc-empty',
+    'toolbar-overflow-menu',
+    'manuldown-editor-styles',
+    'side-panel-switcher-menu',
+    'insert-command-list',
+    'link-open-message',
+    'link-workspace-suggestions',
+    'md-image-cleanup-title',
+    'md-image-cleanup-prompt',
+    'pdf-content',
+    'mermaid',
+    'katex',
+    'prism',
+    'pdfjslib',
+    'manuldownmermaidsanitizer',
+    'manulpdfconfig',
+    'manulpdfready',
+    'acquirevscodeapi',
+    'vscode',
+    'exports',
+    'module',
+    'define',
+    'global',
+    'require',
+    'process',
+]);
+const SAFE_MERMAID_ID = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
+const RESERVED_MERMAID_ID_PREFIX = /^(?:editor-|toc-|toolbar-|manuldown-|transcript-|backlinks-|side-panel-|link-|md-image-cleanup-|insert-command-)/i;
+
+function isReservedMermaidId(idValue) {
+    const lower = String(idValue || '').trim().toLowerCase();
+    return Boolean(lower) && (RESERVED_MERMAID_IDS.has(lower) || RESERVED_MERMAID_ID_PREFIX.test(lower));
+}
+
+function isInsideForeignObject(element) {
+    let current = element?.parentElement || element?.parentNode || null;
+    while (current) {
+        if (String(current.tagName || '').toLowerCase() === 'foreignobject') {
+            return true;
+        }
+        current = current.parentElement || current.parentNode || null;
+    }
+    return false;
+}
 
 function isAllowedMermaidAttribute(lowerName) {
     if (MERMAID_ALLOWED_ATTRS.has(lowerName)) {
@@ -171,7 +224,7 @@ export function sanitizeMermaidCssText(cssText) {
         sanitized = sanitized.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '');
         if (sanitized.includes('\\')) {
             const decoded = decodeMermaidCssEscapes(sanitized);
-            if (/@import\b|url\s*\(|(?:(?:-webkit-)?image-set|image|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:|(?:^|[;{\s])(?:position|z-index|inset(?:-(?:block|inline)(?:-(?:start|end))?)?)\s*:/i.test(decoded)) {
+            if (/@import\b|url\s*\(|(?:(?:-webkit-)?image-set|image|cross-fade|src|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:|(?:^|[;{\s])(?:position|z-index|inset(?:-(?:block|inline)(?:-(?:start|end))?)?)\s*:/i.test(decoded)) {
                 sanitized = decoded;
             }
         }
@@ -183,7 +236,7 @@ export function sanitizeMermaidCssText(cssText) {
             }
             return 'none';
         });
-        sanitized = replaceMermaidCssFunctionCalls(sanitized, /(?:(?:-webkit-)?image-set|image|expression)\s*\(/gi, 'none');
+        sanitized = replaceMermaidCssFunctionCalls(sanitized, /(?:(?:-webkit-)?image-set|image|cross-fade|src|expression)\s*\(/gi, 'none');
         sanitized = sanitized
             .replace(/(?:-moz-binding|behavior)\s*:[^;{}]+/gi, ' ')
             .replace(/(^|[;{\s])(?:position|z-index|inset(?:-(?:block|inline)(?:-(?:start|end))?)?)\s*:[^;{}]*(?:;|$)?/gi, '$1')
@@ -193,8 +246,12 @@ export function sanitizeMermaidCssText(cssText) {
         }
     }
     const finalDecoded = decodeMermaidCssEscapes(sanitized.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, ''));
+    const selectorScanText = finalDecoded.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g, '""');
     if (
-        /@import\b|(?:(?:-webkit-)?image-set|image|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:|(?:^|[;{\s])(?:position|z-index|inset(?:-(?:block|inline)(?:-(?:start|end))?)?)\s*:/i.test(finalDecoded) ||
+        finalDecoded.includes('<') ||
+        sanitized.includes('<') ||
+        /@import\b|(?:(?:-webkit-)?image-set|image|cross-fade|src|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:|(?:^|[;{\s])(?:position|z-index|inset(?:-(?:block|inline)(?:-(?:start|end))?)?)\s*:|:has\s*\(|:root\b/i.test(finalDecoded) ||
+        /(?:^|[;{}])\s*[^{};]*&[^{};]*\{/.test(selectorScanText) ||
         hasDisallowedMermaidCssUrl(finalDecoded)
     ) {
         return '';
@@ -217,7 +274,10 @@ export function sanitizeMermaidDomTree(root, options = {}) {
 
     for (const element of elements) {
         const tagName = String(element.tagName || '').toLowerCase();
-        if (!(includeRoot && element === root) && !MERMAID_ALLOWED_TAGS.has(tagName)) {
+        if (
+            (!(includeRoot && element === root) && !MERMAID_ALLOWED_TAGS.has(tagName)) ||
+            (tagName === 'style' && isInsideForeignObject(element))
+        ) {
             element.remove();
             continue;
         }
@@ -245,18 +305,29 @@ export function sanitizeMermaidDomTree(root, options = {}) {
                 } else {
                     element.removeAttribute(attr.name);
                 }
+            } else if (lower === 'id') {
+                const trimmedId = rawValue.trim();
+                if (idMap) {
+                    const mapped = idMap.get(rawValue);
+                    if (mapped && SAFE_MERMAID_ID.test(mapped) && !isReservedMermaidId(mapped)) {
+                        element.id = mapped;
+                    } else if (!SAFE_MERMAID_ID.test(trimmedId) || isReservedMermaidId(trimmedId)) {
+                        element.removeAttribute(attr.name);
+                    } else if (trimmedId !== rawValue) {
+                        element.setAttribute(attr.name, trimmedId);
+                    }
+                } else if (!SAFE_MERMAID_ID.test(trimmedId) || isReservedMermaidId(trimmedId)) {
+                    element.removeAttribute(attr.name);
+                } else if (trimmedId !== rawValue) {
+                    element.setAttribute(attr.name, trimmedId);
+                }
             } else if (
                 MERMAID_CSS_PRESENTATION_ATTRS.has(lower) ||
                 rawValue.includes('\\') ||
-                /url\s*\(|(?:(?:-webkit-)?image-set|image)\s*\(|javascript\s*:|expression\s*\(/i.test(rawValue)
+                /url\s*\(|(?:(?:-webkit-)?image-set|image|cross-fade|src)\s*\(|javascript\s*:|expression\s*\(/i.test(rawValue)
             ) {
                 const cleanedVal = transformText(sanitizeMermaidCssText(rawValue));
                 element.setAttribute(attr.name, cleanedVal);
-            } else if (idMap && lower === 'id') {
-                const mapped = idMap.get(rawValue);
-                if (mapped) {
-                    element.id = mapped;
-                }
             } else if (idMap && (lower === 'aria-labelledby' || lower === 'aria-describedby')) {
                 element.setAttribute(
                     attr.name,

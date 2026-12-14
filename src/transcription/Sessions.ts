@@ -496,6 +496,15 @@ export async function discardWorkspaceTranscript(filePath: string, boundaryDir: 
     if (!/\.md$/i.test(filePath)) { return false; }
     if (!isNativePathWithinDirectory(filePath, boundaryDir)) { return false; }
 
+    // Walk every ancestor directory beneath boundaryDir with lstat BEFORE calling
+    // lstat/realpath on filePath so an intermediate symlink or NTFS junction
+    // cannot trigger UNC/SMB access or redirect deletion outside the folder.
+    try {
+        await assertSafeSubdirectory(path.dirname(filePath), boundaryDir);
+    } catch {
+        return false;
+    }
+
     let canonicalBoundary: string;
     let canonicalFile: string;
     try {
@@ -513,6 +522,11 @@ export async function discardWorkspaceTranscript(filePath: string, boundaryDir: 
 
     const content = await fs.readFile(filePath, 'utf8');
     if (!parseTranscriptRecord(content, filePath)) { return false; }
+    try {
+        await assertSafeSubdirectory(path.dirname(filePath), boundaryDir);
+    } catch {
+        return false;
+    }
     await fs.rm(filePath, { force: true });
 
     // Clean up empty parent directories up to (but never including) the workspace/document boundary.

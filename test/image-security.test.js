@@ -510,8 +510,10 @@ test('resolveImageSrcForWebview blocks non-image workspace files, encoded scheme
     );
     assert.equal(await f.provider.resolveImageSrcForWebview('%68ttps://example.com/pixel.png', f.document, f.webview), null);
 
-    const svgDataUrl = 'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3Crect%20fill%3D%22%23ff0000%22%2F%3E%3C%2Fsvg%3E';
-    assert.equal(await f.provider.resolveImageSrcForWebview(svgDataUrl, f.document, f.webview), svgDataUrl);
+    const svgMarkup = '<svg xmlns="http://www.w3.org/2000/svg"><rect fill="#ff0000"/></svg>';
+    const svgDataUrl = `data:image/svg+xml,${encodeURIComponent(svgMarkup)}`;
+    const expectedSvgDataUrl = `data:image/svg+xml;base64,${Buffer.from(svgMarkup, 'utf8').toString('base64')}`;
+    assert.equal(await f.provider.resolveImageSrcForWebview(svgDataUrl, f.document, f.webview), expectedSvgDataUrl);
     assert.equal(await f.provider.resolveImageSrcForWebview('./valid.png', f.document, f.webview), dataUrl);
 
     // HTTP remote images stay blocked (matching CSP https: only), and SVG DTD/ENTITY data URLs are rejected.

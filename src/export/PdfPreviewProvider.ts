@@ -120,6 +120,12 @@ export class PdfPreviewProvider implements vscode.Disposable {
     private postState(entry: Preview): void {
         if (entry.disposed || !entry.ready) { return; }
         const session = entry.session;
+        const allWarnings = [...new Set([...(session?.content.warnings || []), ...(session?.pdf?.warnings || []),
+            ...(entry.persistenceError ? [entry.persistenceError] : [])])];
+        const maxPreviewWarnings = 20;
+        const boundedWarnings = allWarnings.length > maxPreviewWarnings
+            ? [...allWarnings.slice(0, maxPreviewWarnings), `And ${allWarnings.length - maxPreviewWarnings} more warnings.`]
+            : allWarnings;
         void entry.panel.webview.postMessage({
             type: 'state', sessionId: entry.sessionId, revision: session?.revision ?? -1,
             documentName: path.basename(entry.document.uri.path),
@@ -130,8 +136,7 @@ export class PdfPreviewProvider implements vscode.Disposable {
             canExport: !!session?.canExport && entry.displayedRevision === session.revision && !entry.busy && !entry.reloading && !entry.saving,
             canUndo: session?.canUndo || false, canRedo: session?.canRedo || false,
             hasAdjustments: session?.hasAdjustments || false,
-            warnings: [...new Set([...(session?.content.warnings || []), ...(session?.pdf?.warnings || []),
-                ...(entry.persistenceError ? [entry.persistenceError] : [])])],
+            warnings: boundedWarnings,
             error: entry.error,
         });
     }

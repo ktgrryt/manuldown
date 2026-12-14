@@ -8,6 +8,43 @@ import { formatFrontMatterPreviewSummary } from './FrontMatterHelper.js';
 import { execEditorCommand, isExecCommandAvailable } from './ExecCommandHelper.js';
 
 const MAX_MERMAID_PNG_PIXELS = 32 * 1024 * 1024;
+const MERMAID_PREVIEW_SHADOW_CSS = `
+:host {
+    display: block;
+}
+svg {
+    max-width: 100%;
+    height: auto;
+    font-family: var(--vscode-font-family);
+    font-size: 13px;
+}
+svg foreignObject {
+    overflow: visible;
+}
+.label {
+    line-height: 1.2;
+    padding: 2px 6px 3px;
+    box-sizing: border-box;
+}
+svg .edgePath path,
+svg .flowchart-link,
+svg .messageLine0,
+svg .messageLine1,
+svg .loopLine,
+svg .noteLine,
+svg .actor-line,
+svg .activation0,
+svg .activation1,
+svg .activation2 {
+    stroke: var(--vscode-editor-foreground) !important;
+}
+svg marker path,
+svg .arrowheadPath,
+svg .arrowhead {
+    fill: var(--vscode-editor-foreground) !important;
+    stroke: var(--vscode-editor-foreground) !important;
+}
+`;
 
 const CODE_BLOCK_TOOLBAR_ICONS = {
     copy: 'copy',
@@ -288,6 +325,12 @@ export class CodeBlockManager {
                 startOnLoad: false,
                 securityLevel: 'strict',
                 suppressErrorRendering: true,
+                secure: [
+                    'secure', 'securityLevel', 'startOnLoad', 'maxTextSize',
+                    'suppressErrorRendering', 'maxEdges', 'themeCSS',
+                    'fontFamily', 'altFontFamily', 'themeVariables',
+                    'dompurifyConfig'
+                ],
                 theme: 'base',
                 themeVariables: this._getMermaidThemeVariables()
             });
@@ -657,7 +700,46 @@ export class CodeBlockManager {
         sanitizeMermaidDomTree(preview);
     }
 
-    _applyMermaidSvg(preview, svg, bindFunctions) {
+    _getMermaidPreviewRenderRoot(preview) {
+        if (!preview) {
+            return null;
+        }
+        if (preview.shadowRoot) {
+            return preview.shadowRoot;
+        }
+        if (typeof preview.attachShadow === 'function') {
+            try {
+                return preview.attachShadow({ mode: 'open' });
+            } catch {
+                // Fall back to light DOM when attachShadow is unavailable.
+            }
+        }
+        return preview;
+    }
+
+    _setMermaidPreviewStatus(preview, message, isError = false) {
+        if (!preview) {
+            return;
+        }
+        preview.classList.toggle('mermaid-error', isError);
+        const ownerDoc = preview.ownerDocument || document;
+        const renderRoot = this._getMermaidPreviewRenderRoot(preview);
+        if (renderRoot && renderRoot !== preview) {
+            const textNode = ownerDoc.createTextNode(String(message || ''));
+            if (typeof renderRoot.replaceChildren === 'function') {
+                renderRoot.replaceChildren(textNode);
+            } else {
+                renderRoot.textContent = '';
+                renderRoot.appendChild(textNode);
+            }
+        } else {
+            preview.textContent = String(message || '');
+        }
+        this.mermaidRenderSeq = (this.mermaidRenderSeq || 0) + 1;
+        preview.setAttribute('data-mermaid-render-seq', String(this.mermaidRenderSeq));
+    }
+
+    _applyMermaidSvg(preview, svg, _bindFunctions) {
         if (!preview) {
             return;
         }
@@ -666,19 +748,35 @@ export class CodeBlockManager {
         const template = ownerDoc.createElement('template');
         template.innerHTML = typeof svg === 'string' ? svg : '';
         this._sanitizeMermaidPreview(template.content);
-        if (typeof preview.replaceChildren === 'function') {
+        const renderRoot = this._getMermaidPreviewRenderRoot(preview);
+        if (renderRoot && renderRoot !== preview) {
+            const styleEl = ownerDoc.createElement('style');
+            styleEl.textContent = MERMAID_PREVIEW_SHADOW_CSS;
+            if (typeof renderRoot.replaceChildren === 'function') {
+                renderRoot.replaceChildren(styleEl, template.content);
+            } else {
+                renderRoot.textContent = '';
+                renderRoot.appendChild(styleEl);
+                renderRoot.appendChild(template.content);
+            }
+        } else if (typeof preview.replaceChildren === 'function') {
             preview.replaceChildren(template.content);
         } else {
             preview.textContent = '';
             preview.appendChild(template.content);
         }
-        if (typeof bindFunctions === 'function') {
-            try {
-                bindFunctions(preview);
-            } catch (error) {
-                console.warn('Mermaid bindFunctions failed:', error);
+        this.mermaidRenderSeq = (this.mermaidRenderSeq || 0) + 1;
+        preview.setAttribute('data-mermaid-render-seq', String(this.mermaidRenderSeq));
+        // Intentionally skip Mermaid bindFunctions(preview): under securityLevel:'strict'
+        // click callbacks are disabled, while Mermaid's setupToolTips mounts a
+        // .mermaidTooltip element on document.body and injects DOMPurify-only HTML on
+        // hover, bypassing MermaidSanitizer.js and #editor containment.
+        if (typeof ownerDoc.querySelectorAll === 'function') {
+            for (const tooltip of Array.from(ownerDoc.querySelectorAll('.mermaidTooltip'))) {
+                if (!this.editor || !this.editor.contains(tooltip)) {
+                    tooltip.remove();
+                }
             }
-            this._sanitizeMermaidPreview(preview);
         }
     }
 
@@ -699,20 +797,18 @@ export class CodeBlockManager {
         if (typeof window === 'undefined' || !window.mermaid) {
             if (this._requestMermaidLibrary()) {
                 const preview = this._ensureMermaidPreview(pre);
-                preview.classList.remove('mermaid-error');
-                preview.textContent = 'Loading Mermaid diagram…';
+                this._setMermaidPreviewStatus(preview, 'Loading Mermaid diagram…', false);
                 return;
             }
             const preview = this._ensureMermaidPreview(pre);
-            preview.classList.add('mermaid-error');
-            preview.textContent = 'Mermaid library is not available.';
+            this._setMermaidPreviewStatus(preview, 'Mermaid library is not available.', true);
             return;
         }
 
         const code = this._getMermaidCode(codeBlock);
         if (code.trim() === '') {
             this._clearMermaidPreview(pre);
-            this._ensureMermaidPreview(pre).textContent = 'No Mermaid diagram to display.';
+            this._setMermaidPreviewStatus(this._ensureMermaidPreview(pre), 'No Mermaid diagram to display.', false);
             return;
         }
 
@@ -739,8 +835,7 @@ export class CodeBlockManager {
         } catch (error) {
             this._cleanupMermaidRenderArtifacts(renderId);
             const preview = this._ensureMermaidPreview(pre);
-            preview.classList.add('mermaid-error');
-            preview.textContent = `Mermaid render error: ${error.message || error}`;
+            this._setMermaidPreviewStatus(preview, `Mermaid render error: ${error.message || error}`, true);
             return;
         }
 
@@ -750,7 +845,8 @@ export class CodeBlockManager {
             }
             const preview = this._ensureMermaidPreview(pre);
             this._applyMermaidSvg(preview, svg, bindFunctions);
-            const sanitizedSvg = preview.querySelector('svg')?.outerHTML || '';
+            const renderRoot = preview.shadowRoot || preview;
+            const sanitizedSvg = renderRoot.querySelector('svg')?.outerHTML || '';
             this.mermaidCache.set(pre, { code, svg: sanitizedSvg });
         };
 
@@ -771,8 +867,7 @@ export class CodeBlockManager {
                     return;
                 }
                 const preview = this._ensureMermaidPreview(pre);
-                preview.classList.add('mermaid-error');
-                preview.textContent = `Mermaid render error: ${error.message || error}`;
+                this._setMermaidPreviewStatus(preview, `Mermaid render error: ${error.message || error}`, true);
             });
         } else if (result && result.svg) {
             this._cleanupMermaidRenderArtifacts(renderId);
@@ -780,8 +875,7 @@ export class CodeBlockManager {
         } else {
             this._cleanupMermaidRenderArtifacts(renderId);
             const preview = this._ensureMermaidPreview(pre);
-            preview.classList.add('mermaid-error');
-            preview.textContent = 'Mermaid render error: unexpected result.';
+            this._setMermaidPreviewStatus(preview, 'Mermaid render error: unexpected result.', true);
         }
     }
 
@@ -1125,6 +1219,9 @@ export class CodeBlockManager {
     }
 
     _handleWindowMessage(event) {
+        if (event && event.source && typeof window !== 'undefined' && event.source !== window && event.source !== window.parent) {
+            return;
+        }
         const message = event && event.data ? event.data : null;
         if (!message || message.type !== 'clipboardWriteResult') {
             return;
@@ -1412,8 +1509,10 @@ export class CodeBlockManager {
                 }
                 
                 // 言語の文法を取得
-                let grammar = prismAvailable ? Prism.languages[language] : null;
-                if (!grammar) {
+                const grammar = prismAvailable && Object.prototype.hasOwnProperty.call(Prism.languages, language)
+                    ? Prism.languages[language]
+                    : null;
+                if (!grammar || typeof grammar !== 'object') {
                     console.warn('Grammar not found for language:', language, 'Available:', prismAvailable ? Object.keys(Prism.languages) : []);
                     this.addCodeBlockControls(pre, language);
                     this._clearMermaidPreview(pre);
@@ -1423,6 +1522,11 @@ export class CodeBlockManager {
                 // プレーンテキストの内容を取得
                 const code = this._getCodeBlockText(block);
                 const trailingNewlines = this._getTrailingNewlineCount(code);
+                if (!this._canSafelyHighlightWithPrism(code)) {
+                    this.addCodeBlockControls(pre, language);
+                    this._clearMermaidPreview(pre);
+                    return;
+                }
                 
                 try {
                     // コードをトークン化
@@ -1455,6 +1559,24 @@ export class CodeBlockManager {
      * 単一のコードブロックをハイライト
      * @param {HTMLElement} codeBlock - ハイライトするコードブロック
      */
+    _canSafelyHighlightWithPrism(code) {
+        const MAX_PRISM_HIGHLIGHT_CHARS = 100_000;
+        const MAX_PRISM_HIGHLIGHT_LINE_CHARS = 4096;
+        if (typeof code !== 'string' || code.length > MAX_PRISM_HIGHLIGHT_CHARS) {
+            return false;
+        }
+        let lineStart = 0;
+        while (lineStart < code.length) {
+            const nextBreak = code.indexOf('\n', lineStart);
+            const lineEnd = nextBreak === -1 ? code.length : nextBreak;
+            if (lineEnd - lineStart > MAX_PRISM_HIGHLIGHT_LINE_CHARS) {
+                return false;
+            }
+            lineStart = lineEnd + 1;
+        }
+        return true;
+    }
+
     highlightSingleCodeBlock(codeBlock) {
         // 言語クラスがない場合はハイライトしない
         const languageMatch = codeBlock.className.match(/language-(\w+)/);
@@ -1523,20 +1645,27 @@ export class CodeBlockManager {
         const trailingNewlines = this._getTrailingNewlineCount(code);
         
         // Prismを使用してコードをトークン化
-        let grammar = Prism.languages[language];
-        if (!grammar) {
+        const grammar = Object.prototype.hasOwnProperty.call(Prism.languages, language)
+            ? Prism.languages[language]
+            : null;
+        if (!grammar || typeof grammar !== 'object' || !this._canSafelyHighlightWithPrism(code)) {
             return;
         }
-        
-        // コードをトークン化
-        const tokens = Prism.tokenize(code, grammar);
-        
-        // ハイライトされたHTMLを構築
-        const html = Prism.Token.stringify(Prism.util.encode(tokens), language);
-        
-        // コードブロックの内容を更新
-        codeBlock.innerHTML = html;
-        this._ensureTrailingNewlines(codeBlock, trailingNewlines);
+
+        try {
+            // コードをトークン化
+            const tokens = Prism.tokenize(code, grammar);
+            
+            // ハイライトされたHTMLを構築
+            const html = Prism.Token.stringify(Prism.util.encode(tokens), language);
+            
+            // コードブロックの内容を更新
+            codeBlock.innerHTML = html;
+            this._ensureTrailingNewlines(codeBlock, trailingNewlines);
+        } catch (error) {
+            console.error('Error highlighting single code block:', error);
+            return;
+        }
         const preBlock = codeBlock.parentElement;
         if (preBlock) {
             this._ensureCodeBlockControlsForPre(preBlock);

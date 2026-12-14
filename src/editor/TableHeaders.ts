@@ -10,7 +10,7 @@ export const DEFAULT_TABLE_HEADERS: Readonly<TableHeaderConfig> = {
     headerCol: false,
 };
 
-const TABLE_HEADER_COMMENT_LINE_PATTERN = /^ {0,3}<!--\s*manuldown:table(?:\s+([\s\S]*?))?\s*-->[ \t]*$/i;
+const TABLE_HEADER_COMMENT_LINE_PATTERN = /^ {0,3}<!--[\t ]*manuldown:table(?:[\t ]+([^\r\n]*))?-->[ \t]*$/i;
 
 /**
  * Parse a single-line ManulDown table header metadata comment:
@@ -18,7 +18,7 @@ const TABLE_HEADER_COMMENT_LINE_PATTERN = /^ {0,3}<!--\s*manuldown:table(?:\s+([
  * Returns null if the line is not a valid table metadata comment.
  */
 export function parseTableHeaderCommentLine(line: string): TableHeaderConfig | null {
-    if (!line || /[\r\n]/.test(line)) {
+    if (!line || /[\r\n]/.test(line) || !line.includes('-->')) {
         return null;
     }
     const match = TABLE_HEADER_COMMENT_LINE_PATTERN.exec(line);

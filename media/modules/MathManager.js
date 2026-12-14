@@ -220,6 +220,10 @@ export class MathManager {
         if (tex.trim() === '') {
             output.classList.add('is-empty');
             output.textContent = displayMode ? 'Empty formula' : 'Math';
+        } else if (tex.length > 16_384) {
+            output.classList.add('is-error');
+            output.textContent = tex;
+            output.title = 'Formula exceeds maximum render length.';
         } else if (!katex) {
             const loading = this.requestLibrary();
             output.classList.add(loading ? 'is-pending' : 'is-error');

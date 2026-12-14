@@ -32,6 +32,11 @@ async function renderFigures(
         .word-figure [data-mdw-math=inline] .katex { font-size: 1em; }
     </style>${figuresHtml}`, '');
     const browser = await openPdfBrowser(executable);
+    const totalDeadlineMs = 120_000;
+    const deadlineAt = Date.now() + totalDeadlineMs;
+    const totalTimer = setTimeout(() => {
+        browser.connection.close();
+    }, totalDeadlineMs);
     try {
         const cdp = browser.connection;
         const { sessionId } = await loadPrintPage(cdp, html);
@@ -62,7 +67,7 @@ async function renderFigures(
         const images: (FigureImage | undefined)[] = [];
         for (const [index, box] of bounds.result.value.entries()) {
             let image: FigureImage | undefined;
-            if (box && box.width > 0 && box.height > 0) {
+            if (Date.now() < deadlineAt && box && box.width > 0 && box.height > 0) {
                 const resolution = figures[index].kind === 'image' ? 2 : 3;
                 const scale = resolution * Math.min(1, width / box.width, height / box.height);
                 try {
@@ -74,7 +79,10 @@ async function renderFigures(
             images.push(image);
         }
         return images;
-    } finally { await browser.dispose(); }
+    } finally {
+        clearTimeout(totalTimer);
+        await browser.dispose();
+    }
 }
 
 const MAX_WORD_FIGURES = 200;

@@ -33,8 +33,17 @@ export function imageMatchesMimeType(bytes: Uint8Array, mime: string): boolean {
             return data.length >= 4 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff;
         case 'image/gif':
             return data.length >= 13 && ['GIF87a', 'GIF89a'].includes(text(0, 6));
-        case 'image/bmp':
-            return data.length >= 26 && text(0, 2) === 'BM';
+        case 'image/bmp': {
+            if (data.length < 26 || text(0, 2) !== 'BM') {
+                return false;
+            }
+            const pixelOffset = data.readUInt32LE(10);
+            const dibHeaderSize = data.readUInt32LE(14);
+            const validDibSizes = new Set([12, 40, 52, 56, 64, 108, 124]);
+            return validDibSizes.has(dibHeaderSize) &&
+                pixelOffset >= 14 + dibHeaderSize &&
+                pixelOffset <= data.length;
+        }
         case 'image/webp':
             return data.length >= 16 && text(0, 4) === 'RIFF' && text(8, 12) === 'WEBP' &&
                 ['VP8 ', 'VP8L', 'VP8X'].includes(text(12, 16));

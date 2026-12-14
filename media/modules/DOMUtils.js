@@ -831,8 +831,14 @@ export class DOMUtils {
             }
         });
 
-        // エディタの内容をクローン
-        const clone = this.editor.cloneNode(true);
+        // エディタの内容を不活性ドキュメントへクローン（img[src] 書換時の不要フェッチ／CSP違反を防止）
+        const ownerDoc = this.editor.ownerDocument;
+        const inertDoc = ownerDoc?.implementation?.createHTMLDocument
+            ? ownerDoc.implementation.createHTMLDocument('')
+            : null;
+        const clone = inertDoc && typeof inertDoc.importNode === 'function'
+            ? inertDoc.importNode(this.editor, true)
+            : this.editor.cloneNode(true);
 
         // Provenance is private to the live Text node, so clipboard/source HTML
         // cannot label user characters as controls. Strip only the one character

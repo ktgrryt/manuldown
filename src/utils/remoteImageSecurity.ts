@@ -136,6 +136,11 @@ export function isPrivateOrReservedIp(ip: string): boolean {
         if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0x0001) {
             return true;
         }
+        // Only allow global unicast IPv6 (2000::/3) minus reserved sub-blocks,
+        // plus public IPv4 addresses embedded in well-known translation prefixes.
+        if ((groups[0] & 0xe000) !== 0x2000) {
+            return true;
+        }
         // 6to4 (2002::/16) embeds IPv4 in groups[1..2]
         if (groups[0] === 0x2002) {
             return isPrivateOrReservedIpv4Octets(
@@ -145,36 +150,30 @@ export function isPrivateOrReservedIp(ip: string): boolean {
                 groups[2] & 0xff
             );
         }
-        // Discard-only (100::/64)
-        if (groups[0] === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) {
-            return true;
-        }
-        // Teredo (2001::/32)
-        if (groups[0] === 0x2001 && groups[1] === 0x0000) {
-            return true;
-        }
-        // Benchmarking (2001:2::/48)
-        if (groups[0] === 0x2001 && groups[1] === 0x0002 && groups[2] === 0x0000) {
-            return true;
-        }
-        // ORCHID (2001:10::/28) and ORCHIDv2 (2001:20::/28)
-        if (groups[0] === 0x2001 && ((groups[1] & 0xfff0) === 0x0010 || (groups[1] & 0xfff0) === 0x0020)) {
-            return true;
-        }
+        // Teredo (2001::/32), Port Control Protocol Anycast (2001:1::/32),
+        // Benchmarking (2001:2::/48), AMT (2001:3::/32), AS112-v6 (2001:4:112::/48),
+        // ORCHID/ORCHIDv2/Drone Remote ID (2001:10::/28, 2001:20::/28, 2001:30::/28),
         // Documentation (2001:db8::/32)
-        if (groups[0] === 0x2001 && groups[1] === 0x0db8) {
-            return true;
+        if (groups[0] === 0x2001) {
+            if (groups[1] === 0x0000 || groups[1] === 0x0001 || groups[1] === 0x0003) {
+                return true;
+            }
+            if (groups[1] === 0x0002 && groups[2] === 0x0000) {
+                return true;
+            }
+            if (groups[1] === 0x0004 && groups[2] === 0x0112) {
+                return true;
+            }
+            const upper12 = groups[1] & 0xfff0;
+            if (upper12 === 0x0010 || upper12 === 0x0020 || upper12 === 0x0030) {
+                return true;
+            }
+            if (groups[1] === 0x0db8) {
+                return true;
+            }
         }
-        // Unique Local Addresses (fc00::/7)
-        if ((groups[0] & 0xfe00) === 0xfc00) {
-            return true;
-        }
-        // Link-local (fe80::/10) and deprecated site-local (fec0::/10)
-        if ((groups[0] & 0xffc0) === 0xfe80 || (groups[0] & 0xffc0) === 0xfec0) {
-            return true;
-        }
-        // Multicast (ff00::/8)
-        if ((groups[0] & 0xff00) === 0xff00) {
+        // Documentation (3fff::/20, RFC 9637)
+        if (groups[0] === 0x3fff && (groups[1] & 0xf000) === 0x0000) {
             return true;
         }
         return false;

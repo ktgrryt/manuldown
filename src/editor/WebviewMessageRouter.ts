@@ -700,6 +700,7 @@ async function handleImageAndCleanupMessage(
             }
             return true;
         case 'cleanupUnusedImagesResponse': {
+            if (!ctx.isActiveCurrentEditor()) { return true; }
             const requestId = typeof message.requestId === 'string' ? message.requestId : '';
             const pending = ctx.pendingImageCleanupRequests.get(requestId);
             if (pending && pending.documentKey === documentKey) {
@@ -723,6 +724,7 @@ async function handleImageAndCleanupMessage(
             return true;
         }
         case 'cleanupUnusedImagesPreview': {
+            if (!ctx.isActiveCurrentEditor()) { return true; }
             const requestId = typeof message.requestId === 'string' ? message.requestId : '';
             const imageId = typeof message.imageId === 'string' ? message.imageId : '';
             const pending = ctx.pendingImageCleanupRequests.get(requestId);
@@ -829,6 +831,7 @@ async function handleUiAndClipboardMessage(
             }
             return true;
         case 'requestCustomSlashCommands':
+            if (!ctx.isActiveCurrentEditor()) { return true; }
             await ctx.postCustomSlashCommands(webviewPanel.webview);
             return true;
         case 'openSettings':

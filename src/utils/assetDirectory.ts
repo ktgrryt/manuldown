@@ -12,6 +12,7 @@ export const DEFAULT_TRANSCRIPTS_DIRECTORY = 'transcripts/${documentName}';
 const UNSAFE_SETTING_PATTERN = /[\u0000-\u001f\u007f]/;
 const SCHEME_OR_DRIVE_PATTERN = /^[a-z][a-z0-9+.-]*:/i;
 const RESERVED_DIRECTORY_SEGMENTS = new Set(['.git', '.hg', '.svn', '.vscode']);
+const WINDOWS_RESERVED_DEVICE_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
 export interface ParsedDirectoryTemplate {
     raw: string;
@@ -26,7 +27,13 @@ export interface ParsedDirectoryTemplate {
 export function sanitizeDocumentFolderName(documentPath: string): string {
     const parsed = path.posix.parse(documentPath.replace(/\\/g, '/')).name;
     const cleaned = parsed.replace(/[\\/]/g, '').replace(/[\s.]+$/, '').trim();
-    if (!cleaned || cleaned === '.' || cleaned === '..' || UNSAFE_SETTING_PATTERN.test(cleaned)) {
+    if (
+        !cleaned ||
+        cleaned === '.' ||
+        cleaned === '..' ||
+        UNSAFE_SETTING_PATTERN.test(cleaned) ||
+        WINDOWS_RESERVED_DEVICE_NAME.test(cleaned.split('.')[0])
+    ) {
         return 'document';
     }
     return cleaned;
@@ -92,8 +99,18 @@ export function parseDirectoryTemplate(
         templateSegments[0] !== '..'
         ? templateSegments[0]
         : undefined;
-    const segments = templateSegments.map(part => part.replace(/\$\{documentName\}/g, documentName));
-    for (const segment of segments) {
+    // Use a replacer callback so "$" metacharacters in documentName (such as $` or $')
+    // are inserted literally rather than interpreted by String.prototype.replace.
+    const segments = templateSegments.map(part => part.replace(/\$\{documentName\}/g, () => documentName));
+    for (let index = 0; index < segments.length; index++) {
+        const segment = segments[index];
+        const wasParentTraversal = templateSegments[index] === '..';
+        if (!segment || segment === '.' || (!wasParentTraversal && segment === '..')) {
+            throw new Error('The configured directory path contains an invalid segment.');
+        }
+        if (segment !== '..' && SCHEME_OR_DRIVE_PATTERN.test(segment)) {
+            throw new Error('The configured directory path contains an invalid segment.');
+        }
         if (segment !== '..' && /[\s.]+$/.test(segment)) {
             throw new Error('The configured directory path cannot end a segment with spaces or dots.');
         }
@@ -103,6 +120,9 @@ export function parseDirectoryTemplate(
             RESERVED_DIRECTORY_SEGMENTS.has(trimmedSegment.toLowerCase())
         ) {
             throw new Error('The configured directory path cannot target a reserved repository or editor metadata folder.');
+        }
+        if (segment !== '..' && WINDOWS_RESERVED_DEVICE_NAME.test(trimmedSegment.split('.')[0])) {
+            throw new Error('The configured directory path contains a reserved device name.');
         }
     }
 

@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { marked, Tokens, Links } from 'marked';
 import { getNonce } from '../utils/getNonce';
+import { sanitizeSvgDataUrl } from '../utils/svgSanitizer';
 import { closingBracket } from '../utils/markdownImagePaths';
 import { MAX_EDITABLE_FOOTNOTE_DEPTH, numberFootnotes, parseFootnoteDefinition } from './Footnotes';
 import { MarkdownSourceBlock } from './MarkdownSource';
@@ -113,6 +114,27 @@ marked.use({
     breaks: true,
     gfm: true,
     pedantic: false,
+    tokenizer: {
+        tag(src: string) {
+            const token = marked.Tokenizer.prototype.tag.call(this, src);
+            // ManulDown renders all raw HTML as read-only opaque source and never
+            // emits unescaped HTML blocks. Keeping inRawBlock disabled prevents
+            // Marked from marking subsequent text tokens as pre-escaped raw HTML.
+            this.lexer.state.inRawBlock = false;
+            if (token && 'inRawBlock' in token) {
+                token.inRawBlock = false;
+            }
+            return token;
+        }
+    },
+    renderer: {
+        text(token: Tokens.Text | Tokens.Escape) {
+            if ('tokens' in token && token.tokens) {
+                return this.parser.parseInline(token.tokens);
+            }
+            return marked.Renderer.prototype.text.call(this, { ...token, escaped: false });
+        }
+    },
     extensions: [
         {
             name: 'nestingSource',
@@ -145,7 +167,12 @@ marked.use({
                             // continuation and adjacent quote constructs that cannot
                             // be represented exactly remain ordinary blockquotes.
                             const quote = (this.lexer as any).tokenizer.blockquote(source) as Tokens.Blockquote | undefined;
-                            if (!quote || quote.raw.replace(/\n+$/, '') !== callout.raw.replace(/\n+$/, '')) {return;}
+                            const stripTrailingLf = (value: string): string => {
+                                let end = value.length;
+                                while (end > 0 && value.charCodeAt(end - 1) === 10) { end--; }
+                                return value.slice(0, end);
+                            };
+                            if (!quote || stripTrailingLf(quote.raw) !== stripTrailingLf(callout.raw)) {return;}
                         }
                         const lexerState = (this.lexer as any).state;
                         const previousTop = lexerState?.top;
@@ -538,7 +565,7 @@ export class MarkdownDocument {
             // Treat "image + hard break + text" as separate paragraphs so caret
             // navigation behaves like a blank line exists between them.
             html = html.replace(
-                /<p>\s*((?:<a\b[^>]*>\s*)?<img\b[^>]*>(?:\s*<\/a>)?)\s*<br\b([^>]*)>\s*([\s\S]*?)\s*<\/p>/gi,
+                /<p>\s*((?:<a\b[^>]*>\s*)?<img\b[^>]*>(?:\s*<\/a>)?)\s*<br\b([^>]*)>\s*([\s\S]*?)<\/p>/gi,
                 (match, imageSegment, breakAttributes, trailingContent) => {
                     if (/\bdata-mdw-soft-break\s*=\s*(["'])true\1/i.test(breakAttributes || '')) {
                         return match;
@@ -618,10 +645,9 @@ export class MarkdownDocument {
             );
 
 
-            // Convert relative image paths to webview URIs
-            if (this.webview) {
-                html = this.convertImagePaths(html);
-            }
+            // Sanitize inline data: image URLs, strip attacker-provided data-md-path,
+            // and (for Webview rendering) defer local image paths via data-md-path.
+            html = this.convertImagePaths(html);
 
             return renderMarkdownTocs(numberFootnotes(this.protectOriginalZeroWidthCharacters(html)));
         } catch (error) {
@@ -955,7 +981,7 @@ export class MarkdownDocument {
         const escapedIndentMarkerPrefix = sourceIndentMarkerPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         // Metadata can lead a loose paragraph or an indented code block. Move
         // it onto LI while keeping the surrounding content and indentation.
-        const itemContentPrefix = '((?:\\s|<p\\b[^>]*>|<\\/p>|<pre\\b[^>]*>|<code\\b[^>]*>|<input\\b[^>]*>\\s*)*)';
+        const itemContentPrefix = '((?:\\s|<p\\b[^>]*>|<\\/p>|<pre\\b[^>]*>|<code\\b[^>]*>|<input\\b[^>]*>)*)';
         return html
             .replace(
                 new RegExp(`(<li\\b[^>]*>)${itemContentPrefix}${escapedWrapperMarker}`, 'gi'),
@@ -2044,29 +2070,23 @@ export class MarkdownDocument {
     }
 
     private convertImagePaths(html: string): string {
-        if (!this.webview) {
+        if (!/<img\b/i.test(html)) {
             return html;
         }
-
         const { createWindow } = require('@mixmark-io/domino');
-        const attributeContainer = createWindow('<div></div>').document.querySelector('div');
+        const root = createWindow(`<div id="mdw-img-root">${html}</div>`).document.getElementById('mdw-img-root');
+        if (!root) {
+            return html;
+        }
         // data-md-path is an internal trust marker added below. Raw Markdown HTML
         // must not be able to provide its own value and influence later imports
-        // or Markdown serialization.
-        // Work one actual IMG tag at a time. A global attribute regex can cross
-        // escaped source text inside an opaque node (for example
-        // "&lt;img ... data-md-path=...&gt;") and truncate that node, and a regex
-        // over raw attributes can match inside quoted values like alt="... data-md-path=x".
-        return html.replace(/<img\b(?:"[^"]*"|'[^']*'|[^'">])*>/gi, (imageTag) => {
-            attributeContainer.innerHTML = imageTag;
-            const imageElement = attributeContainer.firstElementChild;
-            if (!imageElement || imageElement.tagName !== 'IMG' || attributeContainer.childNodes.length !== 1) {
-                return imageTag;
-            }
+        // or Markdown serialization. Use DOM traversal rather than a tag regex so
+        // malformed quoting cannot skip stripping data-md-path.
+        for (const imageElement of Array.from<any>(root.querySelectorAll('img'))) {
             imageElement.removeAttribute('data-md-path');
             const src = imageElement.getAttribute('src');
             if (!src) {
-                return imageElement.outerHTML;
+                continue;
             }
             // Decode URL-encoded src (marked encodes non-ASCII characters like Japanese)
             let decodedSrc = src;
@@ -2076,9 +2096,34 @@ export class MarkdownDocument {
                 // Use original value when decode fails
             }
 
-            // Skip if already an absolute URL or data URI
-            if (/^(?:https?:\/\/|data:)/i.test(decodedSrc)) {
-                return imageElement.outerHTML;
+            // Strip WHATWG-ignored ASCII tabs/newlines before inspecting data: URLs
+            // so whitespace-obfuscated SVG or non-image data: URLs cannot pass through.
+            const normalizedSchemeCheck = decodedSrc.replace(/[\t\r\n]/g, '').trim();
+            if (/^data:/i.test(normalizedSchemeCheck)) {
+                if (/^data:\s*image\/svg\+xml\s*[;,]/i.test(normalizedSchemeCheck)) {
+                    const sanitized = sanitizeSvgDataUrl(src.replace(/[\t\r\n]/g, '').trim(), 20 * 1024 * 1024);
+                    if (sanitized) {
+                        imageElement.setAttribute('src', sanitized);
+                    } else {
+                        imageElement.removeAttribute('src');
+                    }
+                    continue;
+                }
+                if (/^data:\s*image\/(?:png|jpeg|jpg|gif|webp|bmp|avif|x-icon|vnd\.microsoft\.icon)\s*[;,]/i.test(normalizedSchemeCheck)) {
+                    continue;
+                }
+                // Reject non-image or unrecognized data: URLs (e.g. data:text/html).
+                imageElement.removeAttribute('src');
+                continue;
+            }
+
+            // Skip if already an absolute HTTP(S) URL
+            if (/^https?:\/\//i.test(normalizedSchemeCheck)) {
+                continue;
+            }
+
+            if (!this.webview) {
+                continue;
             }
 
             // Never grant a local resource URI during synchronous rendering.
@@ -2086,8 +2131,8 @@ export class MarkdownDocument {
             // canonical location before returning bounded image bytes.
             imageElement.removeAttribute('src');
             imageElement.setAttribute('data-md-path', src);
-            return imageElement.outerHTML;
-        });
+        }
+        return root.innerHTML;
     }
 }
 

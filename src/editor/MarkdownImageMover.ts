@@ -10,6 +10,7 @@ import {
     relativeUriPathWithinDirectory,
 } from '../utils/workspaceLinks';
 import { DEFAULT_IMAGES_DIRECTORY, ResolvedAssetUri, resolveAssetDirectoryUri } from '../utils/assetDirectory';
+import { isSupportedImagePath } from './MarkdownImageCleanup';
 
 type FileMove = { readonly oldUri: vscode.Uri; readonly newUri: vscode.Uri };
 type DocumentMove = {
@@ -206,6 +207,9 @@ export class MarkdownImageMover {
                 }
                 const resolved = resolvePath(move.oldUri, reference.path);
                 if (!resolved || !await this.safePath(resolved.uri, root, false)) {
+                    continue;
+                }
+                if (!isSupportedImagePath(resolved.uri.path)) {
                     continue;
                 }
                 if ((await vscode.workspace.fs.stat(resolved.uri)).type === vscode.FileType.File) {
@@ -410,6 +414,9 @@ export class MarkdownImageMover {
             isUriLexicallyWithinDirectory(directory.uri, uri)))
             .sort((a, b) => b.uri.path.split('/').length - a.uri.path.split('/').length);
         const cleanup = async (): Promise<void> => {
+            if (!vscode.workspace.isTrusted) {
+                return;
+            }
             for (const { uri } of directories) {
                 try {
                     const root = vscode.workspace.getWorkspaceFolder(uri)?.uri;
@@ -497,6 +504,20 @@ export class MarkdownImageMover {
             return true;
         } catch (error) {
             if (this.isMissing(error)) {
+                if (uri.scheme !== 'file') {
+                    // Non-file providers throw FileNotFound on dangling symlinks; inspect
+                    // the parent directory listing so we never overwrite a dangling link.
+                    const parentUri = uri.with({ path: path.posix.dirname(uri.path) });
+                    const targetName = path.posix.basename(uri.path).toLowerCase();
+                    try {
+                        const entries = await vscode.workspace.fs.readDirectory(parentUri);
+                        if (entries.some(([entryName]) => entryName.toLowerCase() === targetName)) {
+                            return true;
+                        }
+                    } catch {
+                        // Parent directory does not exist.
+                    }
+                }
                 return false;
             }
             throw error;
@@ -537,7 +558,22 @@ export class MarkdownImageMover {
                     return false;
                 }
             } catch (error) {
-                return allowMissing && this.isMissing(error);
+                if (!allowMissing || !this.isMissing(error)) {
+                    return false;
+                }
+                if (current.scheme !== 'file') {
+                    const parentUri = current.with({ path: path.posix.dirname(current.path) });
+                    const targetName = segments[index].toLowerCase();
+                    try {
+                        const entries = await vscode.workspace.fs.readDirectory(parentUri);
+                        if (entries.some(([entryName]) => entryName.toLowerCase() === targetName)) {
+                            return false;
+                        }
+                    } catch {
+                        // Parent does not exist yet.
+                    }
+                }
+                return true;
             }
         }
         return true;

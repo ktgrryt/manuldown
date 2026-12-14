@@ -198,7 +198,13 @@ export class MermaidViewer {
         this._syncDiagram();
         this.viewport.focus({ preventScroll: true });
         this.observer = new MutationObserver(() => this._syncDiagram());
-        this.observer.observe(this.editor, { childList: true, subtree: true, characterData: true });
+        this.observer.observe(this.editor, {
+            childList: true,
+            subtree: true,
+            characterData: true,
+            attributes: true,
+            attributeFilter: ['data-mermaid-render-seq', 'class'],
+        });
         this.resizeObserver = new ResizeObserver(() => {
             if (this.fitted) this.fit();
         });
@@ -210,20 +216,44 @@ export class MermaidViewer {
             /(?:^|\s)language-mermaid(?:\s|$)/i.test(pre.querySelector('code')?.className || '');
     }
 
+    _getStageRenderRoot() {
+        if (!this.stage) {
+            return null;
+        }
+        if (this.stage.shadowRoot) {
+            return this.stage.shadowRoot;
+        }
+        if (typeof this.stage.attachShadow === 'function') {
+            try {
+                return this.stage.attachShadow({ mode: 'open' });
+            } catch {
+                // Fall back to light DOM when attachShadow is unavailable.
+            }
+        }
+        return this.stage;
+    }
+
     _syncDiagram() {
         if (!this._isMermaidBlock(this.pre)) {
             this.close();
             return;
         }
         const preview = this.pre.querySelector('.mermaid-preview');
-        const svg = preview?.querySelector('svg');
+        const previewRoot = preview?.shadowRoot || preview;
+        const svg = previewRoot?.querySelector('svg');
         const markup = svg?.outerHTML || '';
+        const statusText = previewRoot?.textContent || preview?.textContent || 'Loading Mermaid diagram…';
         if (markup === this.svgMarkup) {
-            if (!svg) this.status.textContent = preview?.textContent || 'Loading Mermaid diagram…';
+            if (!svg) this.status.textContent = statusText;
             return;
         }
         this.svgMarkup = markup;
-        this.stage.replaceChildren();
+        const stageRoot = this._getStageRenderRoot();
+        if (typeof stageRoot.replaceChildren === 'function') {
+            stageRoot.replaceChildren();
+        } else {
+            stageRoot.textContent = '';
+        }
         this.width = 0;
         this.height = 0;
         this.status.hidden = !!svg;
@@ -231,7 +261,7 @@ export class MermaidViewer {
             button.disabled = !svg;
         });
         if (!svg) {
-            this.status.textContent = preview?.textContent || 'Loading Mermaid diagram…';
+            this.status.textContent = statusText;
             this.scaleLabel.textContent = '—';
             return;
         }
@@ -261,7 +291,23 @@ export class MermaidViewer {
         clone.style.width = `${this.width}px`;
         clone.style.height = `${this.height}px`;
         clone.style.maxWidth = 'none';
-        this.stage.appendChild(clone);
+        if (stageRoot !== this.stage) {
+            const styleEl = document.createElement('style');
+            styleEl.textContent = `
+                svg { display: block; overflow: visible; font-family: var(--vscode-font-family); font-size: 13px; }
+                foreignObject { overflow: visible; }
+                .label { line-height: 1.2; padding: 2px 6px 3px; box-sizing: border-box; }
+            `;
+            if (typeof stageRoot.replaceChildren === 'function') {
+                stageRoot.replaceChildren(styleEl, clone);
+            } else {
+                stageRoot.textContent = '';
+                stageRoot.appendChild(styleEl);
+                stageRoot.appendChild(clone);
+            }
+        } else {
+            this.stage.appendChild(clone);
+        }
         this.fit();
     }
 

@@ -500,6 +500,7 @@ async function showPdf(message) {
 }
 
 window.addEventListener('message', event => {
+    if (event.source && event.source !== window && event.source !== window.parent) return;
     if (event.data?.type === 'state') showState(event.data);
     if (event.data?.type === 'pdf') void showPdf(event.data);
 });

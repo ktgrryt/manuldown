@@ -15,6 +15,14 @@ export function decodeFootnoteLabel(key: string | null): string | null {
     }
 }
 
+function trimTrailingNewlines(value: string): string {
+    let end = value.length;
+    while (end > 0 && value.charCodeAt(end - 1) === 10) {
+        end--;
+    }
+    return end === value.length ? value : value.slice(0, end);
+}
+
 export function parseFootnoteDefinition(source: string): { label: string; content: string } | null {
     const match = source.match(/^ {0,3}\[\^([^\[\]\s\\]+)\]:[ \t]*(.*)(?:\r?\n|$)/);
     if (!match) {
@@ -23,12 +31,12 @@ export function parseFootnoteDefinition(source: string): { label: string; conten
     const continuation = source.slice(match[0].length).replace(/^(?: {4}|\t)/gm, '');
     return {
         label: match[1],
-        content: `${match[2]}\n${continuation}`.replace(/\n+$/, '')
+        content: trimTrailingNewlines(`${match[2]}\n${continuation}`)
     };
 }
 
 export function serializeFootnoteDefinition(label: string, content: string): string {
-    const lines = content.replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n');
+    const lines = trimTrailingNewlines(content.replace(/\r\n?/g, '\n')).split('\n');
     return `[^${label}]: ${lines[0]}\n` + lines.slice(1)
         .map(line => line === '' ? '\n' : `    ${line}\n`).join('');
 }

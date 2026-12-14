@@ -78,6 +78,7 @@ export async function createZipArchive(entries: readonly ZipEntry[]): Promise<Bu
 
     const defaultTime = new Date();
     const prepared: PreparedZipEntry[] = [];
+    const seenEntryNames = new Set<string>();
     let currentOffset = 0;
 
     for (const entry of entries) {
@@ -85,6 +86,25 @@ export async function createZipArchive(entries: readonly ZipEntry[]): Promise<Bu
         if (nameBytes.length === 0 || nameBytes.length > 0xffff) {
             throw new RangeError(`Invalid ZIP entry name length: ${nameBytes.length}`);
         }
+        if (
+            entry.name.includes('\u0000') ||
+            entry.name.includes('\\') ||
+            entry.name.startsWith('/') ||
+            /^[a-z]:/i.test(entry.name) ||
+            entry.name.split('/').some(segment =>
+                !segment ||
+                segment === '.' ||
+                segment === '..' ||
+                /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(segment.split('.')[0])
+            )
+        ) {
+            throw new RangeError(`Unsafe ZIP entry name: "${entry.name}"`);
+        }
+        const normalizedKey = entry.name.toLowerCase();
+        if (seenEntryNames.has(normalizedKey)) {
+            throw new RangeError(`Duplicate ZIP entry name: "${entry.name}"`);
+        }
+        seenEntryNames.add(normalizedKey);
 
         const uncompressedSize = entry.data.byteLength;
         if (uncompressedSize > maxZip32Size) {

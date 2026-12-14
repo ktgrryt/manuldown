@@ -289,6 +289,124 @@ export function isNativePathWithinDirectory(candidatePath: string, directoryPath
     );
 }
 
+export type NativePathSymlinkCheckResult = 'safe' | 'symlink' | 'missing' | 'outside';
+
+const NETWORK_SHARE_TARGET_PATTERN = /^(?:[\\/]{2}|\\\?\?(?:\\Global)?\\UNC\\|\\\\[.?]\\UNC\\|\\Global\?\?\\UNC\\|\\Device\\(?:Mup|LanmanRedirector|WebDavRedirector|RdpDr|Hgfs)\\)/i;
+const WINDOWS_LOCAL_DEVICE_PREFIX = /^(?:\\\\[.?]\\|\\\?\?\\)(?=[A-Za-z]:[\\/])/;
+
+/**
+ * Inspect `candidatePath` and its ancestor components using `fs.lstat` / `fs.readlink`
+ * (never letting the OS follow symlinks) to detect any direct or chained symbolic
+ * link targeting a UNC/network share or Windows network redirector device.
+ */
+export async function isNativePathSymlinkToNetworkShare(candidatePath: string): Promise<boolean> {
+    if (!candidatePath || NETWORK_SHARE_TARGET_PATTERN.test(candidatePath)) {
+        return true;
+    }
+    const maxHops = 40;
+    let hops = 0;
+    let pendingPath = path.resolve(candidatePath);
+    const visited = new Set<string>();
+
+    while (true) {
+        if (NETWORK_SHARE_TARGET_PATTERN.test(pendingPath)) {
+            return true;
+        }
+        const resolved = path.resolve(pendingPath);
+        if (visited.has(resolved)) {
+            return true;
+        }
+        visited.add(resolved);
+
+        const parsedRoot = path.parse(resolved).root;
+        const relative = path.relative(parsedRoot, resolved);
+        const segments = relative ? relative.split(path.sep).filter(Boolean) : [];
+        if (segments.length > 256) {
+            return true;
+        }
+
+        let current = parsedRoot;
+        let followedHop = false;
+        for (let i = 0; i < segments.length; i++) {
+            current = path.join(current, segments[i]);
+            let stat;
+            try {
+                stat = await fs.lstat(current);
+            } catch {
+                return false;
+            }
+            if (stat.isSymbolicLink()) {
+                let target: string;
+                try {
+                    target = await fs.readlink(current);
+                } catch {
+                    return true;
+                }
+                if (!target || NETWORK_SHARE_TARGET_PATTERN.test(target)) {
+                    return true;
+                }
+                if (++hops > maxHops) {
+                    return true;
+                }
+                const normalizedTarget = target.replace(WINDOWS_LOCAL_DEVICE_PREFIX, '');
+                if (NETWORK_SHARE_TARGET_PATTERN.test(normalizedTarget)) {
+                    return true;
+                }
+                const resolvedTarget = path.isAbsolute(normalizedTarget)
+                    ? normalizedTarget
+                    : path.resolve(path.dirname(current), normalizedTarget);
+                const remaining = segments.slice(i + 1);
+                pendingPath = remaining.length > 0
+                    ? path.join(resolvedTarget, ...remaining)
+                    : resolvedTarget;
+                followedHop = true;
+                break;
+            }
+        }
+        if (!followedHop) {
+            return false;
+        }
+    }
+}
+
+/**
+ * Walk every path component strictly beneath `directoryPath` using `fs.lstat`
+ * so symbolic links (including Windows UNC reparse points) are rejected before
+ * any symlink-following `fs.realpath` or `fs.stat` call can traverse them.
+ */
+export async function checkNativePathNoSymlinksWithinDirectory(
+    candidatePath: string,
+    directoryPath: string
+): Promise<NativePathSymlinkCheckResult> {
+    const resolvedDirectory = path.resolve(directoryPath);
+    const resolvedCandidate = path.resolve(candidatePath);
+    if (!isNativePathWithinDirectory(resolvedCandidate, resolvedDirectory)) {
+        return 'outside';
+    }
+    const relativePath = path.relative(resolvedDirectory, resolvedCandidate);
+    const segments = relativePath ? relativePath.split(path.sep).filter(Boolean) : [];
+    if (segments.length > 256) {
+        return 'outside';
+    }
+    let current = resolvedDirectory;
+    for (const segment of segments) {
+        current = path.join(current, segment);
+        try {
+            const stat = await fs.lstat(current);
+            if (stat.isSymbolicLink()) {
+                return 'symlink';
+            }
+        } catch (error) {
+            const code = (error as NodeJS.ErrnoException)?.code;
+            if (code === 'ENOENT' || code === 'ENOTDIR') {
+                return 'missing';
+            }
+            return 'outside';
+        }
+    }
+    return 'safe';
+}
+
 export async function isUriSecurelyWithinDirectory(
     candidate: Uri,
     directory: Uri,
@@ -336,6 +454,10 @@ export async function isUriSecurelyWithinDirectory(
         }
     }
     try {
+        const segmentCheck = await checkNativePathNoSymlinksWithinDirectory(candidate.fsPath, directory.fsPath);
+        if (segmentCheck !== 'safe') {
+            return false;
+        }
         const [canonicalCandidate, canonicalDirectory] = await Promise.all([
             fs.realpath(candidate.fsPath),
             fs.realpath(directory.fsPath),

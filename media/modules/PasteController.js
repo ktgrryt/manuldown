@@ -1688,7 +1688,8 @@ export function createPasteController(deps) {
         }
 
         const container = createSanitizedContainerFromHtml(rawHtml, {
-            allowLocalImageResolution: false
+            allowLocalImageResolution: false,
+            deferImageResolution: true
         });
         container.querySelectorAll('[data-exclude-from-markdown="true"]').forEach((node) => node.remove());
         if (!restoreInternalClipboardImagePaths(
@@ -2403,7 +2404,8 @@ export function createPasteController(deps) {
     const internalHtmlIsListlessPlainText = (rawHtml) => {
         if (typeof rawHtml !== 'string' || rawHtml.trim() === '') return false;
         const container = createSanitizedContainerFromHtml(rawHtml, {
-            allowLocalImageResolution: false
+            allowLocalImageResolution: false,
+            deferImageResolution: true
         });
         container.querySelectorAll('[data-exclude-from-markdown="true"]').forEach((node) => node.remove());
         const semanticSelector = [

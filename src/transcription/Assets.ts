@@ -78,7 +78,14 @@ async function collectRuntimeEntries(
             throw new Error('Runtime directory contains an invalid path.');
         }
         if (entry.isSymbolicLink()) {
-            // Allow only internal framework symlinks that resolve inside the runtime root.
+            if (process.platform === 'win32') {
+                throw new Error('Runtime directory contains an unsafe symbolic link.');
+            }
+            const rawTarget = await fs.readlink(fullPath);
+            if (!rawTarget || path.isAbsolute(rawTarget) || rawTarget.startsWith('\\\\') || rawTarget.startsWith('//')) {
+                throw new Error('Runtime directory contains an unsafe symbolic link.');
+            }
+            // Allow only internal relative framework symlinks that resolve inside the runtime root.
             const realTarget = await fs.realpath(fullPath);
             const relTarget = path.relative(realRoot, realTarget);
             if (!relTarget || relTarget === '..' || relTarget.startsWith(`..${path.sep}`) || path.isAbsolute(relTarget)) {
@@ -295,13 +302,35 @@ export class Assets {
     modelPath(name: Model) { return path.join(this.root, 'models', 'ggml-' + name + '.bin'); }
     async model(name: Model, signal: AbortSignal, report: (message: string) => void) {
         const file = this.modelPath(name);
-        if (await exists(file)) {
+        const modelsDir = path.dirname(file);
+        try {
+            const dirStat = await fs.lstat(modelsDir);
+            if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+                throw new Error(`Invalid ${name} model. Delete the cached model in the ManulDown transcription settings and download it again.`);
+            }
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+                throw error;
+            }
+        }
+        let stat: import('fs').Stats | null = null;
+        try {
+            stat = await fs.lstat(file);
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+                throw error;
+            }
+        }
+        if (stat) {
+            if (stat.isSymbolicLink() || !stat.isFile() || stat.size !== models[name].size) {
+                throw new Error(`Invalid ${name} model. Delete the cached model in the ManulDown transcription settings and download it again.`);
+            }
             const hash = createHash('sha256');
             for await (const bytes of createReadStream(file, { signal })) { hash.update(bytes); }
             if (hash.digest('hex') !== models[name].hash) { throw new Error(`Invalid ${name} model. Delete the cached model in the ManulDown transcription settings and download it again.`); }
             return file;
         }
-        await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+        await fs.mkdir(modelsDir, { recursive: true, mode: 0o700 });
         await download(`https://huggingface.co/ggerganov/whisper.cpp/resolve/${revision}/ggml-${name}.bin`, file,
             models[name].hash, models[name].size, signal, bytes => report(`${name} · ${Math.floor(bytes * 100 / models[name].size)}%`));
         return file;
@@ -324,7 +353,9 @@ export class Assets {
                 const stored = await this.digestStore.get(digestKey);
                 return { available: true, hash: typeof stored === 'string' ? stored : undefined };
             } catch {
-                return { available: false };
+                // Fail closed when a configured digest store cannot be read so an
+                // unanchored on-disk manifest is never trusted blindly.
+                return { available: true, hash: undefined };
             }
         };
         const verifyCachedRuntime = async (targetDir: string): Promise<boolean> => {

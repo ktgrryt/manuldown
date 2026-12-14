@@ -10,6 +10,9 @@ import { exportDocumentFile } from './ExportFile';
 
 const maxExportImageBytes = 20 * 1024 * 1024;
 const maxTotalZipImageBytes = 200 * 1024 * 1024;
+const maxTotalZipImages = 500;
+const maxZipImageLookups = 1000;
+const maxZipWarnings = 20;
 const maxStemLength = 120;
 
 const precompressedImageMimes = new Set([
@@ -181,13 +184,31 @@ export async function buildMarkdownZip(
 ): Promise<{ bytes: Buffer; warnings: string[] }> {
     const markdownEntryName = sanitizeMarkdownEntryName(sourceUri);
     const usedEntryKeys = new Set<string>([markdownEntryName.toLowerCase()]);
-    const warnings = new Set<string>();
+    const warningSet = new Set<string>();
+    let suppressedWarnings = 0;
+    const addWarning = (message: string): void => {
+        if (warningSet.has(message)) {
+            return;
+        }
+        if (warningSet.size < maxZipWarnings) {
+            warningSet.add(message);
+        } else {
+            suppressedWarnings++;
+        }
+    };
     const bundledImages = new Map<string, BundledImage | null>();
     let totalImageBytes = 0;
+    let bundledImageCount = 0;
 
     for (const reference of collectMarkdownImagePaths(source)) {
         const parsed = parseImageReference(reference.path);
         if (!parsed || bundledImages.has(parsed.dedupeKey)) {
+            continue;
+        }
+
+        if (bundledImageCount >= maxTotalZipImages || bundledImages.size >= maxZipImageLookups) {
+            bundledImages.set(parsed.dedupeKey, null);
+            addWarning('Some images were skipped because the ZIP image limit was exceeded.');
             continue;
         }
 
@@ -200,14 +221,14 @@ export async function buildMarkdownZip(
 
         if (!resolved || !/^data:image\/[a-z0-9.+-]+[;,]/i.test(resolved)) {
             bundledImages.set(parsed.dedupeKey, null);
-            warnings.add(`Image unavailable or blocked: ${sanitizeNotificationText(parsed.raw, 160)}`);
+            addWarning(`Image unavailable or blocked: ${sanitizeNotificationText(parsed.raw, 160)}`);
             continue;
         }
 
         const decoded = decodeImageDataUrl(resolved, '', maxExportImageBytes);
         if ('error' in decoded) {
             bundledImages.set(parsed.dedupeKey, null);
-            warnings.add(`Image unavailable or blocked: ${sanitizeNotificationText(parsed.raw, 160)}`);
+            addWarning(`Image unavailable or blocked: ${sanitizeNotificationText(parsed.raw, 160)}`);
             continue;
         }
 
@@ -220,7 +241,7 @@ export async function buildMarkdownZip(
             const sanitized = sanitizeSvgBytes(imageBytes);
             if (!sanitized) {
                 bundledImages.set(parsed.dedupeKey, null);
-                warnings.add(`Image unavailable or blocked: ${sanitizeNotificationText(parsed.raw, 160)}`);
+                addWarning(`Image unavailable or blocked: ${sanitizeNotificationText(parsed.raw, 160)}`);
                 continue;
             }
             imageBytes = sanitized;
@@ -228,11 +249,12 @@ export async function buildMarkdownZip(
 
         if (totalImageBytes + imageBytes.byteLength > maxTotalZipImageBytes) {
             bundledImages.set(parsed.dedupeKey, null);
-            warnings.add(`Image skipped because the ZIP image size limit was exceeded: ${sanitizeNotificationText(parsed.raw, 160)}`);
+            addWarning(`Image skipped because the ZIP image size limit was exceeded: ${sanitizeNotificationText(parsed.raw, 160)}`);
             continue;
         }
 
         totalImageBytes += imageBytes.byteLength;
+        bundledImageCount++;
         const entryPath = allocateImageEntryPath(parsed.candidateName, decoded.mimeType, usedEntryKeys);
         bundledImages.set(parsed.dedupeKey, {
             entryPath,
@@ -274,9 +296,13 @@ export async function buildMarkdownZip(
     }
 
     const bytes = await createZipArchive(entries);
+    const warnings = [...warningSet];
+    if (suppressedWarnings > 0) {
+        warnings.push(`And ${suppressedWarnings} more image warnings.`);
+    }
     return {
         bytes,
-        warnings: [...warnings],
+        warnings,
     };
 }
 

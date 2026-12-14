@@ -145,9 +145,36 @@ export class TranscriptionController {
     refresh(docs: Iterable<string>) {
         for (const doc of docs) { this.snapshot(doc); }
     }
+    private readApplicationSetting(section: string, key: string): unknown {
+        const config = vscode.workspace.getConfiguration(section);
+        if (typeof config.inspect === 'function') {
+            const inspected = config.inspect<unknown>(key) as
+                | {
+                    defaultValue?: unknown;
+                    globalValue?: unknown;
+                    globalLocalValue?: unknown;
+                    globalRemoteValue?: unknown;
+                }
+                | undefined;
+            if (inspected) {
+                for (const candidate of [
+                    inspected.globalValue,
+                    inspected.globalRemoteValue,
+                    inspected.globalLocalValue,
+                    inspected.defaultValue,
+                ]) {
+                    if (candidate !== undefined) {
+                        return candidate;
+                    }
+                }
+                return undefined;
+            }
+        }
+        return config.get<unknown>(key);
+    }
     private get model(): Model {
-        const model = vscode.workspace.getConfiguration('manulDown.transcription').get<Model>('model', 'base');
-        return Object.prototype.hasOwnProperty.call(models, model) ? model : 'base';
+        const raw = this.readApplicationSetting('manulDown.transcription', 'model');
+        return typeof raw === 'string' && Object.prototype.hasOwnProperty.call(models, raw) ? raw as Model : 'base';
     }
     private get autoSave(): boolean {
         return vscode.workspace.getConfiguration('manulDown.transcription').get<boolean>('autoSave', true) !== false;
@@ -159,10 +186,11 @@ export class TranscriptionController {
         return resolveDateFormat(vscode.workspace.getConfiguration('manulDown').get<unknown>('dateFormat'));
     }
     private get showRecordingNotice(): boolean {
-        return vscode.workspace.getConfiguration('manulDown.security').get<boolean>('showRecordingNotice', true) !== false;
+        const raw = this.readApplicationSetting('manulDown.security', 'showRecordingNotice');
+        return typeof raw === 'boolean' ? raw : true;
     }
     private get reminderIntervalMs(): number {
-        const raw = vscode.workspace.getConfiguration('manulDown.transcription').get<unknown>('reminderMinutes', DEFAULT_REMINDER_MINUTES);
+        const raw = this.readApplicationSetting('manulDown.transcription', 'reminderMinutes');
         if (typeof raw !== 'number' || !Number.isFinite(raw)) {
             return DEFAULT_REMINDER_MINUTES * 60_000;
         }
@@ -332,7 +360,7 @@ export class TranscriptionController {
                 await this.store.discard(session);
                 return;
             } catch (error) {
-                const message = error instanceof Error ? error.message : String(error);
+                const message = sanitizeNotificationText(error instanceof Error ? error.message : String(error));
                 void vscode.window.showWarningMessage(
                     'ManulDown could not save the transcript to the workspace folder; kept in local recovery history. ' + message
                 );
@@ -512,10 +540,10 @@ export class TranscriptionController {
         this.snapshot(doc);
         try {
             const resources = await this.prepare(async (signal, report) => {
-                const runtime = await this.assets.runtime(signal, report);
-                const command = await captureCommand(runtime, source);
                 report('Verifying model…');
                 const file = await this.assets.model(model, signal, report);
+                const runtime = await this.assets.runtime(signal, report);
+                const command = await captureCommand(runtime, source);
                 return { runtime, command, file };
             }, controller);
             if (controller.signal.aborted) { return; }

@@ -32,8 +32,17 @@ function lines(source: string): string[] {
 }
 function lineText(line: string): string { return line.replace(/\r?\n$/, ''); }
 
+function trimTrailingNewlines(value: string): string {
+    let end = value.length;
+    while (end > 0 && value.charCodeAt(end - 1) === 10) {
+        end--;
+    }
+    return end === value.length ? value : value.slice(0, end);
+}
+
 /** Validate a declaration independently of its body, preserving its spelling. */
 export function calloutDeclaration(header: string, format: Callout['format']): Omit<Callout, 'raw' | 'body' | 'footer'> | null {
+    if (/[\r\n]/.test(header)) { return null; }
     let match: RegExpMatchArray | null;
     let sourceType: string;
     let title: string | undefined;
@@ -45,11 +54,13 @@ export function calloutDeclaration(header: string, format: Callout['format']): O
             title: spec.title ?? spec.current, indent: header.match(/^ */)![0] };
     }
     if (format === 'quote') {
-        match = header.match(/^( {0,3})>[ \t]?\[!([A-Za-z][A-Za-z0-9-]*)\]([+-]?)(?:[ \t]+(.*))?[ \t]*$/);
+        match = header.match(/^( {0,3})>[ \t]?\[!([A-Za-z][A-Za-z0-9-]*)\]([+-]?)(.*)$/);
         if (!match || !variants[match[2].toLowerCase()]) {return null;}
+        const rest = match[4];
+        if (rest && rest[0] !== ' ' && rest[0] !== '\t') {return null;}
         indent = match[1];
         sourceType = match[2];
-        title = (match[4] || '').trim() || undefined;
+        title = rest.trim() || undefined;
     } else if (format === 'container') {
         match = header.match(/^( {0,3}):{3,}[ \t]*([a-z]+)(.*)$/);
         if (!match) {return null;}
@@ -176,6 +187,36 @@ function literalMarkdownRanges(source: string): Array<{ start: number; end: numb
     return ranges.sort((a, b) => a.start - b.start);
 }
 
+let lastLiteralRangeCache: { source: string; ranges: Array<{ start: number; end: number }> } | null = null;
+
+function getCachedLiteralMarkdownRanges(source: string): Array<{ start: number; end: number }> {
+    if (!/[`~]/.test(source) && !/^(?: {4}|\t)/m.test(source)) {
+        return [];
+    }
+    if (lastLiteralRangeCache) {
+        const { source: cachedSource, ranges: cachedRanges } = lastLiteralRangeCache;
+        if (cachedSource === source) {
+            return cachedRanges;
+        }
+        if (
+            cachedSource.length > source.length &&
+            cachedSource.endsWith(source)
+        ) {
+            const delta = cachedSource.length - source.length;
+            const atLineStart = delta === 0 || cachedSource.charCodeAt(delta - 1) === 10;
+            const crossesBoundary = cachedRanges.some(range => range.start < delta && range.end > delta);
+            if (atLineStart && !crossesBoundary) {
+                return cachedRanges
+                    .filter(range => range.start >= delta)
+                    .map(range => ({ start: range.start - delta, end: range.end - delta }));
+            }
+        }
+    }
+    const ranges = literalMarkdownRanges(source);
+    lastLiteralRangeCache = { source, ranges };
+    return ranges;
+}
+
 /** The reader and writer must agree on which body lines can end a block. */
 function* bodyDelimiters(source: string, gitbook: boolean) {
     const candidates = gitbook ? /^ {0,3}\{%[^\r\n]*%\}[ \t]*\r?$/gm
@@ -187,7 +228,7 @@ function* bodyDelimiters(source: string, gitbook: boolean) {
         const closing = gitbook ? gitbookCloser.test(line) : !match[2];
         if (gitbook && !closing && !gitbookOpener.test(line)) { continue; }
         const offset = match.index!;
-        literalRanges ??= literalMarkdownRanges(source);
+        literalRanges ??= getCachedLiteralMarkdownRanges(source);
         while (literalIndex < literalRanges.length && literalRanges[literalIndex].end <= offset) { literalIndex++; }
         if (literalIndex < literalRanges.length && literalRanges[literalIndex].start <= offset) { continue; }
         const spec = closing ? null : fencedDescriptor(line);
@@ -348,7 +389,7 @@ export function calloutRanges(source: string): Array<{ start: number; end: numbe
 
 /** Rebuild only the delimiters; inline/body Markdown uses the normal serializer. */
 export function serializeCallout(callout: Callout, bodyMarkdown: string): string {
-    let body = bodyMarkdown.replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+    let body = trimTrailingNewlines(bodyMarkdown.replace(/\r\n?/g, '\n'));
     if (callout.format === 'quote') {
         return callout.header + (body ? '\n' + body.split('\n').map(line => callout.indent + (line ? '> ' + line : '>')).join('\n') : '') + '\n';
     }

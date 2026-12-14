@@ -67,6 +67,7 @@ export interface DominoElementLike extends DominoNodeLike {
     children: DominoNodeListLike<DominoElementLike>;
     rows?: DominoNodeListLike<DominoElementLike>;
     cells?: DominoNodeListLike<DominoElementLike>;
+    attributes?: ArrayLike<{ name: string; value: string }>;
     style?: { textAlign?: string };
     classList: {
         contains(token: string): boolean;
@@ -261,7 +262,10 @@ export class MarkdownHtmlConverter {
                 if (hasEncodedPrefix) {
                     const encodedPrefix = node.getAttribute('data-mdw-break-prefix');
                     if (typeof encodedPrefix === 'string' && /^(?:[0-9a-f]{2})*$/i.test(encodedPrefix)) {
-                        return `${Buffer.from(encodedPrefix, 'hex').toString('utf8')}\n`;
+                        const decodedPrefix = Buffer.from(encodedPrefix, 'hex').toString('utf8');
+                        if (/^(?:\\| {2,}|)$/.test(decodedPrefix)) {
+                            return `${decodedPrefix}\n`;
+                        }
                     }
                 }
                 const isSoftBreak = !!(
@@ -366,10 +370,14 @@ export class MarkdownHtmlConverter {
             filter: 'img',
             replacement: (_content: string, node: DominoElementLike) => {
                 const src = String(node.getAttribute('src') || '');
-                const alt = String(node.getAttribute('alt') || '').replace(/([\\[\]])/g, '\\$1');
+                const alt = String(node.getAttribute('alt') || '')
+                    .replace(/[\r\n]+/g, ' ')
+                    .replace(/([\\[\]])/g, '\\$1');
                 const reference = imageReferenceLabel(node);
                 if (reference) { return `![${alt}][${reference}]`; }
-                const title = String(node.getAttribute('title') || '').replace(/([\\"])/g, '\\$1');
+                const title = String(node.getAttribute('title') || '')
+                    .replace(/[\r\n]+/g, ' ')
+                    .replace(/([\\"])/g, '\\$1');
                 const destination = src.replace(/[\s<>]/g, character => encodeURIComponent(character))
                     .replace(/([\\()])/g, '\\$1');
                 return src ? `![${alt}](${destination}${title ? ` "${title}"` : ''})` : '';
@@ -406,9 +414,16 @@ export class MarkdownHtmlConverter {
                 }
                 const table = node.closest('table');
                 const firstRow = table?.rows?.[0] === node;
-                const alignment: Record<string, string> = { left: ':--', center: ':-:', right: '--:' };
+                const alignment: Record<string, string> = Object.assign(Object.create(null), {
+                    left: ':--',
+                    center: ':-:',
+                    right: '--:',
+                });
                 const border = firstRow
-                    ? '\n| ' + cells.map(cell => alignment[cell.getAttribute('align') || ''] || '---').join(' | ') + ' |'
+                    ? '\n| ' + cells.map(cell => {
+                        const align = cell.getAttribute('align') || '';
+                        return (Object.prototype.hasOwnProperty.call(alignment, align) ? alignment[align] : null) || '---';
+                    }).join(' | ') + ' |'
                     : '';
                 return '\n' + content.trim() + border;
             }
@@ -590,20 +605,23 @@ export class MarkdownHtmlConverter {
                 const isCompletelyEmpty = !hasCheckbox && !hasNestedList && !hasDirectImage && (directText.trim() === '' || directText.trim() === '\u00A0');
                 const isNestedListItem = node.parentNode && node.parentNode.parentNode && node.parentNode.parentNode.nodeName === 'LI';
 
+                const replaceTrailingNewlines = (value: string): string => {
+                    let end = value.length;
+                    while (end > 0 && value.charCodeAt(end - 1) === 10) {
+                        end--;
+                    }
+                    return end === value.length ? value : value.slice(0, end) + '\n';
+                };
                 if (isIndependentIndentWrapper) {
-                    content = content
-                        .replace(/^\n+/, '')
-                        .replace(/\n+$/, '\n')
+                    content = replaceTrailingNewlines(content.replace(/^\n+/, ''))
                         .replace(/^(?=.)/gm, provider.currentListIndent);
 
-                    return content + (node.nextSibling && !/\n$/.test(content) ? '\n' : '');
+                    return content + (node.nextSibling && !content.endsWith('\n') ? '\n' : '');
                 } else if (isPreservedEmptyWithNestedList || isEmptyWithNestedList) {
                     // Preserved empty list item with nested list: <li>&nbsp;<ul><li>c</li></ul></li>
                     // This is intentionally created by the user (e.g., after backspace)
                     // Use a special marker that will be replaced with &nbsp; later
-                    content = content
-                        .replace(/^\n+/, '') // remove leading newlines
-                        .replace(/\n+$/, '\n'); // replace trailing newlines with just a single one
+                    content = replaceTrailingNewlines(content.replace(/^\n+/, '')); // replace trailing newlines with just a single one
 
                     const contentLines = content.split('\n');
                     while (
@@ -646,9 +664,7 @@ export class MarkdownHtmlConverter {
                         : getVisualIndentWidth(provider.currentListIndent) >= prefix.length
                         ? provider.currentListIndent
                         : ' '.repeat(prefix.length);
-                    content = content
-                        .replace(/^\n+/, '') // remove leading newlines
-                        .replace(/\n+$/, '\n') // replace trailing newlines with just a single one
+                    content = replaceTrailingNewlines(content.replace(/^\n+/, ''))
                         // Indent only non-empty lines. An indentation-only line after
                         // a paragraph would be read back as an extra blank line.
                         .replace(/\n(?=[^\n])/g, `\n${continuationIndent}`);
@@ -773,7 +789,7 @@ export class MarkdownHtmlConverter {
                 );
                 const storedInfo = String(codeNode.getAttribute('data-mdw-code-info') || '');
                 const longestTildeRun = Math.max(0, ...Array.from(codeContent.matchAll(/~+/g), match => match[0].length));
-                const fence = storedInfo.includes('`')
+                const fence = (storedInfo.includes('`') || language.includes('`'))
                     ? '~'.repeat(Math.max(3, longestTildeRun + 1))
                     : '`'.repeat(Math.max(3, longestBacktickRun + 1));
                 const frontMatterInfo = provider.currentFrontMatterFenceInfo;
@@ -1063,7 +1079,9 @@ export class MarkdownHtmlConverter {
         const href = String(node.getAttribute('href') || '')
             .replace(/[\s<>]/g, character => encodeURIComponent(character))
             .replace(/([\\()])/g, '\\$1');
-        const title = String(node.getAttribute('title') || '').replace(/([\\"])/g, '\\$1');
+        const title = String(node.getAttribute('title') || '')
+            .replace(/[\r\n]+/g, ' ')
+            .replace(/([\\"])/g, '\\$1');
         return `[${content}](${href}${title ? ` "${title}"` : ''})`;
     }
 
@@ -1641,8 +1659,12 @@ export class MarkdownHtmlConverter {
             while (next?.nodeType === 3 && (next.textContent || '').trim() === '') {
                 next = next.nextSibling;
             }
-            if (next && !/\n\n$/.test(source)) {
-                source = source.replace(/\n*$/, '') + '\n\n';
+            if (next && !source.endsWith('\n\n')) {
+                let end = source.length;
+                while (end > 0 && source.charCodeAt(end - 1) === 10) {
+                    end--;
+                }
+                source = source.slice(0, end) + '\n\n';
             }
             const marker = `${namespace}${entries.length}END`;
             entries.push({ marker, source });
@@ -1735,9 +1757,22 @@ export class MarkdownHtmlConverter {
             }
             if (original && definition?.label === label) {
                 if (definition?.label === label) {
-                    const trailing = original.match(/(?:\r?\n){2,}$/)?.[0];
+                    let origIdx = original.length;
+                    let newlineCount = 0;
+                    while (origIdx > 0 && original.charCodeAt(origIdx - 1) === 10) {
+                        origIdx--;
+                        newlineCount++;
+                        if (origIdx > 0 && original.charCodeAt(origIdx - 1) === 13) {
+                            origIdx--;
+                        }
+                    }
+                    const trailing = newlineCount >= 2 ? original.slice(origIdx) : undefined;
                     if (trailing) {
-                        source = source.replace(/\n+$/, '') + trailing;
+                        let end = source.length;
+                        while (end > 0 && source.charCodeAt(end - 1) === 10) {
+                            end--;
+                        }
+                        source = source.slice(0, end) + trailing;
                     }
                 }
                 if (definition?.label === label) {
@@ -1868,11 +1903,18 @@ export class MarkdownHtmlConverter {
                     .trim();
                 return stripped === '';
             };
+            const isValidHardBreakPrefixHex = (hex: string): boolean => {
+                if (!/^(?:[0-9a-f]{2})*$/i.test(hex)) {
+                    return false;
+                }
+                const decoded = Buffer.from(hex, 'hex').toString('utf8');
+                return /^(?:\\| {2,}|)$/.test(decoded);
+            };
             const getImageHardBreakHtml = (attributes: string): string => {
                 const encodedPrefixMatch = String(attributes || '').match(
                     /\bdata-mdw-image-hardbreak-prefix\s*=\s*(["'])((?:[0-9a-f]{2})*)\1/i
                 );
-                return encodedPrefixMatch
+                return encodedPrefixMatch && isValidHardBreakPrefixHex(encodedPrefixMatch[2])
                     ? `<br data-mdw-break-prefix="${encodedPrefixMatch[2]}">`
                     : '<br>';
             };
@@ -1928,10 +1970,57 @@ export class MarkdownHtmlConverter {
             html = html.replace(/[\u200B\u2060\uFEFF]/g,
                 character => `${zeroWidthNamespace}${character.charCodeAt(0).toString(16)}END`);
 
+            // Parse with Domino before running HTML preprocessing regexes so we can:
+            // 1. Strip untrusted private code transport attributes regardless of quote style.
+            // 2. Validate break-prefix hex values strictly against Markdown break syntax.
+            // 3. Escape literal "<" / ">" inside attribute values (which Chromium's innerHTML
+            //    leaves unescaped) so downstream HTML regexes can never match or break out of
+            //    double-quoted attributes such as title="..." or alt="...".
+            {
+                const dom = createWindow('<div id="mdw-pre-root"></div>').document;
+                const preRoot = dom.getElementById('mdw-pre-root')!;
+                preRoot.innerHTML = html;
+                const privateTransportAttrs = [
+                    'data-mdw-code-whitespace',
+                    'data-mdw-code-leading',
+                    'data-mdw-code-trailing',
+                    'data-mdw-whitespace-code',
+                ];
+                const attrLtMarker = this.createPlaceholderNamespace(html, 'ATTR_LT');
+                const attrGtMarker = this.createPlaceholderNamespace(html, 'ATTR_GT');
+                let escapedAttrBrackets = false;
+                for (const element of Array.from<DominoElementLike>(preRoot.querySelectorAll('*'))) {
+                    for (const attrName of privateTransportAttrs) {
+                        element.removeAttribute(attrName);
+                    }
+                    const breakPrefix = element.getAttribute('data-mdw-break-prefix');
+                    if (breakPrefix !== null && !isValidHardBreakPrefixHex(breakPrefix)) {
+                        element.removeAttribute('data-mdw-break-prefix');
+                    }
+                    const imgBreakPrefix = element.getAttribute('data-mdw-image-hardbreak-prefix');
+                    if (imgBreakPrefix !== null && !isValidHardBreakPrefixHex(imgBreakPrefix)) {
+                        element.removeAttribute('data-mdw-image-hardbreak-prefix');
+                    }
+                    for (const attr of Array.from<{ name: string; value: string }>(element.attributes || [])) {
+                        if (typeof attr.value === 'string' && (attr.value.includes('<') || attr.value.includes('>'))) {
+                            element.setAttribute(
+                                attr.name,
+                                attr.value.replace(/</g, attrLtMarker).replace(/>/g, attrGtMarker)
+                            );
+                            escapedAttrBrackets = true;
+                        }
+                    }
+                }
+                html = preRoot.innerHTML;
+                if (escapedAttrBrackets) {
+                    html = html.split(attrLtMarker).join('&lt;').split(attrGtMarker).join('&gt;');
+                }
+            }
+
             // Restore markdown hard break for image lines that were split into
             // separate paragraphs for stable caret navigation in the webview.
             html = html.replace(
-                /<p\b([^>]*)data-mdw-image-hardbreak\s*=\s*(["'])true\2([^>]*)>\s*([\s\S]*?)\s*<\/p>\s*<p\b[^>]*>\s*([\s\S]*?)\s*<\/p>/gi,
+                /<p\b([^>]*)data-mdw-image-hardbreak\s*=\s*(["'])true\2([^>]*)>\s*([\s\S]*?)<\/p>\s*<p\b[^>]*>\s*([\s\S]*?)<\/p>/gi,
                 (match, before, _quote, after, imageSegment, trailingSegment) => {
                     const normalizedImage = (imageSegment || '').trim();
                     const normalizedTrailing = (trailingSegment || '').trim();
@@ -1998,7 +2087,11 @@ export class MarkdownHtmlConverter {
                     return `<code${attrs} data-mdw-code-whitespace="${encodedWhitespace}">MDW_INLINE_CODE_WHITESPACE</code>`;
                 }
                 const leading = content.match(/^\s+/)?.[0] || '';
-                const trailing = content.match(/\s+$/)?.[0] || '';
+                let trailingStart = content.length;
+                while (trailingStart > 0 && /\s/.test(content[trailingStart - 1])) {
+                    trailingStart--;
+                }
+                const trailing = content.slice(trailingStart);
                 const coreEnd = Math.max(leading.length, content.length - trailing.length);
                 const core = content.slice(leading.length, coreEnd);
                 const leadingAttr = leading

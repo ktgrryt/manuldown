@@ -30,8 +30,8 @@ const decode = (value, view) => {
 function typeDescriptor(header, format) {
     if (!header || /[\r\n]/.test(header)) return null;
     if (format === 'quote') {
-        const match = /^( {0,3}>[ \t]?\[!)([A-Za-z][A-Za-z0-9-]*)(\]([+-]?)(?:[ \t]+(.*))?[ \t]*)$/.exec(header);
-        if (!match || !variants[match[2].toLowerCase()]) return null;
+        const match = /^( {0,3}>[ \t]?\[!)([A-Za-z][A-Za-z0-9-]*)(\]([+-]?)(.*))$/.exec(header);
+        if (!match || !variants[match[2].toLowerCase()] || (match[5] && match[5][0] !== ' ' && match[5][0] !== '\t')) return null;
         const githubTypes = ['NOTE', 'TIP', 'IMPORTANT', 'WARNING', 'CAUTION'];
         const uppercase = match[2] === match[2].toUpperCase();
         const options = uppercase && githubTypes.includes(match[2]) ? githubTypes.slice()
@@ -148,9 +148,18 @@ function containerHeader(line) {
         type = tail.trim() || 'message'; variant = type === 'alert' ? 'caution' : 'note';
         title = type;
     } else if (containerTypes.has(kind)) {
-        const customTitle = /^(?:[ \t]+([^\r\n]+)|\[([^\r\n]*)\])?[ \t]*$/.exec(tail);
-        if (!customTitle) return null;
-        title = customTitle[1] ?? customTitle[2] ?? type;
+        if (/[\r\n]/.test(tail)) return null;
+        const trimmedTail = tail.trim();
+        if (tail.startsWith('[')) {
+            if (!trimmedTail.endsWith(']')) return null;
+            title = trimmedTail.slice(1, -1);
+        } else if (trimmedTail === '') {
+            title = type;
+        } else if (tail[0] === ' ' || tail[0] === '\t') {
+            title = trimmedTail;
+        } else {
+            return null;
+        }
     } else return null;
     return { header: line, footer: fence, format: 'container', type, variant, title, fence };
 }

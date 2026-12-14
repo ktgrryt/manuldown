@@ -236,26 +236,78 @@ function collectPaths(
     };
 
     const scanHtml = (source: SourceText): void => {
-        // Comments and raw-text/code elements may contain strings resembling
-        // tags. They do not provide image references to relocate.
-        const tags = /<!--[\s\S]*?(?:-->|$)|<\/?([a-z][\w:-]*)\b(?:"[^"]*"|'[^']*'|[^'">])*>/gi;
-        for (let tag; (tag = tags.exec(source.text));) {
-            const position = source.offsets[tag.index];
+        // Linear single-pass HTML tag & attribute scanner (avoids quadratic regex
+        // backtracking on unclosed tags or long attribute-less tokens).
+        const text = source.text;
+        const len = text.length;
+        let i = 0;
+        while (i < len) {
+            const lt = text.indexOf('<', i);
+            if (lt === -1) {
+                break;
+            }
+            if (text.startsWith('<!--', lt)) {
+                const commentEnd = text.indexOf('-->', lt + 4);
+                i = commentEnd === -1 ? len : commentEnd + 3;
+                continue;
+            }
+            let cursor = lt + 1;
+            const isClosing = cursor < len && text[cursor] === '/';
+            if (isClosing) {
+                cursor++;
+            }
+            if (cursor >= len || !/[a-zA-Z]/.test(text[cursor])) {
+                i = lt + 1;
+                continue;
+            }
+            const nameStart = cursor;
+            cursor++;
+            while (cursor < len && /[\w:-]/.test(text[cursor])) {
+                cursor++;
+            }
+            const name = text.slice(nameStart, cursor).toLowerCase();
+            if (cursor < len && !/[\s/>]/.test(text[cursor])) {
+                i = lt + 1;
+                continue;
+            }
+            const attrsStart = cursor;
+            let quoteChar = '';
+            let tagClose = -1;
+            while (cursor < len) {
+                const ch = text[cursor];
+                if (quoteChar) {
+                    if (ch === quoteChar) {
+                        quoteChar = '';
+                    }
+                } else if (ch === '"' || ch === "'") {
+                    quoteChar = ch;
+                } else if (ch === '>') {
+                    tagClose = cursor;
+                    break;
+                }
+                cursor++;
+            }
+            if (tagClose === -1) {
+                break;
+            }
+            const tagEnd = tagClose + 1;
+            i = tagEnd;
+
+            const position = source.offsets[lt];
             if (inRawHtml(position)) {
                 continue;
             }
-            const name = tag[1]?.toLowerCase();
-            if (name && /^(?:script|style|pre|code|textarea)$/.test(name) && !tag[0].startsWith('</')) {
+            if (!isClosing && /^(?:script|style|pre|code|textarea)$/.test(name)) {
                 // Inline HTML is split into separate tokens. Protect the whole
                 // original range, so its later HTML and Markdown-looking tokens
                 // cannot supply image paths or reference definitions either.
                 const closing = new RegExp(`<\\/${name}\\s*>`, 'gi');
-                closing.lastIndex = source.offsets[tag.index + tag[0].length - 1] + 1;
+                closing.lastIndex = source.offsets[tagClose] + 1;
                 const end = closing.exec(markdown) ? closing.lastIndex : markdown.length;
                 rawHtmlRanges.push([position, end]);
                 continue;
             }
-            if (tag[0].startsWith('</')) {
+            if (isClosing) {
                 continue;
             }
             const primaryAttribute = includeImages && name === 'img'
@@ -267,16 +319,61 @@ function collectPaths(
             if (!primaryAttribute && !scanSrcset) {
                 continue;
             }
-            const attributes = /([^\s=<>/'"]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
-            const contents = tag[0];
-            for (let attr; (attr = attributes.exec(contents));) {
-                const attrName = attr[1].toLowerCase();
+
+            let a = attrsStart;
+            while (a < tagClose) {
+                while (a < tagClose && /[\s/]/.test(text[a])) {
+                    a++;
+                }
+                if (a >= tagClose) {
+                    break;
+                }
+                const attrNameStart = a;
+                while (a < tagClose && !/[\s=<>/'"]/.test(text[a])) {
+                    a++;
+                }
+                if (a === attrNameStart) {
+                    a++;
+                    continue;
+                }
+                const attrName = text.slice(attrNameStart, a).toLowerCase();
+                while (a < tagClose && /\s/.test(text[a])) {
+                    a++;
+                }
+                if (a >= tagClose || text[a] !== '=') {
+                    continue;
+                }
+                a++; // skip '='
+                while (a < tagClose && /\s/.test(text[a])) {
+                    a++;
+                }
+                if (a >= tagClose) {
+                    break;
+                }
+                let quote: '' | '"' | "'" = '';
+                let valueStart = a;
+                let valueEnd = a;
+                if (text[a] === '"' || text[a] === "'") {
+                    quote = text[a] as '"' | "'";
+                    a++;
+                    valueStart = a;
+                    const closeQuote = text.indexOf(quote, a);
+                    if (closeQuote === -1 || closeQuote > tagClose) {
+                        break;
+                    }
+                    valueEnd = closeQuote;
+                    a = closeQuote + 1;
+                } else {
+                    valueStart = a;
+                    while (a < tagClose && !/[\s"'=<>`]/.test(text[a])) {
+                        a++;
+                    }
+                    valueEnd = a;
+                }
                 if (attrName !== primaryAttribute && !(scanSrcset && attrName === 'srcset')) {
                     continue;
                 }
-                const value = attr[2] ?? attr[3] ?? attr[4];
-                const quote = attr[2] !== undefined ? '"' : attr[3] !== undefined ? "'" : '';
-                const valueStart = attr.index + attr[0].length - value.length - (quote ? 1 : 0);
+                const value = text.slice(valueStart, valueEnd);
                 if (attrName === 'srcset') {
                     // Parse HTML srcset candidates: optional whitespace, URL, optional descriptor, comma.
                     let pos = 0;
@@ -295,8 +392,8 @@ function collectPaths(
                         if (urlEnd > urlStart) {
                             add(
                                 source,
-                                tag.index + valueStart + urlStart,
-                                tag.index + valueStart + urlEnd,
+                                valueStart + urlStart,
+                                valueStart + urlEnd,
                                 value.slice(urlStart, urlEnd),
                                 true,
                                 quote
@@ -307,7 +404,7 @@ function collectPaths(
                     }
                     continue;
                 }
-                add(source, tag.index + valueStart, tag.index + valueStart + value.length, value, true, quote);
+                add(source, valueStart, valueEnd, value, true, quote);
             }
         }
     };
@@ -351,10 +448,32 @@ function collectPaths(
                     break;
                 }
                 if (/^[ \t]*\n?$/.test(line)) {
-                    const following = source.text.slice(end).match(/^(?:[ \t]*\n)*([^\n]*)/);
-                    if (!following || !/^(?: {4}|\t)/.test(following[1])) {
+                    let look = end;
+                    while (look < source.text.length) {
+                        const nextNl = source.text.indexOf('\n', look);
+                        const nextEnd = nextNl === -1 ? source.text.length : nextNl + 1;
+                        let onlySpaces = true;
+                        const contentLimit = nextNl === -1 ? nextEnd : nextNl;
+                        for (let k = look; k < contentLimit; k++) {
+                            if (source.text[k] !== ' ' && source.text[k] !== '\t') {
+                                onlySpaces = false;
+                                break;
+                            }
+                        }
+                        if (!onlySpaces) {
+                            break;
+                        }
+                        look = nextEnd;
+                    }
+                    const nextNl = source.text.indexOf('\n', look);
+                    const nextLine = source.text.slice(look, nextNl === -1 ? source.text.length : nextNl);
+                    if (!/^(?: {4}|\t)/.test(nextLine)) {
                         break;
                     }
+                    // Consume all contiguous blank lines in one step (avoids O(N^2) rescanning).
+                    parts.push(slice(source, cursor, look));
+                    cursor = look;
+                    continue;
                 }
                 const indentation = /^(?: {4}|\t)/.exec(line)?.[0].length || 0;
                 parts.push(slice(source, cursor + indentation, end));

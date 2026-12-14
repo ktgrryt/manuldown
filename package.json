@@ -32,7 +32,10 @@
         "manulDown.images.directory",
         "manulDown.images.moveWithDocument",
         "manulDown.transcription.directory",
-        "manulDown.transcription.autoSave"
+        "manulDown.transcription.autoSave",
+        "manulDown.transcription.model",
+        "manulDown.transcription.reminderMinutes",
+        "manulDown.security.showRecordingNotice"
       ]
     }
   },

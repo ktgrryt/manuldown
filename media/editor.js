@@ -789,15 +789,17 @@ import { createImageResizeController } from './modules/ImageResizeController.js'
     }
 
     function sanitizeLinkHref(rawHref) {
-        const href = String(rawHref || '').replace(/[\u0000-\u001F\u007F]/g, '').trim();
-        if (!href) return null;
+        const href = String(rawHref || '')
+            .replace(/[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '')
+            .trim();
+        if (!href || href.startsWith('//')) return null;
         if (href.startsWith('#') || href.startsWith('/') || href.startsWith('./') || href.startsWith('../')) {
             return href;
         }
         if (!hasExplicitScheme(href)) {
             return href;
         }
-        if (/^(?:https?:|mailto:|file:)/i.test(href)) {
+        if (/^(?:https?:\/\/|mailto:|file:)/i.test(href)) {
             return href;
         }
         return null;
@@ -808,11 +810,16 @@ import { createImageResizeController } from './modules/ImageResizeController.js'
         if (!src) {
             return { kind: 'empty', original: '' };
         }
-        if (/^data:image\//i.test(src)) {
+        if (/^data:image\/svg\+xml[;,]/i.test(src)) {
+            // Route inline SVG data URLs through the host svgSanitizer (including <use> bomb checks)
+            // rather than assigning them directly to a live <img>.
+            return { kind: 'resolve-local', original: src };
+        }
+        if (/^data:image\/(?:png|jpeg|jpg|gif|webp|bmp|x-icon|vnd\.microsoft\.icon|avif|heic|heif|tiff?)[;,]/i.test(src)) {
             return { kind: 'direct', src, original: src };
         }
         if (isWebviewResourceUrl(src)) {
-            return { kind: 'direct', src, original: src };
+            return { kind: 'direct', src, original: src, webviewResource: true };
         }
         if (/^https?:\/\//i.test(src)) {
             if (/^https:\/\//i.test(src) && settingsState.allowRemoteImages) {
@@ -877,7 +884,7 @@ import { createImageResizeController } from './modules/ImageResizeController.js'
         if (!trimmed) return;
 
         if (
-            /^data:/i.test(trimmed) ||
+            (/^data:/i.test(trimmed) && !/^data:image\/svg\+xml[;,]/i.test(trimmed)) ||
             /^http:\/\//i.test(trimmed) ||
             isWebviewResourceUrl(trimmed)
         ) {
@@ -922,7 +929,9 @@ import { createImageResizeController } from './modules/ImageResizeController.js'
         if (classification.kind === 'resolve-local' || classification.kind === 'resolve-remote') {
             setMarkdownPath(markdownPath || classification.original);
             image.removeAttribute('src');
-            requestImageSrcResolution(image, classification.original);
+            if (options.deferImageResolution !== true) {
+                requestImageSrcResolution(image, classification.original);
+            }
             return;
         }
 
@@ -1084,8 +1093,30 @@ import { createImageResizeController } from './modules/ImageResizeController.js'
                         'toc-empty',
                         'toolbar-overflow-menu',
                         'manuldown-editor-styles',
+                        'side-panel-switcher-menu',
+                        'insert-command-list',
+                        'link-open-message',
+                        'link-workspace-suggestions',
+                        'md-image-cleanup-title',
+                        'md-image-cleanup-prompt',
+                        'pdf-content',
+                        'mermaid',
+                        'katex',
+                        'prism',
+                        'pdfjslib',
+                        'manuldownmermaidsanitizer',
+                        'manulpdfconfig',
+                        'manulpdfready',
+                        'acquirevscodeapi',
+                        'vscode',
+                        'exports',
+                        'module',
+                        'define',
+                        'global',
+                        'require',
+                        'process',
                     ]);
-                    const reservedPrefix = /^(?:editor-|toc-|toolbar-|manuldown-|transcript-)/i;
+                    const reservedPrefix = /^(?:editor-|toc-|toolbar-|manuldown-|transcript-|backlinks-|side-panel-|link-|md-image-cleanup-|insert-command-)/i;
                     const existingOutsideEditor = idValue && typeof document !== 'undefined' &&
                         typeof document.getElementById === 'function'
                         ? document.getElementById(idValue)
@@ -1145,7 +1176,10 @@ import { createImageResizeController } from './modules/ImageResizeController.js'
             if (tag === 'img') {
                 const originalSrc = element.getAttribute('src') || element.getAttribute('data-md-path') || '';
                 const classification = classifyImageSourceForEditor(originalSrc);
-                if (classification.kind === 'resolve-local' && !allowLocalImageResolution) {
+                const isUntrustedWebviewResource = !allowLocalImageResolution &&
+                    !allowInternalMetadata &&
+                    classification.webviewResource === true;
+                if ((classification.kind === 'resolve-local' && !allowLocalImageResolution) || isUntrustedWebviewResource) {
                     const replacement = options.onRemovedLocalImage?.(element);
                     if (replacement) element.replaceWith(replacement);
                     else element.remove();
@@ -1155,7 +1189,8 @@ import { createImageResizeController } from './modules/ImageResizeController.js'
                     element,
                     originalSrc,
                     {
-                        markdownPath: element.getAttribute('data-md-path') || ''
+                        markdownPath: element.getAttribute('data-md-path') || '',
+                        deferImageResolution: options.deferImageResolution === true
                     }
                 );
             }
@@ -3680,7 +3715,8 @@ import { createImageResizeController } from './modules/ImageResizeController.js'
         if (!fragmentHtml.trim()) return '';
 
         const container = createSanitizedContainerFromHtml(fragmentHtml, {
-            allowLocalImageResolution: false
+            allowLocalImageResolution: false,
+            deferImageResolution: true
         });
         container.querySelectorAll('[data-exclude-from-markdown="true"]').forEach((node) => node.remove());
         cleanupExternalClipboardContainer(container);
@@ -17661,7 +17697,8 @@ import { createImageResizeController } from './modules/ImageResizeController.js'
                     ? normalizeExternalClipboardPlainText(rawExternalPastedText)
                     : (pastedHtml && !internalPastedHtml
                         ? fragmentToClipboardPlainText(createSanitizedContainerFromHtml(
-                            extractHtmlClipboardFragment(pastedHtml), { allowLocalImageResolution: false }
+                            extractHtmlClipboardFragment(pastedHtml),
+                            { allowLocalImageResolution: false, deferImageResolution: true }
                         ))
                         : '');
                 const pastedText = internalPastedText || externalPastedText;
@@ -20127,6 +20164,9 @@ import { createImageResizeController } from './modules/ImageResizeController.js'
     };
 
     window.addEventListener('message', event => {
+        if (event.source && event.source !== window && event.source !== window.parent) {
+            return;
+        }
         handleHostMessage(event.data);
     });
 

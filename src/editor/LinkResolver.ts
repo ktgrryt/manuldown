@@ -2,6 +2,8 @@ import * as vscode from 'vscode';
 import * as os from 'os';
 import * as path from 'path';
 import {
+    checkNativePathNoSymlinksWithinDirectory,
+    isNativePathSymlinkToNetworkShare,
     isUnsafeFileUri,
     isUriLexicallyWithinDirectory,
     isUriSecurelyWithinDirectory,
@@ -62,8 +64,12 @@ export async function resolveLinkOpenTarget(
             if (uri.scheme !== 'file' || isUnsafeFileUri(uri)) {
                 return invalid;
             }
+            const targetWithoutFragment = uri.with({ fragment: '' });
+            if (await isNativePathSymlinkToNetworkShare(targetWithoutFragment.fsPath)) {
+                return invalid;
+            }
             try {
-                await vscodeApi.workspace.fs.stat(uri.with({ fragment: '' }));
+                await vscodeApi.workspace.fs.stat(targetWithoutFragment);
             } catch {
                 return unavailable;
             }
@@ -115,20 +121,67 @@ export async function resolveLinkOpenTarget(
         if (!isLexicallyInside && !isOptInLocalFileTarget) {
             return outsideWorkspace;
         }
+        const targetWithoutFragment = uri.with({ fragment: '' });
+        const remoteOutsideWorkspace: LinkOpenTarget = {
+            uri: null,
+            message: 'This path is outside the current workspace folder or passes through a symbolic link.',
+        };
+        if (!isOptInLocalFileTarget && isLexicallyInside && workspaceFolder) {
+            if (targetWithoutFragment.scheme === 'file') {
+                const symlinkCheck = await checkNativePathNoSymlinksWithinDirectory(
+                    targetWithoutFragment.fsPath,
+                    workspaceFolder.uri.fsPath
+                );
+                if (symlinkCheck === 'symlink' || symlinkCheck === 'outside') {
+                    return outsideWorkspace;
+                }
+                if (symlinkCheck === 'missing') {
+                    return unavailable;
+                }
+            } else {
+                // Walk remote components from the workspace root down to the target so
+                // a symlinked parent is rejected before stat-ing any descendant beneath it.
+                const relativePath = path.posix.relative(workspaceFolder.uri.path, targetWithoutFragment.path);
+                const segments = relativePath.split('/').filter(Boolean);
+                if (segments.length > 256 || segments.some(seg => seg === '.' || seg === '..')) {
+                    return remoteOutsideWorkspace;
+                }
+                const componentPaths = [workspaceFolder.uri.path];
+                let currentPath = workspaceFolder.uri.path;
+                for (const segment of segments) {
+                    currentPath = path.posix.join(currentPath, segment);
+                    componentPaths.push(currentPath);
+                }
+                for (const componentPath of componentPaths) {
+                    let componentStat: vscode.FileStat;
+                    try {
+                        componentStat = await vscodeApi.workspace.fs.stat(
+                            workspaceFolder.uri.with({ path: componentPath })
+                        );
+                    } catch {
+                        return unavailable;
+                    }
+                    if ((componentStat.type & 64) !== 0) {
+                        return remoteOutsideWorkspace;
+                    }
+                }
+            }
+        }
+        if (isOptInLocalFileTarget && await isNativePathSymlinkToNetworkShare(targetWithoutFragment.fsPath)) {
+            return invalid;
+        }
         try {
-            await vscodeApi.workspace.fs.stat(uri.with({ fragment: '' }));
+            await vscodeApi.workspace.fs.stat(targetWithoutFragment);
         } catch {
             return unavailable;
         }
         const isInsideWorkspace = isLexicallyInside && !!workspaceFolder &&
             await isUriSecurelyWithinDirectory(
-                uri.with({ fragment: '' }), workspaceFolder.uri,
+                targetWithoutFragment, workspaceFolder.uri,
                 componentUri => vscodeApi.workspace.fs.stat(componentUri)
             );
         if (!isInsideWorkspace && !isOptInLocalFileTarget) {
-            return document.uri.scheme === 'file' ? outsideWorkspace : {
-                uri: null, message: 'This path is outside the current workspace folder or passes through a symbolic link.',
-            };
+            return document.uri.scheme === 'file' ? outsideWorkspace : remoteOutsideWorkspace;
         }
         return { uri, external: false };
     } catch {

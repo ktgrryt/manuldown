@@ -134,12 +134,12 @@ export class Recognizer {
                 if (output.length > 65536) { failAndResetWorker(new Error('Unexpected whisper.cpp output.')); return; }
                 if (mac && output.length >= 4) {
                     const expected = 4 + output.readUInt32LE(0);
-                    if (output.length > expected) { failAndResetWorker(new Error('Unexpected whisper.cpp output.')); return; }
+                    if (expected > 65536 || output.length > expected) { failAndResetWorker(new Error('Unexpected whisper.cpp output.')); return; }
                     if (output.length === expected) { finish(output.subarray(4).toString('utf8')); }
                 }
             };
             const closed = (code: number | null) => { if (!mac && code === 0) { finish(output.toString('utf8')); } };
-            const timer = setTimeout(() => { fail(new Error('Local recognition timed out. Try the tiny model.')); worker.kill('SIGKILL'); }, 90000);
+            const timer = setTimeout(() => { failAndResetWorker(new Error('Local recognition timed out. Try the tiny model.')); }, 90000);
             this.pending = fail;
             worker.stdout.on('data', receive);
             worker.once('close', closed);
@@ -152,6 +152,10 @@ export class Recognizer {
     }
     dispose() {
         const child = this.child;
+        this.child = undefined;
+        const pending = this.pending;
+        this.pending = undefined;
+        pending?.(new Error('Local recognition cancelled.'));
         if (!child) { return; }
         child.stdin.end();
         child.kill();

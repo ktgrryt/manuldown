@@ -11,6 +11,7 @@ const LEVEL_STEPS = 10;
 export class Recording {
     phase: Phase = 'starting';
     private capture?: ReturnType<CaptureFactory>;
+    private stoppingCapture?: ReturnType<CaptureFactory>;
     private audio: AudioWindows[];
     private remainder = Buffer.alloc(0);
     private queue: TrackWindow[] = [];
@@ -123,7 +124,14 @@ export class Recording {
     private async releaseInput() {
         const capture = this.capture;
         this.capture = undefined;
-        await capture?.stop();
+        this.stoppingCapture = capture;
+        try {
+            await capture?.stop();
+        } finally {
+            if (this.stoppingCapture === capture) {
+                this.stoppingCapture = undefined;
+            }
+        }
         this.remainder = Buffer.alloc(0);
         this.lastLevelEmit = 0;
         this.lastEmittedLevel = 0;
@@ -148,7 +156,9 @@ export class Recording {
             } finally {
                 this.engine.dispose();
                 this.phase = 'ended';
-                this.changed();
+                if (!this.disposed) {
+                    this.changed();
+                }
             }
         })();
         this.changed();
@@ -157,6 +167,9 @@ export class Recording {
     dispose() {
         this.disposed = true;
         this.capture?.dispose();
+        this.stoppingCapture?.dispose();
+        this.capture = undefined;
+        this.stoppingCapture = undefined;
         this.engine.dispose();
         this.queue = [];
     }

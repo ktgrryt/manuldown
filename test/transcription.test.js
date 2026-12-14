@@ -408,7 +408,14 @@ test('transcription controls use the chosen input, document history and model se
             if (key === 'reminderMinutes') return reminderMinutes;
             return configured || fallback || 'base';
         },
-        inspect: () => ({ globalValue: configured }),
+        inspect: (key) => {
+            if (key === 'autoSave') return { globalValue: autoSave };
+            if (key === 'directory') return { globalValue: configuredDir };
+            if (key === 'showRecordingNotice') return { globalValue: showRecordingNotice };
+            if (key === 'dateFormat') return { globalValue: configuredDateFormat };
+            if (key === 'reminderMinutes') return { globalValue: reminderMinutes };
+            return { globalValue: configured };
+        },
         async update(_key, value) { configured = value; },
     };
     let autoSave = true;
