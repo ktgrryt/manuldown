@@ -1,6 +1,7 @@
 import { createPdfPreviewRuntime } from './modules/PdfPreviewWorkers.js';
 import { PdfThumbnails } from './modules/PdfThumbnails.js';
 import { PdfPageBreakControls } from './modules/PdfPageBreakControls.js';
+import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
 
 const vscode = acquireVsCodeApi();
 const element = id => document.getElementById(id);
@@ -500,7 +501,7 @@ async function showPdf(message) {
 }
 
 window.addEventListener('message', event => {
-    if (event.source && event.source !== window && event.source !== window.parent) return;
+    if (isChildFrameMessageSource(event.source)) return;
     if (event.data?.type === 'state') showState(event.data);
     if (event.data?.type === 'pdf') void showPdf(event.data);
 });

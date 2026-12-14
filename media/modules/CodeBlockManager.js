@@ -6,6 +6,7 @@
 import { sanitizeMermaidDomTree } from './MermaidSanitizer.js';
 import { formatFrontMatterPreviewSummary } from './FrontMatterHelper.js';
 import { execEditorCommand, isExecCommandAvailable } from './ExecCommandHelper.js';
+import { isChildFrameMessageSource } from './MessageSourceGuard.js';
 
 const MAX_MERMAID_PNG_PIXELS = 32 * 1024 * 1024;
 const MERMAID_PREVIEW_SHADOW_CSS = `
@@ -1219,7 +1220,7 @@ export class CodeBlockManager {
     }
 
     _handleWindowMessage(event) {
-        if (event && event.source && typeof window !== 'undefined' && event.source !== window && event.source !== window.parent) {
+        if (event && isChildFrameMessageSource(event.source)) {
             return;
         }
         const message = event && event.data ? event.data : null;

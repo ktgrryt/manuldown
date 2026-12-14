@@ -1101,3 +1101,44 @@ test('cubic callout regexes and trailing-quantifier trims stay linear, and expor
     const mathSrc = syncFs.readFileSync(path.join(__dirname, '..', 'media/modules/MathManager.js'), 'utf8');
     assert.match(mathSrc, /tex\.length\s*>\s*16_384/);
 });
+
+test('isChildFrameMessageSource rejects embedded child/grandchild iframes while allowing VS Code host sources', async () => {
+    const { isChildFrameMessageSource } = await import('../media/modules/MessageSourceGuard.js');
+
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    try {
+        const topHost = {};
+        topHost.parent = topHost;
+        const parentHost = { parent: topHost };
+        const fakeWindow = { parent: parentHost, top: topHost, frames: [] };
+        const childFrame = { parent: fakeWindow };
+        const grandchildFrame = { parent: childFrame };
+        const shadowChildFrame = {};
+        const distinctHostBridge = {};
+        fakeWindow.frames = [childFrame, shadowChildFrame];
+
+        const domIframe = { contentWindow: { parent: fakeWindow } };
+        globalThis.window = fakeWindow;
+        globalThis.document = {
+            getElementsByTagName: (tag) => (tag === 'iframe' ? [domIframe] : []),
+        };
+
+        assert.equal(isChildFrameMessageSource(null), false);
+        assert.equal(isChildFrameMessageSource(undefined), false);
+        assert.equal(isChildFrameMessageSource(fakeWindow), false);
+        assert.equal(isChildFrameMessageSource(parentHost), false);
+        assert.equal(isChildFrameMessageSource(topHost), false);
+        assert.equal(isChildFrameMessageSource(distinctHostBridge), false);
+
+        assert.equal(isChildFrameMessageSource(childFrame), true);
+        assert.equal(isChildFrameMessageSource(grandchildFrame), true);
+        assert.equal(isChildFrameMessageSource(shadowChildFrame), true);
+        assert.equal(isChildFrameMessageSource(domIframe.contentWindow), true);
+    } finally {
+        if (prevWindow === undefined) delete globalThis.window;
+        else globalThis.window = prevWindow;
+        if (prevDocument === undefined) delete globalThis.document;
+        else globalThis.document = prevDocument;
+    }
+});

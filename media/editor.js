@@ -92,6 +92,7 @@ import { createBackspaceHandler } from './modules/BackspaceHandler.js';
 import { createKeyboardNavHandler } from './modules/KeyboardNavHandler.js';
 import { createLinkPopoverController } from './modules/LinkPopoverController.js';
 import { createImageResizeController } from './modules/ImageResizeController.js';
+import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
 
 (function () {
     // @ts-ignore
@@ -12010,8 +12011,6 @@ import { createImageResizeController } from './modules/ImageResizeController.js'
             }
         }
 
-        const lineEndRange = createRightSideLineEndRangeFromTextMatch(blockElement, nearestTextMatch);
-        if (lineEndRange) {
             return lineEndRange;
         }
 
@@ -20164,7 +20163,7 @@ import { createImageResizeController } from './modules/ImageResizeController.js'
     };
 
     window.addEventListener('message', event => {
-        if (event.source && event.source !== window && event.source !== window.parent) {
+        if (isChildFrameMessageSource(event.source)) {
             return;
         }
         handleHostMessage(event.data);
