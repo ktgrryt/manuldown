@@ -40,6 +40,9 @@ jobs:
 
       - run: npm test
 
+      - name: Install Japanese fonts for browser PDF tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk && fc-cache -f
+
       - name: Run browser tests
         run: npm run test:pdf
 
