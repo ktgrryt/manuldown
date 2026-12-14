@@ -12011,6 +12011,8 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             }
         }
 
+        const lineEndRange = createRightSideLineEndRangeFromTextMatch(blockElement, nearestTextMatch);
+        if (lineEndRange) {
             return lineEndRange;
         }
 
