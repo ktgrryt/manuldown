@@ -57,7 +57,10 @@ async function openEditorWithLocalImages(t, source, { imageResolveDelayMs = 20 }
         } catch { response.writeHead(404).end(); }
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    t.after(() => new Promise(resolve => server.close(resolve)));
+    t.after(() => new Promise(resolve => {
+        server.close(resolve);
+        server.closeAllConnections?.();
+    }));
     origin = `http://127.0.0.1:${server.address().port}`;
     html = provider.getHtmlForWebview({
         cspSource: origin,

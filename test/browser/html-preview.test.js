@@ -84,7 +84,10 @@ test('HTML previews render static HTML/CSS only after opt-in, without editing th
     let browser;
     t.after(async () => {
         await browser?.dispose();
-        await new Promise(resolve => server.close(resolve));
+        await new Promise(resolve => {
+            server.close(resolve);
+            server.closeAllConnections?.();
+        });
     });
     browser = await openPdfBrowser(await findPdfBrowser(process.env.MANULDOWN_PDF_BROWSER || ''));
     const connection = browser.connection;

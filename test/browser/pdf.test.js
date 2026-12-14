@@ -6,7 +6,8 @@ const path = require('node:path');
 const test = require('node:test');
 const { pathToFileURL } = require('node:url');
 const { loadPdfModules, uri } = require('../helpers/pdf-modules');
-const { buildPdfContent, renderPdf, defaultPdfLayout, openPdfBrowser, findPdfBrowser, getPdfPreviewHtml } = loadPdfModules();
+const { buildPdfContent, renderPdf, defaultPdfLayout, openPdfBrowser, findPdfBrowser, getPdfPreviewHtml, disposePdfBrowserPool } = loadPdfModules();
+test.after(() => disposePdfBrowserPool());
 const repository = path.resolve(__dirname, '../..');
 const mediaRoot = path.join(repository, 'media');
 const browserPath = process.env.MANULDOWN_PDF_BROWSER || '';
@@ -377,7 +378,10 @@ test('PDF preview displays actual pages with its CSP and accepts layout and brea
         } catch { response.writeHead(404).end(); }
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    t.after(() => new Promise(resolve => server.close(resolve)));
+    t.after(() => new Promise(resolve => {
+        server.close(resolve);
+        server.closeAllConnections?.();
+    }));
     origin = `http://127.0.0.1:${server.address().port}`;
     const webview = { cspSource: origin, asWebviewUri: target => ({ toString: () => origin + '/media/' + path.relative(mediaRoot, target.fsPath).replace(/\\/g, '/') }) };
     html = getPdfPreviewHtml(webview, uri(repository));

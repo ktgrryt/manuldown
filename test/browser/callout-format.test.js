@@ -45,7 +45,10 @@ test('callout format controls align with the title and preserve editing, history
         } catch { response.writeHead(404).end(); }
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    t.after(() => new Promise(resolve => server.close(resolve)));
+    t.after(() => new Promise(resolve => {
+        server.close(resolve);
+        server.closeAllConnections?.();
+    }));
     origin = `http://127.0.0.1:${server.address().port}`;
     html = provider.getHtmlForWebview({
         cspSource: origin,
