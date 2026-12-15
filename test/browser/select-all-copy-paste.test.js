@@ -31,7 +31,17 @@ async function focusNodeText(ed, selector) {
 async function reloadEditor(ed) {
     await ed.evaluate(`window.__manulDownReloadMarker = true`);
     await ed.connection.send('Page.reload', {}, ed.sessionId);
-    await ed.waitFor(`!window.__manulDownReloadMarker && document.body && document.body.dataset.editorState === 'ready'`);
+    // While the old page is being replaced the browser answers an evaluation that was sent to it with "Inspected target navigated or closed"
+    // (seen on a slow machine). Only that answer means "the page is changing, ask again"; any other error is still a failure.
+    for (let attempt = 0; ; attempt++) {
+        try {
+            await ed.waitFor(`!window.__manulDownReloadMarker && document.body && document.body.dataset.editorState === 'ready'`);
+            return;
+        } catch (error) {
+            if (attempt >= 20 || !/Inspected target navigated or closed/.test(String(error?.message))) throw error;
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+    }
 }
 
 async function clearEditorToEmptyParagraph(ed) {
