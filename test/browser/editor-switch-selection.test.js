@@ -96,7 +96,7 @@ test('editor switches preserve caret, backward selection, viewport and pending i
     };
     await connection.send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 650, deviceScaleFactor: 1, mobile: false }, sessionId);
     await connection.send('Page.navigate', { url: origin }, sessionId);
-    await waitFor(`document.body.dataset.editorState==='ready'`);
+    await waitFor(`document.body&&document.body.dataset.editorState==='ready'`);
     await settle();
     assert.equal(await evaluate('getSelection().anchorNode.textContent'), 'Target paragraph');
     assert.equal(await evaluate('getSelection().anchorOffset'), 4);

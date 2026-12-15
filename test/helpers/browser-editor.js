@@ -100,7 +100,7 @@ async function openEditor(t, source, options = {}) {
         await connection.send('Emulation.setUserAgentOverride', { userAgent, platform: options.platform }, sessionId);
     }
     await connection.send('Page.navigate', { url: origin }, sessionId);
-    await waitFor(`document.body.dataset.editorState==='ready'`);
+    await waitFor(`document.body&&document.body.dataset.editorState==='ready'`);
     const settle = () => evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
     const reset = async value => {
         const rendered = new MarkdownDocument({getText:()=>value,uri:uri('/workspace/notes.md')}).toHtml();
