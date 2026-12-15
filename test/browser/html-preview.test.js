@@ -137,7 +137,7 @@ test('HTML previews render static HTML/CSS only after opt-in, without editing th
     await connection.send('Target.setDiscoverTargets', { discover: true });
     await connection.send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 800, deviceScaleFactor: 1, mobile: false }, sessionId);
     await connection.send('Page.navigate', { url: origin }, sessionId);
-    await waitFor(`document.body.dataset.editorState==='ready'`);
+    await waitFor(`document.body&&document.body.dataset.editorState==='ready'`);
     await settle();
     const snapshot = async id => {
         await evaluate(`window.postMessage({type:'prepareSyncSnapshot',reason:'editorSwitch',requestId:${JSON.stringify(id)}},'*')`);
