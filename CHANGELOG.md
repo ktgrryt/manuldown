@@ -6,6 +6,9 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+### Fixed
+- Fix browser tests failing with `Cannot read properties of null (reading 'dataset')` on a slow machine. The tests polled `document.body.dataset.editorState` right after `Page.navigate`, when a document that is still loading has no `document.body` yet, and the first poll threw. The waits now check `document.body` first. The select-all browser test also failed with `Inspected target navigated or closed` when its reload was still in progress; it now asks again when the browser gives that answer.
+
 ## [2.6.12] - 2026-12-14
 
 ### Security

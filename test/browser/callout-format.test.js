@@ -130,7 +130,7 @@ test('callout format controls align with the title and preserve editing, history
     })()`);
     await connection.send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 650, deviceScaleFactor: 1, mobile: false }, sessionId);
     await connection.send('Page.navigate', { url: origin }, sessionId);
-    await waitFor(`document.body.dataset.editorState==='ready'&&document.querySelectorAll('.mdw-callout-format-toggle').length===2`);
+    await waitFor(`document.body&&document.body.dataset.editorState==='ready'&&document.querySelectorAll('.mdw-callout-format-toggle').length===2`);
     assert.equal(await evaluate(`(()=>{const button=document.querySelector('.mdw-callout-format-toggle'),icon=document.querySelector('.toolbar-overflow-toggle .md-icon');return button.textContent===''&&getComputedStyle(button,'::before').maskImage===getComputedStyle(icon).maskImage;})()`), true);
     const artifacts = await fs.mkdtemp(path.join(os.tmpdir(), 'manuldown-callout-'));
     await t.test('clicking callout header whitespace leaves an editable body caret', async () => {

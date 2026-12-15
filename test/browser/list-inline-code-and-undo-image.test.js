@@ -122,7 +122,7 @@ async function openEditorWithLocalImages(t, source, { imageResolveDelayMs = 20 }
     };
 
     await connection.send('Page.navigate', { url: origin }, sessionId);
-    await waitFor(`document.body.dataset.editorState==='ready'`);
+    await waitFor(`document.body&&document.body.dataset.editorState==='ready'`);
     await settle(150);
 
     return { provider, document, evaluate, waitFor, settle, clickAt, drag };
