@@ -92,6 +92,20 @@ export class Capture {
     dispose() { this.stopping = true; this.clearWatch(); this.child.kill('SIGKILL'); }
 }
 
+/**
+ * The arguments of the recognizer. macOS runs our own `recognize` (model path only). Windows and Linux run whisper.cpp's `whisper-cli`, which
+ * reads one WAV from stdin (`-`) and must print the text on stdout.
+ *
+ * `-of` is needed. In whisper.cpp's cli.cpp the output name defaults to the input name, so with the input `-` the output name is also `-`, which
+ * means "stdout" and turns the per-segment printing off: the text then only goes out through `--output-txt` and the like, which we do not ask for.
+ * Without `-of` the run succeeds (exit code 0) and prints nothing, so every recording came back empty. Any name other than `-` keeps the printing
+ * on. Nothing is written to it, because no `--output-*` is given; the null device is only there in case a future whisper-cli would open it.
+ */
+export function recognizerArgs(model: string, platform: NodeJS.Platform = process.platform) {
+    if (platform === 'darwin') { return [model]; }
+    return ['-m', model, '-l', 'auto', '-nt', '-np', '-sns', '-t', '4', '-bs', '1', '-bo', '1', '-of', platform === 'win32' ? 'NUL' : '/dev/null', '-'];
+}
+
 export class Recognizer {
     private child?: ChildProcessWithoutNullStreams;
     private pending?: (error: Error) => void;
@@ -100,7 +114,7 @@ export class Recognizer {
         const mac = process.platform === 'darwin';
         let child = this.child;
         if (!child) {
-            const args = mac ? [this.model] : ['-m', this.model, '-l', 'auto', '-nt', '-np', '-sns', '-t', '4', '-bs', '1', '-bo', '1', '-'];
+            const args = recognizerArgs(this.model);
             child = this.child = launch(this.runtime.executable, args);
             let diagnostic = '';
             child.stderr.on('data', chunk => { diagnostic = (diagnostic + chunk.toString()).slice(-1000); });

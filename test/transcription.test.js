@@ -18,6 +18,7 @@ const {
     transcriptText,
 } = require('../out/transcription/Sessions');
 const { Recording } = require('../out/transcription/Recording');
+const { recognizerArgs } = require('../out/transcription/Processes');
 const { Assets, trustedDownload, writeRuntimeManifest } = require('../out/transcription/Assets');
 
 const draft = document => ({ id: randomUUID(), document, created: Date.now(), elapsedMs: 0,
@@ -1194,4 +1195,23 @@ test('WebviewMessageRouter forwards numeric transcription requestId values untou
         ['file:///workspace/notes.md', 'history', undefined, undefined, 7],
         ['file:///workspace/notes.md', 'discard', 'rec-1', undefined, 8],
     ]);
+});
+
+test('whisper-cli is given an output name other than "-" so that it prints the text on stdout (Windows and Linux)', () => {
+    // whisper.cpp's cli.cpp names the output after the input, and the input is "-" (stdin), so without `-of` the output name is "-" too, which
+    // means stdout and switches the per-segment printing off: the run ends with exit code 0 and prints nothing, and every recording came back empty.
+    for (const platform of ['win32', 'linux']) {
+        const args = recognizerArgs('model.bin', platform);
+        const at = args.indexOf('-of');
+        assert.notEqual(at, -1, platform + ': -of is given');
+        assert.notEqual(args[at + 1], '-', platform + ': the output name is not stdout');
+        assert.equal(args[at + 1], platform === 'win32' ? 'NUL' : '/dev/null');
+        assert.equal(args[args.length - 1], '-', platform + ': the audio still comes from stdin');
+        assert.equal(args[at + 1].startsWith('-'), false, platform + ': the output name is not read as an option');
+        // Nothing may ask for an output file: with `-of` only a name is set, and the files are written by --output-txt and the like.
+        assert.equal(args.some(arg => /^(-otxt|-ovtt|-osrt|-owts|-ocsv|-oj|-ojf|-olrc|-ls|--output-.*)$/.test(arg)), false, platform + ': no output file is requested');
+        assert.deepEqual(args.slice(0, 2), ['-m', 'model.bin']);
+    }
+    // macOS runs the bundled recognizer, which takes the model path only.
+    assert.deepEqual(recognizerArgs('model.bin', 'darwin'), ['model.bin']);
 });
