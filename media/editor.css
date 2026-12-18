@@ -555,7 +555,8 @@ body[data-toc-visible="true"] {
 }
 
 #editor h4 {
-    font-size: 1em;
+    /* Larger than body text, so an H4 reads as a heading and not as a bold line. */
+    font-size: 1.1em;
     font-weight: 600;
     margin: 1em 0 0.5em 0;
 }
@@ -571,6 +572,66 @@ body[data-toc-visible="true"] {
     font-weight: 600;
     margin: 2em 0 0.5em 0;
     color: var(--vscode-descriptionForeground);
+}
+
+/* Heading folds (HeadingFoldManager). The toggle is a pseudo-element in the
+   editor's left padding, so it adds no node to the editable document. */
+#editor > :is(h1, h2, h3, h4, h5, h6) {
+    position: relative;
+}
+
+#editor > :is(h1, h2, h3, h4, h5, h6)::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: calc(-1 * var(--editor-pad-left));
+    width: var(--editor-pad-left);
+    height: 1lh;
+    background-color: var(--vscode-descriptionForeground);
+    -webkit-mask: var(--md-icon-chevron--down) center / 14px 14px no-repeat;
+    mask: var(--md-icon-chevron--down) center / 14px 14px no-repeat;
+    opacity: 0;
+    cursor: pointer;
+    transition: opacity 0.1s ease;
+    forced-color-adjust: none;
+}
+
+#editor > :is(h1, h2, h3, h4, h5, h6):hover::before,
+#editor > :is(h1, h2, h3, h4, h5, h6)[data-mdw-heading-folded]::before {
+    opacity: 1;
+}
+
+#editor > :is(h1, h2, h3, h4, h5, h6)[data-mdw-heading-folded]::before {
+    -webkit-mask-image: var(--md-icon-chevron--right);
+    mask-image: var(--md-icon-chevron--right);
+}
+
+/* A heading with nothing under it has nothing to fold: the next block ends
+   its section, or only editor UI (table insert lines) follows it. */
+#editor > :is(h1, h2, h3, h4, h5, h6):not(:has(~ :not([data-exclude-from-markdown="true"])))::before,
+#editor > h1:has(+ h1)::before,
+#editor > h2:has(+ :is(h1, h2))::before,
+#editor > h3:has(+ :is(h1, h2, h3))::before,
+#editor > h4:has(+ :is(h1, h2, h3, h4))::before,
+#editor > h5:has(+ :is(h1, h2, h3, h4, h5))::before,
+#editor > h6:has(+ :is(h1, h2, h3, h4, h5, h6))::before {
+    display: none;
+}
+
+#editor > :is(h1, h2, h3, h4, h5, h6)[data-mdw-heading-folded]::after {
+    content: "\22EF";
+    margin-left: 0.5em;
+    padding: 0 0.4em;
+    border-radius: 3px;
+    font-size: 0.75em;
+    font-weight: 400;
+    color: var(--vscode-descriptionForeground);
+    background-color: var(--vscode-editorWidget-background, rgba(127, 127, 127, 0.15));
+    vertical-align: middle;
+}
+
+#editor > .mdw-heading-fold-hidden {
+    display: none !important;
 }
 
 #editor p {

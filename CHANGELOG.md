@@ -6,6 +6,13 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+### Added
+- Fold a section from its heading in the WYSIWYG view. Hovering a top-level heading (`H1`–`H6`) shows a chevron in the left margin; clicking it hides everything down to the next heading of the same or a higher level. Folds are view state: they are kept in the Webview state, survive document reloads and Undo/Redo, and are never written to the Markdown file. Arrow keys step over a folded section; search, the table of contents, and deleting into a folded section open it first.
+
+### Changed
+- `manulDown.toc.maxLevel` now defaults to `4`, so the sidebar table of contents lists `H1`–`H4`. The per-block default of inline `/toc` blocks stays `3`, because it is part of the saved Markdown.
+- Render `H4` at `1.1em` in the editor (was `1em`), matching the exports, so it reads as a heading and not as a bold line.
+
 ## [2.6.13] - 2026-12-17
 
 ### Fixed

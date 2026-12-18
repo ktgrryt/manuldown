@@ -49,7 +49,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     private static readonly defaultTocPanelWidthPx = 150;
     private static readonly minTocPanelWidthPx = 0;
     private static readonly maxTocPanelWidthPx = 480;
-    private static readonly defaultTocMaxLevel = 3;
+    private static readonly defaultTocMaxLevel = 4;
     private static readonly minTocMaxLevel = 1;
     private static readonly maxTocMaxLevel = 6;
     private readonly htmlConverter = new MarkdownHtmlConverter();

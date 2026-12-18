@@ -73,11 +73,11 @@ async function withDomFixture(editorHtml, options, callback) {
     }
 }
 
-test('manulDown.toc.maxLevel setting defaults to 3 and allows levels 1 through 6', () => {
+test('manulDown.toc.maxLevel setting defaults to 4 and allows levels 1 through 6', () => {
     const setting = manifest.contributes.configuration.properties['manulDown.toc.maxLevel'];
     assert.ok(setting);
     assert.equal(setting.type, 'integer');
-    assert.equal(setting.default, 3);
+    assert.equal(setting.default, 4);
     assert.equal(setting.minimum, 1);
     assert.equal(setting.maximum, 6);
     assert.deepEqual(setting.enum, [1, 2, 3, 4, 5, 6]);
@@ -85,29 +85,32 @@ test('manulDown.toc.maxLevel setting defaults to 3 and allows levels 1 through 6
     assert.ok(setting.description);
 });
 
-test('TableOfContentsManager defaults maxLevel to 3 and still assigns stable IDs to deeper headings', async () => {
+test('TableOfContentsManager defaults maxLevel to 4 and still assigns stable IDs to deeper headings', async () => {
     const html = '<h1>Title</h1><h2>Section</h2><h3>Subsection</h3><h4>Detail</h4><h5>Subdetail</h5><h6>Note</h6><h4>Detail</h4>';
     await withDomFixture(html, {}, ({ manager, editor, tocContent }) => {
-        assert.equal(manager.maxLevel, 3);
+        assert.equal(manager.maxLevel, 4);
         manager.update();
 
         const items = Array.from(tocContent.querySelectorAll('.toc-item'));
-        assert.deepEqual(items.map(item => item.textContent), ['Title', 'Section', 'Subsection']);
+        assert.deepEqual(items.map(item => item.textContent), ['Title', 'Section', 'Subsection', 'Detail', 'Detail']);
         assert.deepEqual(items.map(item => item.className), [
             'toc-item level-1 active',
             'toc-item level-2',
             'toc-item level-3',
+            'toc-item level-4',
+            'toc-item level-4',
         ]);
 
         // Deeper headings omitted from the sidebar still receive stable IDs.
         const h4s = editor.querySelectorAll('h4');
         assert.equal(h4s[0].getAttribute('data-mdw-heading-id'), 'detail');
         assert.equal(h4s[1].getAttribute('data-mdw-heading-id'), 'detail-1');
+        assert.equal(editor.querySelector('h5').getAttribute('data-mdw-heading-id'), 'subdetail');
         assert.equal(editor.querySelector('h6').getAttribute('data-mdw-heading-id'), 'note');
     });
 });
 
-test('setMaxLevel updates displayed sidebar headings dynamically and normalizes invalid inputs to 3', async () => {
+test('setMaxLevel updates displayed sidebar headings dynamically and normalizes invalid inputs to 4', async () => {
     const html = '<h1>One</h1><h2>Two</h2><h3>Three</h3><h4>Four</h4><h5>Five</h5><h6>Six</h6>';
     await withDomFixture(html, { maxLevel: 2 }, ({ manager, tocContent, normalizeTocMaxLevel }) => {
         manager.update();
@@ -134,21 +137,21 @@ test('setMaxLevel updates displayed sidebar headings dynamically and normalizes 
             ['One', 'Two', 'Three', 'Four', 'Five', 'Six']
         );
 
-        for (const invalid of [0, 7, -2, 3.5, Number.NaN, '4', null, undefined]) {
-            assert.equal(normalizeTocMaxLevel(invalid), 3);
+        for (const invalid of [0, 7, -2, 3.5, Number.NaN, '3', null, undefined]) {
+            assert.equal(normalizeTocMaxLevel(invalid), 4);
         }
         manager.setMaxLevel(99);
-        assert.equal(manager.maxLevel, 3);
+        assert.equal(manager.maxLevel, 4);
         assert.deepEqual(
             Array.from(tocContent.querySelectorAll('.toc-item')).map(item => item.textContent),
-            ['One', 'Two', 'Three']
+            ['One', 'Two', 'Three', 'Four']
         );
     });
 });
 
 test('sidebar hides when all headings exceed maxLevel and reveals when maxLevel increases', async () => {
     const html = '<h4>Deep Only</h4><h5>Deeper</h5>';
-    await withDomFixture(html, {}, ({ manager, editor, tocContainer, tocContent, flushRaf }) => {
+    await withDomFixture(html, { maxLevel: 3 }, ({ manager, editor, tocContainer, tocContent, flushRaf }) => {
         manager.update();
         flushRaf();
         assert.equal(tocContainer.classList.contains('hidden'), true);

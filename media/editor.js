@@ -74,6 +74,7 @@ import { CalloutManager, resolveCalloutService } from './vendor/callout-manager.
 import { MathManager } from './modules/MathManager.js';
 import { DragSelectionScroll } from './modules/DragSelectionScroll.js';
 import { TableOfContentsManager, normalizeTocMaxLevel } from './modules/TableOfContentsManager.js';
+import { HeadingFoldManager } from './modules/HeadingFoldManager.js';
 import { DOMUtils } from './modules/DOMUtils.js';
 import { TableManager } from './modules/TableManager.js';
 import { CodeBlockManager } from './modules/CodeBlockManager.js';
@@ -1390,6 +1391,12 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             allowInternalMetadata: true
         });
         normalizeLoadedEditorBoundaryWhitespace(sanitizedContainer);
+        // Rebuilding the document must not unfold it. The first render has no
+        // DOM to read the folds from, so it takes them from the Webview state.
+        const foldedHeadings = hasRenderedDocument
+            ? headingFoldManager.capture()
+            : (vscode.getState() || {}).foldedHeadings;
+        hasRenderedDocument = true;
         while (editor.firstChild) {
             editor.removeChild(editor.firstChild);
         }
@@ -1402,6 +1409,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         footnoteManager.refresh();
         inlineTocManager.refresh();
         calloutManager.refresh();
+        headingFoldManager.restore(foldedHeadings);
         // The formula being edited, if any, was replaced with the document.
         mathManager.dismissEditor();
     }
@@ -1920,10 +1928,26 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         shouldSuppressKeydownNav: (direction) => shouldSuppressKeydownNav(direction),
         recordCtrlNavHandled: (direction, fromCommand) => recordCtrlNavHandled(direction, fromCommand),
     });
+    // Heading folds are view state: which sections are folded lives in the
+    // Webview state (like the panel layout), never in the Markdown source.
+    const headingFoldManager = new HeadingFoldManager(editor, {
+        isMac,
+        isBlocked: () => isUpdating || editorLoadFailed,
+        onDidChange: (foldedHeadings) => {
+            vscode.setState({ ...(vscode.getState() || {}), foldedHeadings });
+            // Folding moves every heading below it.
+            tocManager.refreshHeadingPositions();
+            tocManager.updateActiveFromScroll(true, { scrollIntoView: false });
+            scheduleEditorOverflowStateUpdate();
+        }
+    });
+    let hasRenderedDocument = false;
     const tocManager = new TableOfContentsManager(editor, tocContainer, tocContent, tocEmpty, {
         enabled: settingsState.tocEnabled,
         maxLevel: settingsState.tocMaxLevel,
-        scrollDuration: TOC_SCROLL_DURATION_MS
+        scrollDuration: TOC_SCROLL_DURATION_MS,
+        isHeadingHidden: (heading) => headingFoldManager.isHidden(heading),
+        revealHeading: (heading) => headingFoldManager.reveal(heading)
     });
     function placeCaretAtEditorStart(selectionOverride = null) {
         if (!editor) return false;
@@ -2162,6 +2186,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             if (collapsedFrontMatter) {
                 codeBlockManager.setFrontMatterCollapsed(collapsedFrontMatter, false);
             }
+            headingFoldManager.reveal(container);
         },
         onWillReplace: (range) => {
             typingUndoGroup.break();
@@ -9225,6 +9250,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
     }
 
     let pendingHistoryFrontMatterCollapsed = null;
+    let pendingHistoryFoldedHeadings = null;
 
     function syncUiAfterHistoryRestore() {
         mathManager.dismissEditor();
@@ -9236,6 +9262,14 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         footnoteManager.refresh();
         inlineTocManager.refresh();
         calloutManager.refresh();
+        // A snapshot carries the folds of the moment it was taken. Undo and
+        // Redo change the document, not which sections the user has folded.
+        if (pendingHistoryFoldedHeadings !== null) {
+            headingFoldManager.restore(pendingHistoryFoldedHeadings);
+            pendingHistoryFoldedHeadings = null;
+        } else {
+            headingFoldManager.refresh();
+        }
         tocManager.cancelScrollAnimation();
         // A snapshot can carry a table cell selection, and the selected cells
         // it refers to are gone. Without this the next Backspace or paste
@@ -9283,6 +9317,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         pendingHistoryFrontMatterCollapsed = currentFrontMatter
             ? currentFrontMatter.getAttribute('data-front-matter-collapsed') === 'true'
             : null;
+        pendingHistoryFoldedHeadings = headingFoldManager.capture();
         if (direction === 'undo') {
             performed = stateManager.performUndo(
                 syncUiAfterHistoryRestore,
@@ -9295,6 +9330,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             );
         }
         pendingHistoryFrontMatterCollapsed = null;
+        pendingHistoryFoldedHeadings = null;
         if (!performed && !hadPendingViewportAnchor) {
             historyCaretViewportOffsetPending = null;
         }
@@ -19272,6 +19308,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                 mathManager.normalizeCaret();
                 opaqueSourceManager.normalizeCaret();
                 normalizeCaretInHiddenSourceCodeBlock();
+                headingFoldManager.normalizeCaret(window.getSelection());
             }
             if (!isUpdating) {
                 codeBlockGapManager.reconcile(window.getSelection(), isComposing || compositionUpdateGate.composing);
@@ -19476,6 +19513,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         setupEditor();
         tableManager.wrapTables();
         tocManager.setup();
+        headingFoldManager.setup();
         const savedViewState = vscode.getState();
         if (savedViewState?.sidePanelView === 'backlinks') {
             backlinksPanel.show(true);
@@ -20130,6 +20168,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                     break;
                 }
                 lastCaretIntentSource = 'keyboard';
+                headingFoldManager.noteNavigation(message.direction);
                 if (codeBlockManager.handleCursorMove?.(message.direction) === 'handled') {
                     recordCtrlNavHandled(message.direction, true);
                     break;

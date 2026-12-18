@@ -469,6 +469,7 @@ function loadCheckboxNavigation(fixture, nativeTopLine = true) {
     return new Function('editor', 'domUtils', 'cursorManager', 'footnoteManager', 'codeBlockGapManager', 'nativeTopLine', `
         const isMac = true;
         const inlineTocManager = { handleKeyDown: () => false };
+        const headingFoldManager = { noteNavigation() {} };
         const mathManager = { handleKeydown: () => false, normalizeCaret: () => false };
         const searchCloseSelection = null;
         let lastCaretIntentSource = 'pointer';

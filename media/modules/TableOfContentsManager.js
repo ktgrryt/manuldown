@@ -6,7 +6,7 @@ import { assignStableHeadingIds } from './MarkdownHeadingSlug.js';
  * 目次の表示、更新、ナビゲーション機能を提供
  */
 
-export const DEFAULT_TOC_MAX_LEVEL = 3;
+export const DEFAULT_TOC_MAX_LEVEL = 4;
 export const MIN_TOC_MAX_LEVEL = 1;
 export const MAX_TOC_MAX_LEVEL = 6;
 
@@ -31,6 +31,9 @@ export class TableOfContentsManager {
         this.tocUpdateTimeout = null;
         this.enabled = options.enabled !== false;
         this.maxLevel = normalizeTocMaxLevel(options.maxLevel);
+        // 折りたたまれた節の中の見出しを扱うためのフック（HeadingFoldManager が実装）
+        this.isHeadingHidden = typeof options.isHeadingHidden === 'function' ? options.isHeadingHidden : null;
+        this.revealHeading = typeof options.revealHeading === 'function' ? options.revealHeading : null;
         this.observer = null;
         this.headings = [];
         this.tocItems = [];
@@ -231,6 +234,8 @@ export class TableOfContentsManager {
      */
     scrollToHeading(heading) {
         if (!heading || !this.editor.contains(heading)) return;
+        // 折りたたまれた節の中の見出しは、位置を測る前に開いて見えるようにする。
+        this.revealHeading?.(heading);
         const editorRect = this.editor.getBoundingClientRect();
         const headingRect = heading.getBoundingClientRect();
         const rawTargetScrollTop = this.editor.scrollTop + (headingRect.top - editorRect.top);
@@ -274,6 +279,8 @@ export class TableOfContentsManager {
         const editorRect = this.editor.getBoundingClientRect();
         const editorScrollTop = this.editor.scrollTop;
         this.headingTops = this.headings.map(heading => {
+            // 隠れている見出しは位置を持たない。現在地の判定から外す。
+            if (this.isHeadingHidden?.(heading)) return null;
             const rect = heading.getBoundingClientRect();
             return rect.top - editorRect.top + editorScrollTop;
         });
@@ -308,6 +315,7 @@ export class TableOfContentsManager {
         let nextIndex = -1;
 
         for (let i = 0; i < this.headingTops.length; i++) {
+            if (this.headingTops[i] === null) continue;
             if (this.headingTops[i] <= scrollTop) {
                 nextIndex = i;
             } else {

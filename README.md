@@ -31,6 +31,8 @@ Switch between ManulDown and the Markdown source with the button in the editor t
 
 - Edit via the toolbar or by typing Markdown syntax such as `# Heading`, `**bold**`, `*italic*`, `- item`, `1. item`, or `` ```javascript ``.
 - Customize which buttons appear on the toolbar, in the **…** menu, or stay hidden via `manulDown.toolbar.items`.
+- Fold a section from its heading: hover a heading and click the chevron in the left margin. The fold hides everything down to the next heading of the same or a higher level. It is a view state only and is never written to the Markdown file.
+- The sidebar table of contents lists headings up to H4 by default (`manulDown.toc.maxLevel`).
 - Unchanged blocks, front matter, raw HTML, and reference definitions keep their original Markdown syntax.
 - Callouts support GitHub, Qiita, Zenn, Obsidian, and other dialects ([supported services](docs/callouts.md)).
 

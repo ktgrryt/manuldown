@@ -937,6 +937,12 @@ export class DOMUtils {
         removeTransientClass('.md-opaque-selected', 'md-opaque-selected');
         removeTransientClass('.mdw-callout-title.nav-selected', 'nav-selected');
         clone.querySelectorAll('.mdw-callout-title').forEach(title => title.setAttribute('aria-expanded', 'false'));
+        // Heading folds (see HeadingFoldManager) are view state too. Folding a
+        // section must neither reach the saved Markdown nor create an Undo step.
+        clone.querySelectorAll('[data-mdw-heading-folded]').forEach(heading => {
+            heading.removeAttribute('data-mdw-heading-folded');
+        });
+        removeTransientClass('.mdw-heading-fold-hidden', 'mdw-heading-fold-hidden');
 
         if (historyComparable) {
             // A TOC's presence is editable; its generated links are derived from

@@ -111,6 +111,7 @@ async function createFixture(html) {
         const typingUndoGroup = { break() {} };
         const captureHistoryCaretViewportOffset = () => {};
         const syncUiAfterHistoryRestore = () => {};
+        const headingFoldManager = { capture: () => [] };
         const revealCaretAfterHistoryRestore = () => {};
         const normalizeListRenderingAfterStructureChange = () => {};
         const notifyChange = () => {};

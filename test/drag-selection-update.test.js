@@ -33,6 +33,8 @@ function fixture() {
         footnoteManager: { cancelPendingDelete() {}, refresh() {} },
         inlineTocManager: { refresh() {} },
         calloutManager: { refresh() {} },
+        headingFoldManager: { capture: () => [], restore() {} },
+        vscode: { getState: () => undefined },
         mathManager: { dismissEditor() {} },
         performAuxiliaryHistoryCommand: () => false,
         flushPendingCaretPlacement: () => false,
@@ -49,6 +51,7 @@ function fixture() {
         let manualPointerSelection = null;
         let pendingListMouseAdjustment = {}, pendingInlineCodeSideClick = {}, pendingMouseDriftCorrection = {};
         let historyCaretViewportOffsetPending = null;
+        let hasRenderedDocument = false;
         const dragSelectionScroll = { stop: onStop };
         ${['stopManualPointerSelection', 'beginManualPointerSelection', 'updateManualPointerSelection',
         'replaceEditorContentFromHtml', 'performEditorHistoryCommand'].map(extract).join('\n')}
