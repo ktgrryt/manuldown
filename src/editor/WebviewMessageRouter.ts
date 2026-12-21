@@ -795,12 +795,15 @@ async function handleImageAndCleanupMessage(
             void vscodeApi.window.showErrorMessage(ctx.getImageTooLargeMessage());
             return true;
         case 'resolveImageSrc': {
+            if (ctx.isEditorDisposed() || !ctx.isCurrentPanel()) {
+                return true;
+            }
             const resolvedSrc = await ctx.resolveImageSrcForWebview(
                 typeof message.src === 'string' ? message.src : '',
                 document,
                 webviewPanel.webview
             );
-            if (!ctx.isEditorDisposed()) {
+            if (!ctx.isEditorDisposed() && ctx.isCurrentPanel()) {
                 webviewPanel.webview.postMessage({
                     type: 'resolvedImageSrc',
                     requestId: message.requestId,

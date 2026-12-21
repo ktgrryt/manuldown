@@ -63,6 +63,7 @@ function prepareAlignment(math: any, preview: any, source: string): void {
     const aligned = /^\s*\\begin\{(aligned|align\*)\}([\s\S]*?)\\end\{\1\}\s*$/.exec(source);
     if (
         aligned &&
+        annotation &&
         !/\\(?:begin|end)\{(?:aligned|align\*)\}/.test(aligned[2]) &&
         !/^\s*\[/.test(aligned[2]) &&
         !table.querySelector('.mml-eqn-num')
@@ -71,7 +72,7 @@ function prepareAlignment(math: any, preview: any, source: string): void {
         annotation.textContent = `\\begin{array}{${columns}}${aligned[2]}\\end{array}`;
         return;
     }
-    annotation.remove();
+    annotation?.remove();
     // KaTeX's MathML leaves equation numbers to CSS and omits explicit row tags.
     // Copy the labels from its presentation tree into their own editable cells.
     const tags = preview.querySelectorAll('.katex-tag > .vlist-t > .vlist-r:first-child > .vlist > span');
@@ -142,6 +143,9 @@ async function prepareEquations(root: any, mediaRoot: string, figures: WordFigur
                 strict: 'ignore', maxSize: 100, maxExpand: 1000,
             });
             const math = wrapper.querySelector('math');
+            if (!math) {
+                throw new Error('KaTeX output did not contain a MathML element.');
+            }
             // The wrapper supplies the paragraph. docx/html reads the TeX annotation for
             // native Word structures and uses the expanded MathML for unfamiliar macros.
             math.removeAttribute('display');

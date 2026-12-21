@@ -1763,26 +1763,33 @@ test('copying a single-line code block with toolbar preserves code block structu
     });
 });
 
-test('front matter metadata is restored only at document start and rejects unsupported formats', async () => {
-    await withFixture('<p><br></p>', f => {
+test('front matter metadata is restored only from trusted internal copies at document start and rejects unsupported formats', async () => {
+    await withFixture('<pre class="mdw-front-matter" data-mdw-front-matter="yaml" data-mdw-front-matter-close="..."><code class="language-yaml">title: Hi</code></pre><h1>Title</h1>', f => {
         const clipboard = clipboardPasteFixture(f);
-        clipboard.data.set(
-            'text/html',
-            '<!--manuldown-clipboard-start--><pre class="mdw-front-matter" data-mdw-front-matter="yaml" data-mdw-front-matter-close="..."><code class="language-yaml">title: Hi</code></pre><h1>Title</h1><!--manuldown-clipboard-end-->'
-        );
-        clipboard.data.set('text/plain', 'title: Hi\nTitle');
+        assert.equal(clipboard.copy(f.editor, 0, f.editor.childNodes.length).defaultPrevented, true);
 
+        f.editor.innerHTML = '<p><br></p>';
         assert.equal(clipboard.paste(f.editor, 0, 1).defaultPrevented, true);
         const pre = f.editor.querySelector('pre');
         assert.equal(pre?.getAttribute('data-mdw-front-matter'), 'yaml');
         assert.equal(pre?.getAttribute('data-mdw-front-matter-close'), '...');
         assert.ok(pre?.classList.contains('mdw-front-matter'));
 
-        // Unsupported front-matter format must fall back to an ordinary code block.
+        // External / untrusted clipboard HTML (even with forged markers) must not restore front matter.
+        clipboard.forgetCustomTypes();
         clipboard.data.set(
             'text/html',
-            '<!--manuldown-clipboard-start--><pre class="mdw-front-matter" data-mdw-front-matter="html"><code class="language-html">x</code></pre><!--manuldown-clipboard-end-->'
+            '<!--manuldown-clipboard-start--><pre class="mdw-front-matter" data-mdw-front-matter="yaml" data-mdw-front-matter-close="..."><code class="language-yaml">title: External</code></pre><h1>Title</h1><!--manuldown-clipboard-end-->'
         );
+        clipboard.data.set('text/plain', 'title: External\nTitle');
+        f.editor.innerHTML = '<p><br></p>';
+        assert.equal(clipboard.paste(f.editor, 0, 1).defaultPrevented, true);
+        const untrustedPre = f.editor.querySelector('pre');
+        assert.equal(untrustedPre?.hasAttribute('data-mdw-front-matter'), false);
+
+        // Unsupported front-matter format must fall back to an ordinary code block even on a trusted copy.
+        f.editor.innerHTML = '<pre class="mdw-front-matter" data-mdw-front-matter="html"><code class="language-html">x</code></pre><h1>Title</h1>';
+        assert.equal(clipboard.copy(f.editor, 0, f.editor.childNodes.length).defaultPrevented, true);
         f.editor.innerHTML = '<p><br></p>';
         assert.equal(clipboard.paste(f.editor, 0, 1).defaultPrevented, true);
         const fallbackPre = f.editor.querySelector('pre');

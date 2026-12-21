@@ -1278,24 +1278,26 @@ export function createPasteController(deps) {
             });
         }
         let frontMatterSpec = null;
-        const firstTemplateChild = Array.from(tocTemplate.content.childNodes || []).find((child) => !(
-            child.nodeType === Node.TEXT_NODE && (child.textContent || '').trim() === ''
-        ));
-        if (
-            firstTemplateChild &&
-            firstTemplateChild.nodeType === Node.ELEMENT_NODE &&
-            firstTemplateChild.tagName === 'PRE' &&
-            firstTemplateChild.hasAttribute('data-mdw-front-matter')
-        ) {
-            const format = String(firstTemplateChild.getAttribute('data-mdw-front-matter') || '').trim().toLowerCase();
-            if (format === 'yaml' || format === 'toml') {
-                const close = format === 'yaml' && firstTemplateChild.getAttribute('data-mdw-front-matter-close') === '...'
-                    ? '...'
-                    : '';
-                let id = `mdw-front-matter-copy-${Date.now()}`;
-                while (tocTemplate.content.querySelector(`[id="${id}"]`)) id += '-x';
-                firstTemplateChild.id = id;
-                frontMatterSpec = { id, format, close };
+        if (trustedInternalContent) {
+            const firstTemplateChild = Array.from(tocTemplate.content.childNodes || []).find((child) => !(
+                child.nodeType === Node.TEXT_NODE && (child.textContent || '').trim() === ''
+            ));
+            if (
+                firstTemplateChild &&
+                firstTemplateChild.nodeType === Node.ELEMENT_NODE &&
+                firstTemplateChild.tagName === 'PRE' &&
+                firstTemplateChild.hasAttribute('data-mdw-front-matter')
+            ) {
+                const format = String(firstTemplateChild.getAttribute('data-mdw-front-matter') || '').trim().toLowerCase();
+                if (format === 'yaml' || format === 'toml') {
+                    const close = format === 'yaml' && firstTemplateChild.getAttribute('data-mdw-front-matter-close') === '...'
+                        ? '...'
+                        : '';
+                    let id = `mdw-front-matter-copy-${Date.now()}`;
+                    while (tocTemplate.content.querySelector(`[id="${id}"]`)) id += '-x';
+                    firstTemplateChild.id = id;
+                    frontMatterSpec = { id, format, close };
+                }
             }
         }
         const nativeImageSlots = [];

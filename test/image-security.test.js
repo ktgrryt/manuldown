@@ -238,7 +238,7 @@ test('image display verifies real paths and does not grant workspace resource ro
     const src = await f.provider.resolveImageSrcForWebview('./valid.png', document, f.webview);
     assert.equal(src, dataUrl);
     const roots = f.provider.getWebviewLocalResourceRoots();
-    assert.deepEqual(roots.map(root => root.fsPath), [path.join(f.root, 'extension')]);
+    assert.deepEqual(roots.map(root => root.fsPath), [path.join(f.root, 'extension', 'media')]);
     assert.ok(!roots.some(root => root.fsPath === f.workspace));
     const preserved = f.provider.htmlToMarkdown(`<p><img src="${src}" data-md-path="./valid.png" alt="pic"></p>`, { ...document, getText: () => '' });
     assert.equal(preserved, '![pic](./valid.png)\n');

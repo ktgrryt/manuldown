@@ -107,12 +107,32 @@ window.manulPdfReady = (async () => {
             const id = code.parentElement.getAttribute('data-export-block');
             if (id) container.setAttribute('data-export-block', id);
             try {
-                const { svg } = await deadline(window.mermaid.render(allocateMermaidId(), diagramSource), 'Diagram rendering');
+                const diagramId = allocateMermaidId();
+                const { svg } = await deadline(window.mermaid.render(diagramId, diagramSource), 'Diagram rendering');
                 // Parse and sanitize in an inert <template> before attaching to the DOM.
                 const template = document.createElement('template');
                 template.innerHTML = typeof svg === 'string' ? svg : '';
                 if (window.ManulDownMermaidSanitizer && typeof window.ManulDownMermaidSanitizer.sanitizeMermaidDomTree === 'function') {
-                    window.ManulDownMermaidSanitizer.sanitizeMermaidDomTree(template.content);
+                    const svgEl = template.content.querySelector('svg');
+                    const rootId = svgEl?.getAttribute('id') || diagramId;
+                    const idMap = new Map();
+                    for (const node of template.content.querySelectorAll('[id]')) {
+                        const rawId = node.getAttribute('id');
+                        if (!rawId) continue;
+                        if (rawId === rootId || rawId.startsWith(`${rootId}-`)) {
+                            idMap.set(rawId, rawId);
+                        } else {
+                            idMap.set(rawId, `${rootId}-${rawId}`);
+                        }
+                    }
+                    const replaceIds = text => text.replace(/#([A-Za-z0-9_.:-]+)/g, (match, id) =>
+                        idMap.has(id) ? `#${idMap.get(id)}` : match
+                    );
+                    window.ManulDownMermaidSanitizer.sanitizeMermaidDomTree(template.content, {
+                        idMap,
+                        transformText: replaceIds,
+                        scopeSelector: rootId ? `#${rootId}` : '',
+                    });
                 } else {
                     template.innerHTML = '';
                 }

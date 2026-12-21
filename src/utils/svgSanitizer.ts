@@ -179,13 +179,15 @@ function normalizeCssInput(cssText: string): string {
 }
 
 function decodeCssEscapes(cssText: string): string {
-    return normalizeCssInput(cssText).replace(/\\([0-9a-f]{1,6})[\t\n ]?|\\([^\n])/gi, (_m, hex, lit) => {
-        if (hex) {
-            const cp = Number.parseInt(hex, 16);
-            return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
-        }
-        return lit || '';
-    });
+    return normalizeCssInput(cssText)
+        .replace(/\\\n/g, '')
+        .replace(/\\([0-9a-f]{1,6})[\t\n ]?|\\([^\n])/gi, (_m, hex, lit) => {
+            if (hex) {
+                const cp = Number.parseInt(hex, 16);
+                return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+            }
+            return lit || '';
+        });
 }
 
 function replaceCssFunctionCalls(

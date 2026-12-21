@@ -367,7 +367,12 @@ test('typing link and image titles waits until their entire destination has clos
                 });
                 const expectedDestination = destination.trim().replace(/^<|>$/g, '');
                 const node = result.target.querySelector(tag);
-                assert.equal(node.getAttribute(attribute), expectedDestination);
+                if (tag === 'img') {
+                    assert.equal(node.getAttribute('src'), null);
+                    assert.equal(node.getAttribute('data-md-path'), expectedDestination);
+                } else {
+                    assert.equal(node.getAttribute(attribute), expectedDestination);
+                }
                 assert.equal(node.getAttribute('title'), title);
                 assert.equal(result.target.firstChild.textContent, before);
                 assert.equal(result.target.lastChild.textContent, after);
@@ -585,7 +590,9 @@ test('link and image shortcuts wait for balanced parentheses in their destinatio
             assert.equal(pending.editor.querySelector('p').textContent, incomplete);
             const complete = await convertAt(`<p>${incomplete})</p>`, first, undefined, ')');
             assert.equal(complete.converted, true);
-            assert.equal(complete.editor.querySelector(tag).getAttribute(attribute), destination);
+            const completeNode = complete.editor.querySelector(tag);
+            assert.equal(completeNode.getAttribute(tag === 'img' ? 'data-md-path' : attribute), destination);
+            if (tag === 'img') assert.equal(completeNode.getAttribute('src'), null);
         }
         for (const [target, expected] of [
             ['https://example.test/a\\(b\\)', 'https://example.test/a(b)'],
@@ -595,7 +602,9 @@ test('link and image shortcuts wait for balanced parentheses in their destinatio
             const result = await convertAt(`<p>${prefix}[x](${target.replace(/</g, '&lt;').replace(/>/g, '&gt;')})</p>`,
                 first, undefined, ')');
             assert.equal(result.converted, true, target);
-            assert.equal(result.editor.querySelector(tag).getAttribute(attribute), expected);
+            const resultNode = result.editor.querySelector(tag);
+            assert.equal(resultNode.getAttribute(tag === 'img' ? 'data-md-path' : attribute), expected);
+            if (tag === 'img') assert.equal(resultNode.getAttribute('src'), null);
         }
     }
 });
@@ -614,7 +623,8 @@ test('link and image shortcuts preserve quoted titles through Markdown saving', 
                     before.length + syntax.length, ')');
                 assert.equal(result.converted, true, syntax);
                 const node = result.editor.querySelector(tag);
-                assert.equal(node.getAttribute(attribute), destination);
+                assert.equal(node.getAttribute(tag === 'img' ? 'data-md-path' : attribute), destination);
+                if (tag === 'img') assert.equal(node.getAttribute('src'), null);
                 assert.equal(node.getAttribute('title'), title);
                 assert.equal(result.editor.querySelector('p').firstChild.textContent, before);
                 assert.equal(result.editor.querySelector('p').lastChild.textContent, after);
@@ -666,7 +676,9 @@ test('angle destinations after spaces or tabs wait for the final closing parenth
                     } else {
                         assert.equal(result.converted, true, syntax);
                         assert.equal(result.notified, 1, syntax);
-                        assert.equal(paragraph.querySelector(tag).getAttribute(attribute), destination);
+                        const node = paragraph.querySelector(tag);
+                        assert.equal(node.getAttribute(tag === 'img' ? 'data-md-path' : attribute), destination);
+                        if (tag === 'img') assert.equal(node.getAttribute('src'), null);
                         assert.equal(paragraph.firstChild.textContent, before);
                         assert.equal(paragraph.lastChild.textContent, after);
                         assert.equal(result.range.startContainer, paragraph.lastChild);

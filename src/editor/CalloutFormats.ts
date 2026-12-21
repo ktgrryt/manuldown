@@ -129,12 +129,28 @@ export function fencedDescriptor(header: string): FencedDescriptor | null {
         return descriptor(header, 'quarto', bareQuarto[2], bareQuarto[3], bareQuarto[1].length);
     }
     const quarto = /^( {0,3}(:{3,})[ \t]*\{)(.*)\}[ \t]*(?::{3,}[ \t]*)?$/.exec(header);
-    if (!quarto) { return null; }
+    if (!quarto || header.length > 1024) { return null; }
     const attrs = readAttributes(quarto[3]);
     const classes = attrs?.filter(attr => attr.key === '.' && attr.value.startsWith('callout-'));
-    if (!attrs || classes?.length !== 1) { return null; }
+    if (!attrs || attrs.length > 16 || classes?.length !== 1) { return null; }
     const titles = attrs.filter(attr => attr.key === 'title');
-    if (titles.length > 1 || attrs.some(attr => !['.', '#', 'title', 'collapse', 'icon', 'appearance'].includes(attr.key))) { return null; }
+    if (titles.length > 1) { return null; }
+    const isValidQuartoAttribute = (attr: Attribute): boolean => {
+        if (attr.key === '.' || attr.key === '#') {
+            return /^[A-Za-z0-9_-]{1,64}$/.test(attr.value);
+        }
+        if (attr.key === 'title') {
+            return attr.value.length <= 512;
+        }
+        if (attr.key === 'collapse' || attr.key === 'icon') {
+            return /^(?:true|false)$/i.test(attr.value);
+        }
+        if (attr.key === 'appearance') {
+            return /^(?:default|simple|minimal)$/i.test(attr.value);
+        }
+        return false;
+    };
+    if (attrs.some(attr => !isValidQuartoAttribute(attr))) { return null; }
     const kind = classes[0], prefix = 'callout-'.length;
     return descriptor(header, 'quarto', quarto[2], kind.value.slice(prefix), quarto[1].length + kind.offset + prefix,
         titles[0]?.value, attrs.length > 1 + titles.length);

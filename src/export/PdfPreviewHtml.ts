@@ -21,7 +21,7 @@ export function getPdfPreviewHtml(webview: vscode.Webview, extensionUri: vscode.
     const icon = (name: keyof typeof icons) => `<span class="md-icon md-icon--${icons[name]}" aria-hidden="true"></span>`;
     return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} data: blob:; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource} blob: data:; script-src 'nonce-${nonce}' ${webview.cspSource} 'wasm-unsafe-eval'; worker-src blob:; connect-src ${webview.cspSource}; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} data: blob:; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource} blob: data:; script-src 'nonce-${nonce}' ${webview.cspSource} 'wasm-unsafe-eval'; script-src-attr 'none'; worker-src blob:; connect-src ${webview.cspSource}; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
 <title>PDF preview</title><style>${getLoadingSpinnerCss('.pdf-loading-spinner')}</style><link rel="stylesheet" href="${asset('ui-chrome.css')}"><link rel="stylesheet" href="${asset('pdf-preview.css')}">
 </head><body class="pdf-preview md-preview" data-assets="${asset('vendor/pdfjs/')}">
 <header class="preview-toolbar md-preview-toolbar">

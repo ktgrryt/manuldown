@@ -1,4 +1,5 @@
 import * as fs from 'fs/promises';
+import { constants as fsConstants } from 'fs';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
@@ -331,10 +332,16 @@ export async function saveWorkspaceTranscript(
     }
 }
 
+const READ_NOFOLLOW_FLAGS = fsConstants.O_RDONLY | (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0);
+
 async function isTranscriptFileCandidate(filePath: string): Promise<boolean> {
     let handle: fs.FileHandle | undefined;
     try {
-        handle = await fs.open(filePath, 'r');
+        handle = await fs.open(filePath, READ_NOFOLLOW_FLAGS);
+        const stat = await handle.stat();
+        if (!stat.isFile() || stat.size > MAX_TRANSCRIPT_BYTES) {
+            return false;
+        }
         const buffer = Buffer.alloc(160);
         const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
         const head = buffer.subarray(0, bytesRead).toString('utf8');
@@ -456,12 +463,16 @@ export async function scanWorkspaceTranscripts(
 
     const sessions: Session[] = [];
     for (const filePath of candidateFiles) {
+        let handle: fs.FileHandle | undefined;
         try {
             const stat = await fs.lstat(filePath);
             if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_TRANSCRIPT_BYTES) { continue; }
             const canonicalFile = await fs.realpath(filePath);
             if (!isNativePathWithinDirectory(canonicalFile, canonicalRoot)) { continue; }
-            const content = await fs.readFile(filePath, 'utf8');
+            handle = await fs.open(filePath, READ_NOFOLLOW_FLAGS);
+            const fdStat = await handle.stat();
+            if (!fdStat.isFile() || fdStat.size > MAX_TRANSCRIPT_BYTES) { continue; }
+            const content = await handle.readFile({ encoding: 'utf8' });
             const parsed = parseTranscriptRecord(content, filePath, {
                 workspace: options.workspace,
                 boundaryDir: canonicalRoot,
@@ -470,6 +481,8 @@ export async function scanWorkspaceTranscripts(
             if (parsed) { sessions.push(parsed); }
         } catch {
             continue;
+        } finally {
+            await handle?.close().catch(() => {});
         }
     }
     return sessions.sort((a, b) => b.created - a.created);
@@ -595,12 +608,26 @@ export class SessionStore {
         const sessions: Session[] = [];
         for (const file of files.filter(f => /^[a-f0-9-]{36}\.json$/.test(f))) {
             let item: Session;
+            let handle: fs.FileHandle | undefined;
             try {
-                item = JSON.parse(await fs.readFile(path.join(directory, file), 'utf8'));
+                const fullPath = path.join(directory, file);
+                const lstat = await fs.lstat(fullPath);
+                if (lstat.isSymbolicLink() || !lstat.isFile() || lstat.size > MAX_TRANSCRIPT_BYTES) {
+                    continue;
+                }
+                handle = await fs.open(fullPath, READ_NOFOLLOW_FLAGS);
+                const fdStat = await handle.stat();
+                if (!fdStat.isFile() || fdStat.size > MAX_TRANSCRIPT_BYTES) {
+                    continue;
+                }
+                item = JSON.parse(await handle.readFile({ encoding: 'utf8' }));
             } catch (error) {
                 // A different window can discard a session while this list is open, and a crash can leave corrupt JSON.
-                if ((error as NodeJS.ErrnoException).code === 'ENOENT' || error instanceof SyntaxError) { continue; }
+                const code = (error as NodeJS.ErrnoException).code;
+                if (code === 'ENOENT' || code === 'ELOOP' || error instanceof SyntaxError) { continue; }
                 throw error;
+            } finally {
+                await handle?.close().catch(() => {});
             }
             if (!item || typeof item !== 'object') { continue; }
             if (

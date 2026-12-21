@@ -1,77 +1,88 @@
-const STRIPPED_NATIVE_ENV_KEYS = new Set([
-    'gconv_path',
-    'developer_dir',
-    'xcode_developer_dir_path',
-    'toolchains',
-    'sdkroot',
-    'compiler_path',
-    'cpath',
-    'c_include_path',
-    'cplus_include_path',
-    'objc_include_path',
-    'objcplus_include_path',
-    'library_path',
-    'lib',
-    'devpath',
-    'appdomain_manager_asm',
-    'appdomain_manager_type',
-    'cor_enable_profiling',
-    'node_options',
-    'node_extra_ca_certs',
-    'electron_run_as_node',
-    'sslkeylogfile',
-    'openssl_conf',
-    'openssl_modules',
-    'openssl_engines',
-    'chrome_log_file',
-    'pythonpath',
-    'pythonstartup',
-    'perl5opt',
-    'perl5lib',
-    'rubyopt',
-    'rubylib',
-    'gtk_modules',
-    'ladspa_path',
-    'lv2_path',
-    'frei0r_path',
-    'libva_drivers_path',
-    'vdpau_driver_path',
-    'alsa_config_path',
-    'alsa_plugin_dir',
-    'bash_env',
-    'env',
-    'tar_options',
-    'unzip',
-    'unzipopt',
-    'zipinfo',
-    'zipinfoopt',
-    'ggml_metal_path_resources',
+const ALLOWED_NATIVE_ENV_KEYS = new Set([
+    // POSIX / cross-platform essentials
+    'path',
+    'home',
+    'user',
+    'logname',
+    'lang',
+    'tz',
+    'tmpdir',
+    'tmp',
+    'temp',
+    'term',
+    'colorterm',
+    'no_color',
+    // macOS GUI / CoreFoundation / launchd session context
+    '__cf_user_text_encoding',
+    'cf_user_text_encoding',
+    'securitysessionid',
+    'xpc_flags',
+    'xpc_service_name',
+    // Linux desktop / headless browser / PulseAudio & PipeWire
+    'display',
+    'wayland_display',
+    'xauthority',
+    'xdg_runtime_dir',
+    'xdg_config_home',
+    'xdg_cache_home',
+    'xdg_data_home',
+    'xdg_session_type',
+    'dbus_session_bus_address',
+    'pulse_server',
+    'pulse_runtime_path',
+    'pulse_cookie',
+    'pipewire_runtime_dir',
+    // Windows system / browser / .NET toolchain paths
+    'systemroot',
+    'windir',
+    'systemdrive',
+    'comspec',
+    'userprofile',
+    'homedrive',
+    'homepath',
+    'localappdata',
+    'appdata',
+    'programdata',
+    'programfiles',
+    'programfiles(x86)',
+    'commonprogramfiles',
+    'commonprogramfiles(x86)',
+    'pathext',
+    'os',
+    'number_of_processors',
+    'processor_architecture',
+    'processor_identifier',
+    'processor_level',
+    'processor_revision',
+    'username',
+    'userdomain',
+    'computername',
 ]);
 
-const STRIPPED_NATIVE_ENV_PREFIXES = [
-    'dyld_',
-    'ld_',
-    'complus_',
-    'cor_profiler',
-    'coreclr_',
-    'dotnet_',
-    'bash_func_',
+const ALLOWED_NATIVE_ENV_PREFIXES = [
+    'lc_',
 ];
 
+/**
+ * Build a minimal, allowlist-filtered environment for native child processes
+ * (headless Chromium, whisper.cpp, audio capture helpers, system archive/compiler
+ * tools) so credentials/API tokens and loader/runtime-injection variables are
+ * never inherited from the extension host.
+ */
 export function sanitizedNativeEnv(
     extra?: Record<string, string>,
     baseEnv: NodeJS.ProcessEnv = process.env
 ): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {};
     for (const [key, value] of Object.entries(baseEnv)) {
-        const lower = key.toLowerCase();
-        if (
-            STRIPPED_NATIVE_ENV_KEYS.has(lower) ||
-            STRIPPED_NATIVE_ENV_PREFIXES.some(prefix => lower.startsWith(prefix))
-        ) {
+        if (value === undefined) {
             continue;
         }
-        if (value !== undefined) {
+        const lower = key.toLowerCase();
+        if (
+            ALLOWED_NATIVE_ENV_KEYS.has(lower) ||
+            ALLOWED_NATIVE_ENV_PREFIXES.some(prefix => lower.startsWith(prefix))
+        ) {
             env[key] = value;
         }
     }

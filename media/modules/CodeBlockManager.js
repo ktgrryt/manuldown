@@ -812,6 +812,20 @@ export class CodeBlockManager {
             this._setMermaidPreviewStatus(this._ensureMermaidPreview(pre), 'No Mermaid diagram to display.', false);
             return;
         }
+        const MAX_EDITOR_MERMAID_DIAGRAMS = 200;
+        const mermaidBlocks = Array.from(this.editor.querySelectorAll('pre > code'))
+            .map(el => el.closest('pre'))
+            .filter(block => block && this._isMermaidLanguage(this._getCodeBlockLanguage(block.querySelector('code'))));
+        const diagramIndex = mermaidBlocks.indexOf(pre);
+        if (diagramIndex >= MAX_EDITOR_MERMAID_DIAGRAMS) {
+            this._clearMermaidPreview(pre);
+            this._setMermaidPreviewStatus(
+                this._ensureMermaidPreview(pre),
+                `Mermaid preview limit reached (${MAX_EDITOR_MERMAID_DIAGRAMS} diagrams).`,
+                false
+            );
+            return;
+        }
 
         // Even a cache hit supersedes every older asynchronous render.
         const token = Symbol('mermaid-render');

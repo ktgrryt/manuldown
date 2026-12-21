@@ -2090,10 +2090,9 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     }
 
     private getWebviewLocalResourceRoots(): vscode.Uri[] {
-        // Workspace images are validated and transferred by the host. A broad
-        // resource root would let a forged URL/SVG bypass that validation via
-        // a workspace symlink, since VS Code checks these roots lexically.
-        return [this.context.extensionUri];
+        // Workspace images are validated and transferred by the host. Restrict
+        // static resource roots strictly to the extension's media/ directory.
+        return [vscode.Uri.joinPath(this.context.extensionUri, 'media')];
     }
 
     private loadCustomSlashCommandsFromDisk(): Promise<CustomSlashCommandTemplate[]> {

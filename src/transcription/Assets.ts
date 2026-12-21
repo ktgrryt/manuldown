@@ -44,7 +44,7 @@ export function resolveWindowsSystemRoot(rawEnv: string | undefined = process.en
         return fallback;
     }
     const rawSegments = trimmed.slice(3).split(/[\\/]+/).filter(Boolean);
-    if (rawSegments.some(segment => segment === '.' || segment === '..')) {
+    if (rawSegments.length === 0 || rawSegments.some(segment => segment === '.' || segment === '..')) {
         return fallback;
     }
     const normalized = path.win32.normalize(trimmed).replace(/\\+$/, '');
@@ -116,8 +116,8 @@ async function collectRuntimeEntries(
 
 export async function writeRuntimeManifest(rootDir: string, signal?: AbortSignal): Promise<Record<string, string>> {
     const realRoot = await fs.realpath(rootDir);
-    const files: Record<string, string> = {};
-    const symlinks: Record<string, string> = {};
+    const files: Record<string, string> = Object.create(null);
+    const symlinks: Record<string, string> = Object.create(null);
     await collectRuntimeEntries(rootDir, realRoot, rootDir, files, symlinks, signal);
     const payload = JSON.stringify({ version: 1, files, symlinks }, null, 2);
     const manifestPath = path.join(rootDir, RUNTIME_MANIFEST_NAME);
@@ -200,8 +200,8 @@ export async function verifyRuntimeManifest(
     }
     // Walk the actual runtime tree so unexpected sideloaded files (e.g. extra DLL/.so/.dylib),
     // intermediate directory symlinks, or retargeted framework symlinks cannot bypass verification.
-    const actualFiles: Record<string, string> = {};
-    const actualSymlinks: Record<string, string> = {};
+    const actualFiles: Record<string, string> = Object.create(null);
+    const actualSymlinks: Record<string, string> = Object.create(null);
     try {
         await collectRuntimeEntries(rootDir, realRoot, rootDir, actualFiles, actualSymlinks, signal);
     } catch {
@@ -294,6 +294,7 @@ export async function exists(file: string) {
 
 export interface Runtime { executable: string; capture: string; }
 export class Assets {
+    private readonly sessionManifestHashes = new Map<string, string>();
     constructor(
         readonly root: string,
         private native: string,
@@ -351,11 +352,17 @@ export class Assets {
             }
             try {
                 const stored = await this.digestStore.get(digestKey);
-                return { available: true, hash: typeof stored === 'string' ? stored : undefined };
+                if (typeof stored === 'string' && stored.length > 0) {
+                    return { available: true, hash: stored };
+                }
+                const sessionHash = this.sessionManifestHashes.get(digestKey);
+                return { available: true, hash: sessionHash };
             } catch {
-                // Fail closed when a configured digest store cannot be read so an
-                // unanchored on-disk manifest is never trusted blindly.
-                return { available: true, hash: undefined };
+                // Fail closed across restarts when the keyring cannot be read,
+                // while still allowing a runtime freshly built and verified
+                // within this process session to be reused without infinite rebuilds.
+                const sessionHash = this.sessionManifestHashes.get(digestKey);
+                return { available: true, hash: sessionHash };
             }
         };
         const verifyCachedRuntime = async (targetDir: string): Promise<boolean> => {
@@ -452,7 +459,14 @@ export class Assets {
                 }
                 try {
                     await this.digestStore.store(digestKey, stageManifestHash);
-                } catch { /* Keyring may be unavailable in headless environments. */ }
+                    this.sessionManifestHashes.delete(digestKey);
+                } catch {
+                    // Keyring may be unavailable in headless environments. Anchor the
+                    // digest in process memory for this session so the verified runtime
+                    // is not deleted and rebuilt on every recording.
+                    this.sessionManifestHashes.set(digestKey, stageManifestHash);
+                    console.warn('[transcription] Could not persist runtime manifest hash in SecretStorage; caching digest for the current session only.');
+                }
             };
             try {
                 await fs.rename(stage, dir);

@@ -64,6 +64,10 @@ const MERMAID_CSS_PRESENTATION_ATTRS = new Set([
 ]);
 
 const SAFE_FRAGMENT_REF = /^#[A-Za-z0-9_.:-]+$/;
+const MAX_MERMAID_USE_DEPTH = 12;
+const MAX_MERMAID_EXPANDED_NODES = 20000;
+const MERMAID_ROOT_VAR_RULE_PATTERN = /(#[A-Za-z_][A-Za-z0-9_.:-]*)\s+:root\s*\{([^{}]*)\}/gi;
+const SAFE_MERMAID_FONT_DECL_PATTERN = /^--mermaid-(?:alt-)?font-family\s*:\s*[^;{}<>\\]+$/i;
 const RESERVED_MERMAID_IDS = new Set([
     'editor',
     'editor-loading',
@@ -126,6 +130,13 @@ function isAllowedMermaidAttribute(lowerName) {
         return true;
     }
     if (/^data-[a-z0-9_-]+$/.test(lowerName)) {
+        if (
+            lowerName === 'data-exclude-from-markdown' ||
+            lowerName.startsWith('data-mdw-') ||
+            lowerName.startsWith('data-export-')
+        ) {
+            return false;
+        }
         return true;
     }
     return false;
@@ -172,16 +183,310 @@ function normalizeMermaidCssInput(cssText) {
 }
 
 function decodeMermaidCssEscapes(cssText) {
-    return normalizeMermaidCssInput(cssText).replace(/\\([0-9a-f]{1,6})[\t\n ]?|\\([^\n])/gi, (_match, hex, literal) => {
-        if (hex) {
-            const codePoint = Number.parseInt(hex, 16);
-            if (Number.isFinite(codePoint) && codePoint > 0 && codePoint <= 0x10ffff) {
-                return String.fromCodePoint(codePoint);
+    return normalizeMermaidCssInput(cssText)
+        .replace(/\\\n/g, '')
+        .replace(/\\([0-9a-f]{1,6})[\t\n ]?|\\([^\n])/gi, (_match, hex, literal) => {
+            if (hex) {
+                const codePoint = Number.parseInt(hex, 16);
+                if (Number.isFinite(codePoint) && codePoint > 0 && codePoint <= 0x10ffff) {
+                    return String.fromCodePoint(codePoint);
+                }
+                return '';
             }
+            return literal || '';
+        });
+}
+
+function rewriteSafeMermaidRootFontRules(cssText) {
+    return cssText.replace(MERMAID_ROOT_VAR_RULE_PATTERN, (match, idSelector, body) => {
+        const declarations = String(body || '')
+            .split(';')
+            .map(part => part.trim())
+            .filter(Boolean);
+        if (declarations.length === 0) {
             return '';
         }
-        return literal || '';
+        if (declarations.every(decl => SAFE_MERMAID_FONT_DECL_PATTERN.test(decl))) {
+            return `${idSelector}{${declarations.join(';')};}`;
+        }
+        return match;
     });
+}
+
+function isSelectorScopedTo(selector, scopeSelector) {
+    const trimmed = String(selector || '').trim();
+    if (!trimmed || !trimmed.startsWith(scopeSelector)) {
+        return false;
+    }
+    if (trimmed.length === scopeSelector.length) {
+        return true;
+    }
+    const next = trimmed[scopeSelector.length];
+    return /[\s>+~.:[#]/.test(next);
+}
+
+function splitCssSelectors(selectorList) {
+    const parts = [];
+    let start = 0;
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    let quote = '';
+    for (let i = 0; i < selectorList.length; i++) {
+        const ch = selectorList[i];
+        if (quote) {
+            if (ch === '\\' && i + 1 < selectorList.length) {
+                i++;
+                continue;
+            }
+            if (ch === quote) quote = '';
+            continue;
+        }
+        if (ch === '"' || ch === '\'') {
+            quote = ch;
+        } else if (ch === '(') {
+            parenDepth++;
+        } else if (ch === ')') {
+            parenDepth = Math.max(0, parenDepth - 1);
+        } else if (ch === '[') {
+            bracketDepth++;
+        } else if (ch === ']') {
+            bracketDepth = Math.max(0, bracketDepth - 1);
+        } else if (ch === ',' && parenDepth === 0 && bracketDepth === 0) {
+            parts.push(selectorList.slice(start, i));
+            start = i + 1;
+        }
+    }
+    parts.push(selectorList.slice(start));
+    return parts;
+}
+
+function isMermaidCssScoped(cssText, scopeSelector, depth = 0) {
+    if (depth > 8) {
+        return false;
+    }
+    let i = 0;
+    const len = cssText.length;
+    while (i < len) {
+        while (i < len && /[\s;]/.test(cssText[i])) {
+            i++;
+        }
+        if (i >= len) {
+            break;
+        }
+        const headerStart = i;
+        let quote = '';
+        let parenDepth = 0;
+        let bracketDepth = 0;
+        while (i < len) {
+            const ch = cssText[i];
+            if (quote) {
+                if (ch === '\\' && i + 1 < len) {
+                    i += 2;
+                    continue;
+                }
+                if (ch === quote) quote = '';
+            } else if (ch === '"' || ch === '\'') {
+                quote = ch;
+            } else if (ch === '(') {
+                parenDepth++;
+            } else if (ch === ')') {
+                parenDepth = Math.max(0, parenDepth - 1);
+            } else if (ch === '[') {
+                bracketDepth++;
+            } else if (ch === ']') {
+                bracketDepth = Math.max(0, bracketDepth - 1);
+            } else if (parenDepth === 0 && bracketDepth === 0 && (ch === '{' || ch === ';' || ch === '}')) {
+                break;
+            }
+            i++;
+        }
+        if (i >= len || cssText[i] !== '{') {
+            return false;
+        }
+        const header = cssText.slice(headerStart, i).trim();
+        const blockStart = i + 1;
+        let braceDepth = 1;
+        i = blockStart;
+        quote = '';
+        while (i < len && braceDepth > 0) {
+            const ch = cssText[i];
+            if (quote) {
+                if (ch === '\\' && i + 1 < len) {
+                    i += 2;
+                    continue;
+                }
+                if (ch === quote) quote = '';
+            } else if (ch === '"' || ch === '\'') {
+                quote = ch;
+            } else if (ch === '{') {
+                braceDepth++;
+            } else if (ch === '}') {
+                braceDepth--;
+            }
+            i++;
+        }
+        if (braceDepth !== 0) {
+            return false;
+        }
+        const blockBody = cssText.slice(blockStart, i - 1);
+        if (header.startsWith('@')) {
+            const atName = header.match(/^@([a-z-]+)/i)?.[1]?.toLowerCase() || '';
+            if (atName === 'keyframes') {
+                continue;
+            }
+            if (['media', 'supports', 'layer', 'container', 'starting-style'].includes(atName)) {
+                if (!isMermaidCssScoped(blockBody, scopeSelector, depth + 1)) {
+                    return false;
+                }
+                continue;
+            }
+            return false;
+        }
+        const selectors = splitCssSelectors(header);
+        if (selectors.length === 0 || !selectors.every(sel => isSelectorScopedTo(sel, scopeSelector))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function validateMermaidUseGraph(root) {
+    const idMap = new Map();
+    const rootUseRefs = [];
+    let totalStaticNodes = 0;
+    let totalUseRefEdges = 0;
+    let exceeded = false;
+
+    const visit = (node, ancestorRecords) => {
+        if (exceeded || !node || node.nodeType !== 1) {
+            return;
+        }
+        totalStaticNodes++;
+        if (totalStaticNodes > MAX_MERMAID_EXPANDED_NODES) {
+            exceeded = true;
+            return;
+        }
+        for (const rec of ancestorRecords) {
+            rec.staticCount++;
+        }
+        const tag = String(node.tagName || '').toLowerCase();
+        const id = node.getAttribute?.('id') || '';
+        let currentRecord = null;
+        if (id && !idMap.has(id)) {
+            currentRecord = { staticCount: 1, useRefs: [] };
+            idMap.set(id, currentRecord);
+        }
+        if (tag === 'use') {
+            const targets = [];
+            for (const attrName of ['href', 'xlink:href']) {
+                const val = (node.getAttribute?.(attrName) || '').trim();
+                if (val.startsWith('#') && val.length > 1) {
+                    targets.push(val.slice(1));
+                }
+            }
+            for (const target of targets) {
+                if (++totalUseRefEdges > MAX_MERMAID_EXPANDED_NODES) {
+                    exceeded = true;
+                    return;
+                }
+                rootUseRefs.push(target);
+                for (const rec of ancestorRecords) {
+                    if (++totalUseRefEdges > MAX_MERMAID_EXPANDED_NODES) {
+                        exceeded = true;
+                        return;
+                    }
+                    rec.useRefs.push(target);
+                }
+                if (currentRecord) {
+                    if (++totalUseRefEdges > MAX_MERMAID_EXPANDED_NODES) {
+                        exceeded = true;
+                        return;
+                    }
+                    currentRecord.useRefs.push(target);
+                }
+            }
+        }
+        const nextAncestors = currentRecord ? [...ancestorRecords, currentRecord] : ancestorRecords;
+        for (const child of Array.from(node.children || [])) {
+            visit(child, nextAncestors);
+            if (exceeded) return;
+        }
+    };
+
+    if (root.nodeType === 1) {
+        visit(root, []);
+    } else {
+        for (const child of Array.from(root.children || [])) {
+            visit(child, []);
+            if (exceeded) break;
+        }
+    }
+    if (exceeded) {
+        return false;
+    }
+    if (rootUseRefs.length === 0) {
+        return true;
+    }
+
+    const memo = new Map();
+    const visiting = new Set();
+    const measure = (id) => {
+        if (visiting.has(id)) {
+            return null;
+        }
+        const cached = memo.get(id);
+        if (cached) {
+            return cached;
+        }
+        const record = idMap.get(id);
+        if (!record) {
+            return { nodes: 0, depth: 0 };
+        }
+        visiting.add(id);
+        let nodes = record.staticCount;
+        if (nodes > MAX_MERMAID_EXPANDED_NODES) {
+            visiting.delete(id);
+            return null;
+        }
+        let maxChildDepth = 0;
+        for (const target of record.useRefs) {
+            const child = measure(target);
+            if (!child) {
+                visiting.delete(id);
+                return null;
+            }
+            const nextDepth = child.depth + 1;
+            if (nextDepth > MAX_MERMAID_USE_DEPTH) {
+                visiting.delete(id);
+                return null;
+            }
+            if (nextDepth > maxChildDepth) {
+                maxChildDepth = nextDepth;
+            }
+            nodes += child.nodes;
+            if (nodes > MAX_MERMAID_EXPANDED_NODES) {
+                visiting.delete(id);
+                return null;
+            }
+        }
+        visiting.delete(id);
+        const result = { nodes, depth: maxChildDepth };
+        memo.set(id, result);
+        return result;
+    };
+
+    let totalExpanded = totalStaticNodes;
+    for (const target of rootUseRefs) {
+        const result = measure(target);
+        if (!result || result.depth + 1 > MAX_MERMAID_USE_DEPTH) {
+            return false;
+        }
+        totalExpanded += result.nodes;
+        if (totalExpanded > MAX_MERMAID_EXPANDED_NODES) {
+            return false;
+        }
+    }
+    return true;
 }
 
 function hasDisallowedMermaidCssUrl(cssText) {
@@ -217,11 +522,15 @@ function hasDisallowedMermaidCssUrl(cssText) {
     return false;
 }
 
-export function sanitizeMermaidCssText(cssText) {
+export function sanitizeMermaidCssText(cssText, options = {}) {
     let sanitized = normalizeMermaidCssInput(cssText);
+    const scopeSelector = typeof options?.scopeSelector === 'string' && /^#[A-Za-z_][A-Za-z0-9_.:-]*$/.test(options.scopeSelector)
+        ? options.scopeSelector
+        : '';
     for (let pass = 0; pass < 8; pass++) {
         const previous = sanitized;
         sanitized = sanitized.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '');
+        sanitized = rewriteSafeMermaidRootFontRules(sanitized);
         if (sanitized.includes('\\')) {
             const decoded = decodeMermaidCssEscapes(sanitized);
             if (/@import\b|url\s*\(|(?:(?:-webkit-)?image-set|image|cross-fade|src|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:|(?:^|[;{\s])(?:position|z-index|inset(?:-(?:block|inline)(?:-(?:start|end))?)?)\s*:/i.test(decoded)) {
@@ -252,7 +561,8 @@ export function sanitizeMermaidCssText(cssText) {
         sanitized.includes('<') ||
         /@import\b|(?:(?:-webkit-)?image-set|image|cross-fade|src|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:|(?:^|[;{\s])(?:position|z-index|inset(?:-(?:block|inline)(?:-(?:start|end))?)?)\s*:|:has\s*\(|:root\b/i.test(finalDecoded) ||
         /(?:^|[;{}])\s*[^{};]*&[^{};]*\{/.test(selectorScanText) ||
-        hasDisallowedMermaidCssUrl(finalDecoded)
+        hasDisallowedMermaidCssUrl(finalDecoded) ||
+        (scopeSelector && !isMermaidCssScoped(finalDecoded, scopeSelector))
     ) {
         return '';
     }
@@ -267,6 +577,7 @@ export function sanitizeMermaidDomTree(root, options = {}) {
     const idMap = options.idMap instanceof Map ? options.idMap : null;
     const transformText = typeof options.transformText === 'function' ? options.transformText : (text => text);
     const disableFocus = options.disableFocus === true;
+    const scopeSelector = typeof options.scopeSelector === 'string' ? options.scopeSelector : '';
 
     const elements = includeRoot
         ? [root, ...Array.from(root.querySelectorAll('*'))]
@@ -338,10 +649,15 @@ export function sanitizeMermaidDomTree(root, options = {}) {
             }
         }
         if (tagName === 'style') {
-            element.textContent = transformText(sanitizeMermaidCssText(element.textContent || ''));
+            element.textContent = transformText(sanitizeMermaidCssText(element.textContent || '', { scopeSelector }));
         }
         if (disableFocus && (element.hasAttribute('tabindex') || tagName === 'a')) {
             element.setAttribute('tabindex', '-1');
+        }
+    }
+    if (!validateMermaidUseGraph(root)) {
+        for (const useEl of Array.from(root.querySelectorAll('use'))) {
+            useEl.remove();
         }
     }
 }

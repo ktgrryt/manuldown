@@ -258,9 +258,11 @@ marked.use({
                 // Marked cuts the current paragraph where this returns, and a
                 // cut it cannot use corrupts the paragraph's raw source. Report
                 // only a later line where a complete block actually starts.
-                // Marked passes the rest of the document for every paragraph,
-                // so look only at "$$" occurrences rather than at every line.
-                for (let index = source.indexOf('$$'); index >= 0; index = source.indexOf('$$', index + 2)) {
+                // A paragraph cannot cross a blank line, so never scan past
+                // the first blank line (keeps repeated paragraphs linear).
+                const blankLine = /\n[ \t]*\n/.exec(source);
+                const limit = blankLine ? blankLine.index : source.length;
+                for (let index = source.indexOf('$$'); index >= 0 && index < limit; index = source.indexOf('$$', index + 2)) {
                     const lineStart = source.lastIndexOf('\n', index) + 1;
                     if (lineStart > 0 && /^ {0,3}$/.test(source.slice(lineStart, index)) &&
                         matchMathBlock(source, lineStart)) {

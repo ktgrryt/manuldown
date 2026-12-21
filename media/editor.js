@@ -755,8 +755,10 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         'th', 'thead', 'tr', 'u', 'ul', 'var', 'wbr'
     ]);
     const DROP_WITH_CONTENT_TAGS = new Set([
-        'applet', 'base', 'embed', 'frame', 'frameset', 'iframe', 'link', 'meta',
-        'object', 'script', 'style'
+        'applet', 'audio', 'base', 'button', 'canvas', 'embed', 'form', 'frame',
+        'frameset', 'head', 'iframe', 'link', 'math', 'meta', 'noembed', 'noframes',
+        'noscript', 'object', 'option', 'script', 'select', 'style', 'svg',
+        'template', 'textarea', 'title', 'video', 'xmp'
     ]);
 
     function isLikelyAbsoluteFsPath(value) {
@@ -970,6 +972,10 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             }
 
             const element = node;
+            if (element.namespaceURI && element.namespaceURI !== 'http://www.w3.org/1999/xhtml') {
+                element.remove();
+                return;
+            }
             const tag = String(element.tagName || '').toLowerCase();
             if (DROP_WITH_CONTENT_TAGS.has(tag)) {
                 element.remove();
@@ -1893,6 +1899,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
     const listManager = new ListManager(editor, domUtils, { deferCaretPlacement });
     const markdownConverter = new MarkdownConverter(editor, domUtils, {
         applyImageSourcePolicy,
+        sanitizeLinkHref,
         beforeChange: () => { typingUndoGroup.break(); stateManager.saveState(); },
         afterChange: () => { stateManager.commitStateAfterChange(); }
     });

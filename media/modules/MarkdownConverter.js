@@ -11,6 +11,9 @@ export class MarkdownConverter {
         this.applyImageSourcePolicy = typeof options.applyImageSourcePolicy === 'function'
             ? options.applyImageSourcePolicy
             : null;
+        this.sanitizeLinkHref = typeof options.sanitizeLinkHref === 'function'
+            ? options.sanitizeLinkHref
+            : null;
         this.beforeChange = typeof options.beforeChange === 'function'
             ? options.beforeChange
             : null;
@@ -1206,7 +1209,9 @@ export class MarkdownConverter {
                             image.setAttribute('data-md-path', src);
                             this.applyImageSourcePolicy(image, src, { markdownPath: src });
                         } else {
-                            image.setAttribute('src', src);
+                            // Fail closed when no image policy is injected: retain the
+                            // Markdown path without setting a live src attribute.
+                            image.setAttribute('data-md-path', src);
                         }
                         fragment.appendChild(image);
 
@@ -1275,14 +1280,27 @@ export class MarkdownConverter {
                             fragment.appendChild(document.createTextNode(beforeLink));
                         }
 
-                        const strippedHref = String(href || '').replace(/[\u0000-\u001F\u007F]/g, '').trim();
-                        const hasUnsafeScheme = /^[a-z][a-z0-9+.-]*:/i.test(strippedHref) &&
-                            !/^(?:https?|mailto|tel):/i.test(strippedHref);
-                        if (hasUnsafeScheme) {
+                        const fallbackSanitizeLinkHref = (rawHref) => {
+                            const cleaned = String(rawHref || '')
+                                .replace(/[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '')
+                                .trim();
+                            if (!cleaned || cleaned.startsWith('//')) return null;
+                            if (cleaned.startsWith('#') || cleaned.startsWith('/') || cleaned.startsWith('./') || cleaned.startsWith('../')) {
+                                return cleaned;
+                            }
+                            if (!/^[a-z][a-z0-9+.-]*:/i.test(cleaned)) {
+                                return cleaned;
+                            }
+                            return /^(?:https?:\/\/|mailto:)/i.test(cleaned) ? cleaned : null;
+                        };
+                        const safeHref = this.sanitizeLinkHref
+                            ? this.sanitizeLinkHref(href)
+                            : fallbackSanitizeLinkHref(href);
+                        if (!safeHref) {
                             return false;
                         }
                         const link = document.createElement('a');
-                        link.setAttribute('href', strippedHref);
+                        link.setAttribute('href', safeHref);
                         if (title !== undefined) {
                             link.setAttribute('title', title.replace(/\\([!-/:-@[-`{-~])/g, '$1'));
                         }

@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { Readable, Writable } from 'stream';
 import { CalloutVariant } from '../editor/CalloutFormats';
-import { PdfBoundary, PdfLayout } from './PdfExportSession';
+import { normalizePdfLayout, PdfBoundary, PdfLayout } from './PdfExportSession';
 import { escapePdfHtml } from './PdfHtmlBuilder';
 import { getNonce } from '../utils/getNonce';
 import { sanitizedNativeEnv } from '../utils/sanitizedEnv';
@@ -324,6 +324,7 @@ async function acquirePooledPdfBrowser(executable: string): Promise<PooledBrowse
     }
 
     const launchGeneration = poolGeneration;
+    let pending: { executable: string; generation: number; promise: Promise<PooledBrowser> };
     const openPromise = openPdfBrowser(executable).then(browser => {
         const entry: PooledBrowser = {
             executable,
@@ -336,10 +337,16 @@ async function acquirePooledPdfBrowser(executable: string): Promise<PooledBrowse
             void browser.dispose().catch(() => {});
             throw new Error('PDF generation cancelled.');
         }
-        pooledBrowser = entry;
+        if (pendingBrowserOpen === pending) {
+            pooledBrowser = entry;
+        } else {
+            // Another launch superseded this executable; keep this browser
+            // isolated to its caller and dispose it on release.
+            entry.disposing = true;
+        }
         return entry;
     });
-    const pending = { executable, generation: launchGeneration, promise: openPromise };
+    pending = { executable, generation: launchGeneration, promise: openPromise };
     pendingBrowserOpen = pending;
     try {
         const entry = await openPromise;
@@ -427,8 +434,9 @@ async function embedCalloutIcons(mediaRoot: string, html: string): Promise<{ htm
 }
 
 async function buildExportPage(
-    mediaRoot: string, html: string, title: string, layout: PdfLayout, breaks: readonly string[], probePrefix = '', format: 'pdf' | 'html' = 'pdf',
+    mediaRoot: string, html: string, title: string, rawLayout: PdfLayout, breaks: readonly string[], probePrefix = '', format: 'pdf' | 'html' = 'pdf',
 ): Promise<string> {
+    const layout = normalizePdfLayout(rawLayout);
     const margin = { narrow: 12, standard: 18, wide: 24 }[layout.margin];
     const fontSize = { small: 9.5, standard: 10.5, large: 12 }[layout.fontSize];
     const paper = layout.paper === 'Letter' ? [215.9, 279.4] : [210, 297];
@@ -467,7 +475,7 @@ async function buildExportPage(
         .filter(Boolean).map(source => `<script nonce="${nonce}">${source.replace(/<\/script/gi, '<\\/script')}</script>`).join('');
     return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; script-src-attr 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
 <title>${escapePdfHtml(title)}</title><style>${css}\n${callouts.css}${mathCss}
 @page { size: ${layout.paper} ${layout.landscape ? 'landscape' : 'portrait'}; margin: ${margin}mm; }
 :root { --pdf-width: ${width - 2 * margin}mm; --pdf-height: ${height - 2 * margin}mm; --pdf-font-size: ${fontSize}pt; --pdf-font-family: ${pdfFontFamily}; }
@@ -495,45 +503,109 @@ export async function buildHtmlPage(mediaRoot: string, html: string, title: stri
 }
 
 /** Load only the embedded resources and wait for the export's fonts and illustrations. */
-export async function loadPrintPage(cdp: ChromiumConnection, html: string): Promise<{ sessionId: string; targetId: string; browserContextId?: string; warnings: string[] }> {
-    let browserContextId: string | undefined;
-    try {
-        const created = await cdp.send('Target.createBrowserContext', { disposeOnDetach: true });
-        if (typeof created?.browserContextId === 'string') {
-            browserContextId = created.browserContextId;
-        }
-    } catch {
-        // Older Chromium builds or minimal mocks may not support ephemeral contexts.
+export async function loadPrintPage(
+    cdp: ChromiumConnection,
+    html: string,
+    options: { signal?: AbortSignal; requireIsolatedContext?: boolean } = {},
+): Promise<{ sessionId: string; targetId: string; browserContextId?: string; warnings: string[] }> {
+    const signal = options.signal;
+    if (signal?.aborted) {
+        throw new Error('PDF generation cancelled.');
     }
+    let browserContextId: string | undefined;
     let targetId: string | undefined;
+    const cleanupResources = () => {
+        if (targetId) {
+            const id = targetId;
+            targetId = undefined;
+            void cdp.send('Target.closeTarget', { targetId: id }).catch(() => {});
+        }
+        if (browserContextId) {
+            const ctxId = browserContextId;
+            browserContextId = undefined;
+            void cdp.send('Target.disposeBrowserContext', { browserContextId: ctxId }).catch(() => {});
+        }
+    };
+    let rejectOnAbort: ((error: Error) => void) | undefined;
+    const abortPromise = signal
+        ? new Promise<never>((_resolve, reject) => {
+            rejectOnAbort = reject;
+        })
+        : null;
+    // Prevent unhandled rejection if abort happens while no race is awaiting abortPromise.
+    abortPromise?.catch(() => {});
+    const onAbort = () => {
+        cleanupResources();
+        rejectOnAbort?.(new Error('PDF generation cancelled.'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     try {
+        try {
+            const created = await cdp.send('Target.createBrowserContext', { disposeOnDetach: true });
+            if (typeof created?.browserContextId === 'string') {
+                browserContextId = created.browserContextId;
+            }
+        } catch (error) {
+            if (options.requireIsolatedContext) {
+                throw error instanceof Error ? error : new Error('Could not create an isolated PDF browser context.');
+            }
+            // Minimal mocks or single-use browsers may not support ephemeral contexts.
+        }
+        if (options.requireIsolatedContext && !browserContextId) {
+            throw new Error('Could not create an isolated PDF browser context.');
+        }
+        if (signal?.aborted) {
+            throw new Error('PDF generation cancelled.');
+        }
         const createdTarget = await cdp.send(
             'Target.createTarget',
             browserContextId ? { url: 'about:blank', browserContextId } : { url: 'about:blank' }
         );
         targetId = createdTarget.targetId;
+        if (signal?.aborted) {
+            throw new Error('PDF generation cancelled.');
+        }
         const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
         await cdp.send('Emulation.setEmulatedMedia', { media: 'print' }, sessionId);
         await cdp.send('Network.enable', {}, sessionId);
         await cdp.send('Network.setBlockedURLs', { urls: ['http://*', 'https://*', 'file://*', 'ftp://*', 'ws://*', 'wss://*'] }, sessionId);
         const { frameTree } = await cdp.send('Page.getFrameTree', {}, sessionId);
         await cdp.send('Page.setDocumentContent', { frameId: frameTree.frame.id, html }, sessionId);
-        const result = await cdp.send('Runtime.evaluate', {
+        const evaluatePromise = cdp.send('Runtime.evaluate', {
             expression: 'window.manulPdfReady', awaitPromise: true, returnByValue: true,
         }, sessionId);
+        if (abortPromise) {
+            evaluatePromise.catch(() => {});
+        }
+        const result = abortPromise
+            ? await Promise.race([evaluatePromise, abortPromise])
+            : await evaluatePromise;
+        if (signal?.aborted) {
+            throw new Error('PDF generation cancelled.');
+        }
         if (result.exceptionDetails) {
             throw new Error(result.exceptionDetails.exception?.description?.split('\n')[0] || 'Print layout failed.');
         }
         if (!Array.isArray(result.result?.value)) { throw new Error('Print content could not be prepared.'); }
-        return { sessionId, targetId: targetId!, browserContextId, warnings: result.result.value };
+        const loadedTargetId = targetId!;
+        const loadedContextId = browserContextId;
+        targetId = undefined;
+        browserContextId = undefined;
+        return { sessionId, targetId: loadedTargetId, browserContextId: loadedContextId, warnings: result.result.value };
     } catch (error) {
         if (targetId) {
-            await cdp.send('Target.closeTarget', { targetId }).catch(() => {});
+            const id = targetId;
+            targetId = undefined;
+            await cdp.send('Target.closeTarget', { targetId: id }).catch(() => {});
         }
         if (browserContextId) {
-            await cdp.send('Target.disposeBrowserContext', { browserContextId }).catch(() => {});
+            const ctxId = browserContextId;
+            browserContextId = undefined;
+            await cdp.send('Target.disposeBrowserContext', { browserContextId: ctxId }).catch(() => {});
         }
-        throw error;
+        throw signal?.aborted ? new Error('PDF generation cancelled.') : error;
+    } finally {
+        signal?.removeEventListener('abort', onAbort);
     }
 }
 
@@ -571,7 +643,7 @@ export async function renderPdf(options: {
     try {
         if (options.signal.aborted) { throw new Error('PDF generation cancelled.'); }
         const cdp = pooled.browser.connection;
-        const loaded = await loadPrintPage(cdp, html);
+        const loaded = await loadPrintPage(cdp, html, { signal: options.signal, requireIsolatedContext: true });
         targetId = loaded.targetId;
         browserContextId = loaded.browserContextId;
         if (options.signal.aborted) { throw new Error('PDF generation cancelled.'); }
