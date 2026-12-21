@@ -6,6 +6,19 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [2.6.14] - 2026-12-21
+
+### Security
+- Harden editor HTML sanitization (`DROP_WITH_CONTENT_TAGS` and non-HTML `namespaceURI` stripping), require trusted internal copies to restore `data-mdw-front-matter`, and tighten live Markdown link/image conversion defaults.
+- Tighten Quarto callout header attribute validation and bound `mathBlock.start` scanning to prevent quadratic slowdown on repeated paragraphs.
+- Harden Mermaid and SVG CSS sanitization (preserving Mermaid 11 Stylis `--mermaid-font-family` rules while blocking arbitrary `:root`, unscoped selectors, line-continuation escapes, internal `data-*` attributes, and cyclic/explosive `<use>` graphs), namespace exported Mermaid diagram IDs, and cap editor Mermaid renders.
+- Switch `sanitizedNativeEnv` to a strict allowlist, narrow Webview `localResourceRoots` to `media/`, guard `resolveImageSrc` against disposed/non-current panels, and add `script-src-attr 'none'` / `worker-src 'none'` CSP hardening to PDF export and preview pages.
+- Harden transcription asset and session handling with `O_NOFOLLOW` file reads, null-prototype manifest maps, and Windows `SystemRoot` validation.
+
+### Fixed
+- Fix Mermaid 11 diagram styles being stripped by the `:root` CSS rule check.
+- Fix headless PDF browser pool races, enforce isolated print contexts with prompt abort cancellation, guard Word equation/alignment null cases, and avoid repeated transcription runtime rebuilds within a session when OS keyring storage is unavailable.
+
 ## [2.6.13] - 2026-12-17
 
 ### Fixed
