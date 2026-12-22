@@ -193,8 +193,22 @@ export function isUnsafeFileUri(uri: Uri): boolean {
     if (uri.authority || uri.path.startsWith('//') || uri.path.includes('\\')) {
         return true;
     }
-    if (typeof uri.fsPath === 'string' && /^\\\\/.test(uri.fsPath)) {
+    // Reject colons outside a leading Windows drive letter (blocks NTFS Alternate Data Streams
+    // such as /C:/ws/secret.txt:fake.png or relative secret.txt:fake.png resolved to a file URI).
+    const pathAfterDrive = /^\/[A-Za-z]:(?:\/|$)/.test(uri.path) ? uri.path.slice(3) : uri.path;
+    if (pathAfterDrive.includes(':')) {
         return true;
+    }
+    if (typeof uri.fsPath === 'string') {
+        if (/^\\\\/.test(uri.fsPath)) {
+            return true;
+        }
+        const fsPathAfterDrive = /^\/?[A-Za-z]:(?:[\\/]|$)/.test(uri.fsPath)
+            ? uri.fsPath.replace(/^\/?[A-Za-z]:/, '')
+            : uri.fsPath;
+        if (fsPathAfterDrive.includes(':')) {
+            return true;
+        }
     }
     return false;
 }
@@ -291,8 +305,10 @@ export function isNativePathWithinDirectory(candidatePath: string, directoryPath
 
 export type NativePathSymlinkCheckResult = 'safe' | 'symlink' | 'missing' | 'outside';
 
-const NETWORK_SHARE_TARGET_PATTERN = /^(?:[\\/]{2}|\\\?\?(?:\\Global)?\\UNC\\|\\\\[.?]\\UNC\\|\\Global\?\?\\UNC\\|\\Device\\(?:Mup|LanmanRedirector|WebDavRedirector|RdpDr|Hgfs)\\)/i;
+const NETWORK_SHARE_TARGET_PATTERN = /^(?:[\\/]{2}|\\\?\?(?:\\Global)?\\UNC\\|\\\\[.?]\\UNC\\|\\Global\?\?\\UNC\\|\\DosDevices\\UNC\\|\\Device\\(?:Mup|LanmanRedirector|WebDavRedirector|RdpDr|Hgfs)\\)/i;
 const WINDOWS_LOCAL_DEVICE_PREFIX = /^(?:\\\\[.?]\\|\\\?\?\\)(?=[A-Za-z]:[\\/])/;
+const WINDOWS_NT_DEVICE_PREFIX = /^(?:\\\?\?\\|\\Global\?\?\\|\\DosDevices\\|\\Device\\|\\\\[.?]\\)/i;
+const WINDOWS_GLOBALROOT_PATTERN = /(?:^|[\\/])GLOBALROOT(?:[\\/]|$)/i;
 
 /**
  * Inspect `candidatePath` and its ancestor components using `fs.lstat` / `fs.readlink`
@@ -300,7 +316,18 @@ const WINDOWS_LOCAL_DEVICE_PREFIX = /^(?:\\\\[.?]\\|\\\?\?\\)(?=[A-Za-z]:[\\/])/
  * link targeting a UNC/network share or Windows network redirector device.
  */
 export async function isNativePathSymlinkToNetworkShare(candidatePath: string): Promise<boolean> {
-    if (!candidatePath || NETWORK_SHARE_TARGET_PATTERN.test(candidatePath)) {
+    const isSuspiciousDeviceOrShareTarget = (value: string): boolean => {
+        if (!value || NETWORK_SHARE_TARGET_PATTERN.test(value) || WINDOWS_GLOBALROOT_PATTERN.test(value)) {
+            return true;
+        }
+        const stripped = value.replace(WINDOWS_LOCAL_DEVICE_PREFIX, '');
+        return (
+            NETWORK_SHARE_TARGET_PATTERN.test(stripped) ||
+            WINDOWS_NT_DEVICE_PREFIX.test(stripped) ||
+            WINDOWS_GLOBALROOT_PATTERN.test(stripped)
+        );
+    };
+    if (isSuspiciousDeviceOrShareTarget(candidatePath)) {
         return true;
     }
     const maxHops = 40;
@@ -309,7 +336,7 @@ export async function isNativePathSymlinkToNetworkShare(candidatePath: string): 
     const visited = new Set<string>();
 
     while (true) {
-        if (NETWORK_SHARE_TARGET_PATTERN.test(pendingPath)) {
+        if (isSuspiciousDeviceOrShareTarget(pendingPath)) {
             return true;
         }
         const resolved = path.resolve(pendingPath);
@@ -332,8 +359,12 @@ export async function isNativePathSymlinkToNetworkShare(candidatePath: string): 
             let stat;
             try {
                 stat = await fs.lstat(current);
-            } catch {
-                return false;
+            } catch (error) {
+                const code = (error as NodeJS.ErrnoException)?.code;
+                if (code === 'ENOENT' || code === 'ENOTDIR') {
+                    return false;
+                }
+                return true;
             }
             if (stat.isSymbolicLink()) {
                 let target: string;
@@ -342,14 +373,18 @@ export async function isNativePathSymlinkToNetworkShare(candidatePath: string): 
                 } catch {
                     return true;
                 }
-                if (!target || NETWORK_SHARE_TARGET_PATTERN.test(target)) {
+                if (!target || NETWORK_SHARE_TARGET_PATTERN.test(target) || WINDOWS_GLOBALROOT_PATTERN.test(target)) {
                     return true;
                 }
                 if (++hops > maxHops) {
                     return true;
                 }
                 const normalizedTarget = target.replace(WINDOWS_LOCAL_DEVICE_PREFIX, '');
-                if (NETWORK_SHARE_TARGET_PATTERN.test(normalizedTarget)) {
+                if (
+                    NETWORK_SHARE_TARGET_PATTERN.test(normalizedTarget) ||
+                    WINDOWS_NT_DEVICE_PREFIX.test(normalizedTarget) ||
+                    WINDOWS_GLOBALROOT_PATTERN.test(normalizedTarget)
+                ) {
                     return true;
                 }
                 const resolvedTarget = path.isAbsolute(normalizedTarget)

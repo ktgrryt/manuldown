@@ -166,26 +166,35 @@ function isReservedTocHeadingId(id: string): boolean {
     return !lower || RESERVED_TOC_HEADING_IDS.has(lower) || RESERVED_TOC_HEADING_ID_PREFIX.test(lower);
 }
 
-function headings(root: any): Array<{ level: number; text: string; id: string }> {
-    const used = new Set<string>();
+function headings(root: any): Array<{ level: number; text: string; id: string; slug: string }> {
+    const usedDomIds = new Set<string>();
+    const usedSlugs = new Set<string>();
     return Array.from<any>(root.querySelectorAll('h1,h2,h3,h4,h5,h6'))
         .filter(node => !node.closest('[data-mdw-toc]'))
         .map((node, index) => {
             // Keep this slug algorithm aligned with MarkdownHeadingSlug.js.
             const raw = String(node.textContent || '');
-            const slug = raw.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, '')
+            const baseSlug = raw.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, '')
                 .replace(/\s+/g, '-') || `heading-${index}`;
-            const base = (RESERVED_TOC_HEADING_ID_PREFIX.test(slug) || RESERVED_TOC_HEADING_ID_PREFIX.test(`${slug}-`))
-                ? `heading-${slug}`
-                : slug;
-            let id = base;
-            let duplicate = 1;
-            while (used.has(id) || isReservedTocHeadingId(id)) {
-                id = `${base}-${duplicate++}`;
+            let slug = baseSlug;
+            let slugDuplicate = 1;
+            while (usedSlugs.has(slug)) {
+                slug = `${baseSlug}-${slugDuplicate++}`;
             }
-            used.add(id);
-            node.id = id;
-            return { level: Number(node.tagName.slice(1)), text: raw.replace(/\s+/g, ' ').trim(), id };
+            usedSlugs.add(slug);
+
+            // Protect DOM/exported HTML chrome and UMD globals from reserved id clobbering.
+            const domBase = (RESERVED_TOC_HEADING_ID_PREFIX.test(baseSlug) || RESERVED_TOC_HEADING_ID_PREFIX.test(`${baseSlug}-`))
+                ? `heading-${baseSlug}`
+                : baseSlug;
+            let domId = domBase;
+            let domDuplicate = 1;
+            while (usedDomIds.has(domId) || isReservedTocHeadingId(domId)) {
+                domId = `${domBase}-${domDuplicate++}`;
+            }
+            usedDomIds.add(domId);
+            node.id = domId;
+            return { level: Number(node.tagName.slice(1)), text: raw.replace(/\s+/g, ' ').trim(), id: domId, slug };
         }).filter(heading => heading.text !== '');
 }
 
@@ -248,7 +257,7 @@ function generateTocMarkdown(items: ReturnType<typeof headings>, maxLevel: numbe
         }
         const text = heading.text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
             .replace(/([\\`*_{}\[\]()#+.!|>~-])/g, '\\$1');
-        const line = `${'  '.repeat(levels.length)}- [${text}](#${heading.id})`;
+        const line = `${'  '.repeat(levels.length)}- [${text}](#${heading.slug})`;
         levels.push(heading.level);
         return line;
     });

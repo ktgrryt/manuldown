@@ -57,6 +57,8 @@ export class FootnoteManager {
         const document = this.editor.ownerDocument;
         const template = document.createElement('template');
         template.innerHTML = html;
+        const droppedContainerSelector = 'applet, audio, base, button, canvas, embed, form, frame, frameset, head, iframe, link, math, meta, noembed, noframes, noscript, object, option, portal, script, select, style, svg, template, textarea, title, video, xmp';
+        const isInsideDroppedTag = node => Boolean(node.parentElement?.closest?.(droppedContainerSelector));
         const references = [];
         const definitions = [];
         const prefix = `mdw-clipboard-footnote-${Math.random().toString(36).slice(2)}-`;
@@ -67,6 +69,7 @@ export class FootnoteManager {
         };
         let index = 0;
         for (const reference of Array.from(template.content.querySelectorAll('sup[data-mdw-footnote-ref]'))) {
+            if (isInsideDroppedTag(reference)) continue;
             const key = canonicalKey(reference.getAttribute('data-mdw-footnote-ref'));
             if (!key) continue;
             const marker = prefix + index++;
@@ -79,6 +82,7 @@ export class FootnoteManager {
         // come first so nested definitions become separate notes, not UI text.
         const bodies = [];
         for (const definition of Array.from(template.content.querySelectorAll('div[data-mdw-footnote-definition]')).reverse()) {
+            if (isInsideDroppedTag(definition)) continue;
             const key = canonicalKey(definition.getAttribute('data-mdw-footnote-definition'));
             const content = Array.from(definition.children).find(node => node.classList.contains('mdw-footnote-content'));
             if (!key || !content) continue;
@@ -931,7 +935,11 @@ export class FootnoteManager {
         const boundaryDirection = event.inputType?.endsWith('Backward') ? 'backward'
             : event.inputType?.endsWith('Forward') ? 'forward' : null;
         if (event.cancelable !== false && boundaryDirection && this.preventFootnoteBoundaryDeletion(event, boundaryDirection)) return true;
-        if (typeof event.inputType === 'string' && event.inputType.startsWith('delete')) {
+        const selectionRange = this.getRange();
+        if (
+            (typeof event.inputType === 'string' && event.inputType.startsWith('delete')) ||
+            (selectionRange && !selectionRange.collapsed)
+        ) {
             this.captureReferencesBeforeDelete();
         }
         if (event.cancelable === false) return false;
@@ -997,13 +1005,25 @@ export class FootnoteManager {
     }
 
     removeUnusedDefinitions(keys) {
-        const remaining = new Set(Array.from(this.editor.querySelectorAll('sup[data-mdw-footnote-ref]'))
-            .map(node => node.getAttribute('data-mdw-footnote-ref')));
-        for (const definition of Array.from(this.editor.querySelectorAll('[data-mdw-footnote-definition]'))) {
-            const key = definition.getAttribute('data-mdw-footnote-definition');
-            if (keys.has(key) && !remaining.has(key)) {
-                definition.remove();
-                this.lastReferences.delete(key);
+        const candidates = new Set(keys);
+        let removedAny = true;
+        while (removedAny) {
+            removedAny = false;
+            const remaining = new Set(Array.from(this.editor.querySelectorAll('sup[data-mdw-footnote-ref]'))
+                .map(node => node.getAttribute('data-mdw-footnote-ref')));
+            for (const definition of Array.from(this.editor.querySelectorAll('[data-mdw-footnote-definition]'))) {
+                const key = definition.getAttribute('data-mdw-footnote-definition');
+                if (candidates.has(key) && !remaining.has(key)) {
+                    for (const nestedRef of Array.from(definition.querySelectorAll('sup[data-mdw-footnote-ref]'))) {
+                        const nestedKey = nestedRef.getAttribute('data-mdw-footnote-ref');
+                        if (nestedKey) {
+                            candidates.add(nestedKey);
+                        }
+                    }
+                    definition.remove();
+                    this.lastReferences.delete(key);
+                    removedAny = true;
+                }
             }
         }
     }

@@ -863,7 +863,17 @@ export class CodeBlockManager {
             const preview = this._ensureMermaidPreview(pre);
             this._applyMermaidSvg(preview, svg, bindFunctions);
             const renderRoot = preview.shadowRoot || preview;
-            const sanitizedSvg = renderRoot.querySelector('svg')?.outerHTML || '';
+            const svgEl = renderRoot.querySelector('svg');
+            let sanitizedSvg = '';
+            if (svgEl) {
+                try {
+                    sanitizedSvg = typeof XMLSerializer === 'function'
+                        ? new XMLSerializer().serializeToString(svgEl)
+                        : (svgEl.outerHTML || '');
+                } catch {
+                    sanitizedSvg = svgEl.outerHTML || '';
+                }
+            }
             this.mermaidCache.set(pre, { code, svg: sanitizedSvg });
         };
 

@@ -1386,6 +1386,13 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
     function replaceEditorContentFromHtml(rawHtml) {
         if (!editor) return;
         stopManualPointerSelection();
+        if (typeof tableManager !== 'undefined') {
+            tableManager?.clearCellSelection?.();
+            tableManager?.clearStructureSelection?.();
+        }
+        if (typeof hideImageResizeOverlay === 'function') {
+            hideImageResizeOverlay();
+        }
         if (cursorManager && typeof cursorManager.clearInlineCodeBoundaryState === 'function') {
             cursorManager.clearInlineCodeBoundaryState();
         }
@@ -2193,7 +2200,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             if (codePre) {
                 const codeEl = codePre.querySelector('code');
                 const lang = codeEl ? codeBlockManager._getCodeBlockLanguage(codeEl) : '';
-                if (codeBlockManager._isMermaidLanguage(lang) && codePre.getAttribute('data-mermaid-view') === 'preview') {
+                if (codeBlockManager._isMermaidLanguage(lang) && codePre.getAttribute('data-mermaid-view') === 'diagram') {
                     codeBlockManager._setMermaidView(codePre, 'code');
                 } else if (codeBlockManager._isMathLanguage(lang) && codePre.getAttribute('data-math-view') === 'preview') {
                     codeBlockManager._setMathView(codePre, 'code');
@@ -2206,43 +2213,55 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             typingUndoGroup.break();
             stateManager.beginChangeAtSelection(stateManager.saveRange(range));
         },
-        onDidReplace: (range) => {
-            const container = range?.startContainer;
-            const element = container && container.nodeType === Node.ELEMENT_NODE
-                ? container
-                : container?.parentElement;
-            const frontMatter = element?.closest?.('pre[data-mdw-front-matter]');
-            if (frontMatter) {
-                codeBlockManager._updateFrontMatterPreview(frontMatter);
-            }
-            const codePre = element?.closest?.('pre');
-            if (codePre && !frontMatter && !codePre.classList.contains('mdw-opaque-source')) {
-                const codeEl = codePre.querySelector('code');
-                if (codeEl) {
-                    const lang = codeBlockManager._getCodeBlockLanguage(codeEl);
-                    if (codeBlockManager._isMermaidLanguage(lang)) {
-                        codeBlockManager._scheduleMermaidRender(codePre, codeEl, true);
-                    } else if (codeBlockManager._isMathLanguage(lang)) {
-                        codeBlockManager._scheduleMathRender(codePre, codeEl, true);
-                    } else if (codeBlockManager._isHtmlLanguage(lang)) {
-                        codeBlockManager._renderHtmlPreview(codePre, codeEl);
-                    } else {
-                        codeBlockManager.highlightSingleCodeBlock(codeEl);
+        onDidReplace: (range, replacedRanges) => {
+            const targetRanges = Array.isArray(replacedRanges) && replacedRanges.length > 0
+                ? replacedRanges
+                : (range ? [range] : []);
+            const refreshedFrontMatters = new Set();
+            const refreshedCodeBlocks = new Set();
+            let effectiveRange = range;
+            for (const itemRange of targetRanges) {
+                const container = itemRange?.startContainer;
+                const element = container && container.nodeType === Node.ELEMENT_NODE
+                    ? container
+                    : container?.parentElement;
+                const frontMatter = element?.closest?.('pre[data-mdw-front-matter]');
+                if (frontMatter && !refreshedFrontMatters.has(frontMatter)) {
+                    refreshedFrontMatters.add(frontMatter);
+                    codeBlockManager._updateFrontMatterPreview(frontMatter);
+                }
+                const codePre = element?.closest?.('pre');
+                if (codePre && !frontMatter && !codePre.classList.contains('mdw-opaque-source') && !refreshedCodeBlocks.has(codePre)) {
+                    refreshedCodeBlocks.add(codePre);
+                    const codeEl = codePre.querySelector('code');
+                    if (codeEl) {
+                        const lang = codeBlockManager._getCodeBlockLanguage(codeEl);
+                        if (codeBlockManager._isMermaidLanguage(lang)) {
+                            codeBlockManager._scheduleMermaidRender(codePre, codeEl, true);
+                        } else if (codeBlockManager._isMathLanguage(lang)) {
+                            codeBlockManager._scheduleMathRender(codePre, codeEl, true);
+                        } else if (codeBlockManager._isHtmlLanguage(lang)) {
+                            codeBlockManager._renderHtmlPreview(codePre, codeEl);
+                        } else {
+                            codeBlockManager.highlightSingleCodeBlock(codeEl);
+                        }
                     }
                 }
-            }
-            let effectiveRange = range;
-            const inlineCode = element?.closest?.('code');
-            if (inlineCode && !inlineCode.closest('pre')) {
-                const codeText = (inlineCode.textContent || '').replace(/[\u200B\u2060\uFEFF]/g, '');
-                if (codeText === '' && inlineCode.parentNode) {
-                    const parent = inlineCode.parentNode;
-                    const offset = Array.from(parent.childNodes).indexOf(inlineCode);
-                    inlineCode.remove();
-                    const nextRange = document.createRange();
-                    nextRange.setStart(parent, Math.max(0, Math.min(offset, parent.childNodes.length)));
-                    nextRange.collapse(true);
-                    effectiveRange = nextRange;
+                const inlineCode = element?.closest?.('code');
+                if (inlineCode && !inlineCode.closest('pre')) {
+                    const codeText = (inlineCode.textContent || '').replace(/[\u200B\u2060\uFEFF]/g, '');
+                    if (codeText === '' && inlineCode.parentNode) {
+                        const parent = inlineCode.parentNode;
+                        const offset = Array.from(parent.childNodes).indexOf(inlineCode);
+                        const wasPrimary = inlineCode.contains(effectiveRange?.startContainer);
+                        inlineCode.remove();
+                        if (wasPrimary) {
+                            const nextRange = document.createRange();
+                            nextRange.setStart(parent, Math.max(0, Math.min(offset, parent.childNodes.length)));
+                            nextRange.collapse(true);
+                            effectiveRange = nextRange;
+                        }
+                    }
                 }
             }
             stateManager.commitStateAfterChange({
@@ -17793,6 +17812,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                 const pastedHtmlContainsImage = typeof pastedHtml === 'string' && /<img\b/i.test(pastedHtml);
                 const internalPastedText = clipboardData.getData(INTERNAL_EDITOR_PLAIN_TEXT_CLIPBOARD_TYPE);
                 const rawExternalPastedText = clipboardData.getData('text/plain');
+                const hasPlainText = Boolean(internalPastedText || rawExternalPastedText);
                 const externalPastedText = rawExternalPastedText
                     ? normalizeExternalClipboardPlainText(rawExternalPastedText)
                     : (pastedHtml && !internalPastedHtml
@@ -17883,7 +17903,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                     hasListLikeText &&
                     !richHtmlHasStructure &&
                     selection &&
-                    insertTextWithPasteBehavior(pastedText, { allowPlainTextFallback: false })
+                    insertTextWithPasteBehavior(pastedText, { allowPlainTextFallback: false, allowImages: hasPlainText })
                 ) {
                     e.preventDefault();
                     return;
@@ -18011,7 +18031,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                 if (
                     selection &&
                     pastedText &&
-                    insertTextWithPasteBehavior(pastedText, { allowPlainTextFallback: false })
+                    insertTextWithPasteBehavior(pastedText, { allowPlainTextFallback: false, allowImages: hasPlainText })
                 ) {
                     e.preventDefault();
                     return;
@@ -18081,7 +18101,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                     }
                     if (
                         typeof pastedText === 'string' &&
-                        insertTextWithPasteBehavior(pastedText, { allowPlainTextFallback: true })
+                        insertTextWithPasteBehavior(pastedText, { allowPlainTextFallback: true, allowImages: hasPlainText })
                     ) {
                         e.preventDefault();
                         return;

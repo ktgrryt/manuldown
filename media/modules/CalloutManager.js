@@ -1220,11 +1220,12 @@ export class CalloutManager {
         if (!html.includes('data-mdw-callout')) return { html, blocks: [] };
         const template = this.document.createElement('template');
         template.innerHTML = html;
+        const droppedContainerSelector = 'applet, audio, base, button, canvas, embed, form, frame, frameset, head, iframe, link, math, meta, noembed, noframes, noscript, object, option, portal, script, select, style, svg, template, textarea, title, video, xmp';
         const blocks = [];
         for (const block of Array.from(template.content.querySelectorAll('[data-mdw-callout="true"]')).reverse()) {
             // Only the outer callout retains metadata. Nested visible content
             // passes through the ordinary clipboard sanitizer as prose.
-            if (block.parentElement?.closest('[data-mdw-callout="true"]')) continue;
+            if (block.parentElement?.closest('[data-mdw-callout="true"]') || block.parentElement?.closest?.(droppedContainerSelector)) continue;
             const content = Array.from(block.children).find(node => node.classList.contains('mdw-callout-content'));
             if (!content) continue;
             // Live/history HTML can include the generated format control.

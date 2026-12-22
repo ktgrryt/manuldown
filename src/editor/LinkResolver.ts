@@ -92,8 +92,7 @@ export async function resolveLinkOpenTarget(
             rawPath.startsWith('//') ||
             decodedPath.startsWith('//') ||
             decodedPath.includes('\\') ||
-            (/^[a-z][a-z0-9+.-]*:/i.test(decodedPath) &&
-                !(path.win32.isAbsolute(decodedPath) && !decodedPath.startsWith('/')))
+            /^[a-z][a-z0-9+.-]*:/i.test(decodedPath)
         ) {
             return invalid;
         }

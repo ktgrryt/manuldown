@@ -739,10 +739,17 @@ async function handleImageAndCleanupMessage(
                 ? pending.candidatesById.get(imageId)
                 : undefined;
             if (candidate) {
-                void vscodeApi.commands.executeCommand('vscode.open', candidate.uri, {
-                    preview: true,
-                    preserveFocus: true,
-                });
+                const safe = await isUriSecurelyWithinDirectory(
+                    candidate.uri,
+                    candidate.workspaceRoot,
+                    componentUri => vscodeApi.workspace.fs.stat(componentUri)
+                );
+                if (safe && ctx.isActiveCurrentEditor()) {
+                    void vscodeApi.commands.executeCommand('vscode.open', candidate.uri, {
+                        preview: true,
+                        preserveFocus: true,
+                    });
+                }
             }
             return true;
         }
@@ -757,16 +764,31 @@ async function handleImageAndCleanupMessage(
                 await ctx.openImageFile(message.src, document);
             }
             return true;
-        case 'requestImageFile':
-            if (!ctx.isActiveCurrentEditor()) { return true; }
+        case 'requestImageFile': {
+            const requestId = typeof message.requestId === 'string' ? message.requestId : '';
+            if (!ctx.isActiveCurrentEditor()) {
+                if (requestId && !ctx.isEditorDisposed()) {
+                    void webviewPanel.webview.postMessage({ type: 'imageInsertFailed', requestId });
+                }
+                return true;
+            }
             await ctx.pickImageForInsertion(
                 document,
                 webviewPanel.webview,
-                typeof message.requestId === 'string' ? message.requestId : ''
+                requestId
             );
             return true;
-        case 'saveImage':
-            if (!ctx.isActiveCurrentEditor()) { return true; }
+        }
+        case 'saveImage': {
+            const requestId = typeof message.requestId === 'string'
+                ? message.requestId
+                : undefined;
+            if (!ctx.isActiveCurrentEditor()) {
+                if (requestId && !ctx.isEditorDisposed()) {
+                    void webviewPanel.webview.postMessage({ type: 'imageInsertFailed', requestId });
+                }
+                return true;
+            }
             // Save the pasted image as a file
             await ctx.saveImageFromDataUrl(
                 typeof message.dataUrl === 'string' ? message.dataUrl : '',
@@ -777,14 +799,21 @@ async function handleImageAndCleanupMessage(
                     insert: message.insert !== false,
                     showNotification: message.insert === false,
                     altText: typeof message.altText === 'string' ? message.altText : undefined,
-                    requestId: typeof message.requestId === 'string'
-                        ? message.requestId
-                        : undefined,
+                    requestId,
                 }
             );
             return true;
-        case 'saveImageFromUri':
-            if (!ctx.isActiveCurrentEditor()) { return true; }
+        }
+        case 'saveImageFromUri': {
+            const requestId = typeof message.requestId === 'string'
+                ? message.requestId
+                : undefined;
+            if (!ctx.isActiveCurrentEditor()) {
+                if (requestId && !ctx.isEditorDisposed()) {
+                    void webviewPanel.webview.postMessage({ type: 'imageInsertFailed', requestId });
+                }
+                return true;
+            }
             // URI strings from clipboard/drag data are untrusted.
             await ctx.saveImageFromUri(
                 typeof message.uri === 'string' ? message.uri : '',
@@ -792,13 +821,13 @@ async function handleImageAndCleanupMessage(
                 webviewPanel.webview,
                 {
                     altText: typeof message.altText === 'string' ? message.altText : undefined,
-                    requestId: typeof message.requestId === 'string'
-                        ? message.requestId
-                        : undefined,
+                    requestId,
                 }
             );
             return true;
+        }
         case 'imageImportTooLarge':
+            if (!ctx.isActiveCurrentEditor()) { return true; }
             void vscodeApi.window.showErrorMessage(ctx.getImageTooLargeMessage());
             return true;
         case 'resolveImageSrc': {
@@ -820,6 +849,7 @@ async function handleImageAndCleanupMessage(
             return true;
         }
         case 'imageCopyFailed':
+            if (!ctx.isActiveCurrentEditor()) { return true; }
             void vscodeApi.window.showWarningMessage(
                 'Could not copy image data. Text and image references were copied instead. Remote images must allow cross-origin access.'
             );
@@ -886,8 +916,8 @@ async function handleUiAndClipboardMessage(
                 }
                 try {
                     await vscodeApi.env.clipboard.writeText(text);
-                    if (requestId) {
-                        webviewPanel.webview.postMessage({
+                    if (requestId && !ctx.isEditorDisposed() && ctx.isCurrentPanel()) {
+                        void webviewPanel.webview.postMessage({
                             type: 'clipboardWriteResult',
                             requestId,
                             success: true,
@@ -895,8 +925,8 @@ async function handleUiAndClipboardMessage(
                     }
                 } catch (error) {
                     console.error('[clipboard] Failed to write clipboard:', error);
-                    if (requestId) {
-                        webviewPanel.webview.postMessage({
+                    if (requestId && !ctx.isEditorDisposed() && ctx.isCurrentPanel()) {
+                        void webviewPanel.webview.postMessage({
                             type: 'clipboardWriteResult',
                             requestId,
                             success: false,
@@ -910,7 +940,7 @@ async function handleUiAndClipboardMessage(
             ctx.updateSharedTocPanelWidth(message.width);
             return true;
         case 'calloutServiceSelected':
-            if (!ctx.isEditorDisposed() && isCalloutService(message.service) && message.service !== ctx.getLastCalloutService()) {
+            if (ctx.isActiveCurrentEditor() && isCalloutService(message.service) && message.service !== ctx.getLastCalloutService()) {
                 ctx.setLastCalloutService(message.service);
                 ctx.postSettingsToAllPanels();
             }

@@ -421,12 +421,15 @@ export class MarkdownImageService {
         );
         const { imageUri, reservationKey, file } = reservedTarget;
 
+        let written = false;
         try {
             if (file) {
                 await file.writeFile(payloadBytes);
+                written = true;
             } else {
                 await this.assertImageSaveDirectory(resolvedDir.directory, resolvedDir.boundary);
                 await this.vscodeApi.workspace.fs.writeFile(imageUri, payloadBytes);
+                written = true;
             }
 
             const relativePath = relativeUriPath(documentDir, imageUri);
@@ -451,6 +454,9 @@ export class MarkdownImageService {
         } finally {
             this.pendingImageSavePaths.delete(reservationKey);
             await file?.close();
+            if (file && !written) {
+                await fs.unlink(imageUri.fsPath).catch(() => {});
+            }
         }
     }
 

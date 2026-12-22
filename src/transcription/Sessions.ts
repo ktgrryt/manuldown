@@ -202,6 +202,8 @@ export function parseTranscriptRecord(
                     !parsedUri.hostname &&
                     !/[\u0000-\u001f\u007f]/.test(documentPath)
                 ) {
+                    parsedUri.search = '';
+                    parsedUri.hash = '';
                     if (!options.boundaryDir || isNativePathWithinDirectory(fileURLToPath(parsedUri), options.boundaryDir)) {
                         document = parsedUri.href;
                     }
@@ -523,20 +525,40 @@ export async function discardWorkspaceTranscript(filePath: string, boundaryDir: 
 
     let canonicalBoundary: string;
     let canonicalFile: string;
+    let content: string;
+    let handle: fs.FileHandle | undefined;
     try {
-        const stat = await fs.lstat(filePath);
-        if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_TRANSCRIPT_BYTES) { return false; }
+        const stat = await fs.lstat(filePath, { bigint: true });
+        if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink > 1n || stat.size > BigInt(MAX_TRANSCRIPT_BYTES)) {
+            return false;
+        }
         [canonicalBoundary, canonicalFile] = await Promise.all([
             fs.realpath(boundaryDir),
             fs.realpath(filePath),
         ]);
+        if (!isNativePathWithinDirectory(canonicalFile, canonicalBoundary)) {
+            return false;
+        }
+        handle = await fs.open(filePath, READ_NOFOLLOW_FLAGS);
+        const fdStat = await handle.stat({ bigint: true });
+        if (
+            !fdStat.isFile() ||
+            fdStat.nlink > 1n ||
+            fdStat.size > BigInt(MAX_TRANSCRIPT_BYTES) ||
+            fdStat.dev !== stat.dev ||
+            fdStat.ino !== stat.ino
+        ) {
+            return false;
+        }
+        content = await handle.readFile({ encoding: 'utf8' });
     } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') { return false; }
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ELOOP') { return false; }
         throw error;
+    } finally {
+        await handle?.close().catch(() => {});
     }
-    if (!isNativePathWithinDirectory(canonicalFile, canonicalBoundary)) { return false; }
 
-    const content = await fs.readFile(filePath, 'utf8');
     if (!parseTranscriptRecord(content, filePath)) { return false; }
     try {
         await assertSafeSubdirectory(path.dirname(filePath), boundaryDir);

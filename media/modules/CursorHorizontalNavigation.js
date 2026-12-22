@@ -1563,6 +1563,10 @@ export function moveCursorBackward(notifyCallback) {
         if (!moved) {
             let prevNode = this._getTextNodeBeforePosition(node, offset);
             while (prevNode) {
+                if (this._isInNavigationExcludedElement?.(prevNode)) {
+                    prevNode = this.domUtils.getPreviousTextNode(prevNode);
+                    continue;
+                }
                 const text = prevNode.textContent || '';
                 const lastOffset = this._getLastNonZwspOffset(text);
                 if (lastOffset !== null) {

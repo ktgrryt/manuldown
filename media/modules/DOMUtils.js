@@ -507,8 +507,26 @@ export class DOMUtils {
         const ownerDocument = cell.ownerDocument || document;
         const hasText = this.getTextWithoutCaretAnchors(cell).replace(/[^\S\uFEFF]/g, '') !== '';
         const hasAtomicContent = !!cell.querySelector('img, input[type="checkbox"]');
+        const collectCellTextNodes = (root) => {
+            const list = [];
+            const walk = (node) => {
+                Array.from(node?.childNodes || []).forEach((child) => {
+                    if (child.nodeType === 3) {
+                        list.push(child);
+                    } else if (child.nodeType === 1) {
+                        walk(child);
+                    }
+                });
+            };
+            walk(root);
+            return list;
+        };
+        const hasEmbeddedNewline = collectCellTextNodes(cell).some((node) =>
+            !node.parentElement?.closest('code, pre') && /[\r\n]/.test(node.textContent || '')
+        );
         const hasProblematicStructure =
             !!cell.querySelector('br') ||
+            hasEmbeddedNewline ||
             Array.from(cell.children || []).some((child) =>
                 child.tagName === 'DIV' || child.tagName === 'P'
             ) ||
@@ -590,6 +608,25 @@ export class DOMUtils {
         // structural boundaries introduced while unwrapping DIV/P/LI elements.
         Array.from(cell.querySelectorAll('br')).forEach((br) => {
             br.replaceWith(createBoundary('explicit'));
+        });
+
+        // Literal newlines in table cell text nodes (e.g. from pasted multiline
+        // TSV cells) are also explicit line breaks and must serialize as <br>.
+        collectCellTextNodes(cell).forEach((textNode) => {
+            if (textNode.parentElement?.closest('code, pre')) return;
+            const raw = textNode.textContent || '';
+            if (!/[\r\n]/.test(raw)) return;
+            const parts = raw.replace(/\r\n?/g, '\n').split('\n');
+            const fragment = ownerDocument.createDocumentFragment();
+            parts.forEach((part, idx) => {
+                if (part) {
+                    fragment.appendChild(ownerDocument.createTextNode(part));
+                }
+                if (idx < parts.length - 1) {
+                    fragment.appendChild(createBoundary('explicit'));
+                }
+            });
+            textNode.replaceWith(fragment);
         });
 
         const listItems = Array.from(cell.querySelectorAll('li'));

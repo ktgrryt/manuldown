@@ -83,7 +83,7 @@ export function parseDirectoryTemplate(
             }
             continue;
         }
-        if (SCHEME_OR_DRIVE_PATTERN.test(part)) {
+        if (SCHEME_OR_DRIVE_PATTERN.test(part) || part.includes(':')) {
             throw new Error('The configured directory path contains an invalid segment.');
         }
         if (/[\s.]+$/.test(part)) {
@@ -108,7 +108,7 @@ export function parseDirectoryTemplate(
         if (!segment || segment === '.' || (!wasParentTraversal && segment === '..')) {
             throw new Error('The configured directory path contains an invalid segment.');
         }
-        if (segment !== '..' && SCHEME_OR_DRIVE_PATTERN.test(segment)) {
+        if (segment !== '..' && (SCHEME_OR_DRIVE_PATTERN.test(segment) || segment.includes(':'))) {
             throw new Error('The configured directory path contains an invalid segment.');
         }
         if (segment !== '..' && /[\s.]+$/.test(segment)) {

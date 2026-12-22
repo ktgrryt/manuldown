@@ -418,3 +418,200 @@ test('MarkdownClipboard preserves <ol start="0"> numbering', async () => {
         Object.assign(global, prev);
     }
 });
+
+test('MermaidSanitizer blocks CSS quote-escape breakout and sibling combinators', async () => {
+    const { sanitizeMermaidCssText } = await import('../media/modules/MermaidSanitizer.js');
+    assert.equal(
+        sanitizeMermaidCssText('#mdw-d { content: "\\22"; } body { display: none; }', { scopeSelector: '#mdw-d' }),
+        ''
+    );
+    assert.equal(
+        sanitizeMermaidCssText('#mdw-d { content: "\\"}body{display:none;/*"; }', { scopeSelector: '#mdw-d' }),
+        ''
+    );
+    assert.equal(
+        sanitizeMermaidCssText('#mdw-d ~ body { display: none; }', { scopeSelector: '#mdw-d' }),
+        ''
+    );
+    assert.equal(
+        sanitizeMermaidCssText('#mdw-d + .sibling { display: none; }', { scopeSelector: '#mdw-d' }),
+        ''
+    );
+    assert.ok(
+        sanitizeMermaidCssText('#mdw-d > .node { fill: #fff; }', { scopeSelector: '#mdw-d' }).includes('fill: #fff')
+    );
+});
+
+test('workspaceLinks and assetDirectory block NTFS ADS colons and Windows NT device targets', async () => {
+    const { isUnsafeFileUri, isNativePathSymlinkToNetworkShare } = require('../out/utils/workspaceLinks');
+    const { parseDirectoryTemplate } = require('../out/utils/assetDirectory');
+
+    assert.equal(isUnsafeFileUri({ scheme: 'file', authority: '', path: '/C:/ws/secret.txt:fake.png', fsPath: 'C:\\ws\\secret.txt:fake.png' }), true);
+    assert.equal(isUnsafeFileUri({ scheme: 'file', authority: '', path: '/ws/secret.txt:fake.png', fsPath: '/ws/secret.txt:fake.png' }), true);
+    assert.equal(isUnsafeFileUri({ scheme: 'file', authority: '', path: '/C:/ws/ok.png', fsPath: 'C:\\ws\\ok.png' }), false);
+
+    assert.throws(() => parseDirectoryTemplate('images:stream', 'images/${documentName}', 'doc'));
+    assert.throws(() => parseDirectoryTemplate('sub/dir:ads', 'images/${documentName}', 'doc'));
+
+    assert.equal(await isNativePathSymlinkToNetworkShare('\\??\\GLOBALROOT\\Device\\Mup\\evil\\share\\a.md'), true);
+    assert.equal(await isNativePathSymlinkToNetworkShare('\\DosDevices\\UNC\\evil\\share\\a.md'), true);
+});
+
+test('FootnoteManager, CalloutManager, and MathManager ignore clipboard elements inside dropped tags', async () => {
+    const { FootnoteManager } = await import('../media/modules/FootnoteManager.js');
+    const { CalloutManager } = await import('../media/vendor/callout-manager.bundle.js');
+    const { MathManager } = await import('../media/modules/MathManager.js');
+
+    const win = domino.createWindow('<div id="editor"></div>');
+    const editor = win.document.getElementById('editor');
+    const fm = new FootnoteManager(editor, { saveState() {}, commitStateAfterChange() {} });
+    const preparedFn = fm.prepareClipboardImport(
+        '<svg><div data-mdw-footnote-definition="1"><div class="mdw-footnote-content">secret</div></div></svg>' +
+        '<noscript><sup data-mdw-footnote-ref="1">1</sup></noscript>'
+    );
+    assert.equal(preparedFn.definitions.length, 0);
+    assert.equal(preparedFn.references.length, 0);
+
+    const cm = new CalloutManager(editor, { cursorManager: {} });
+    const preparedCo = cm.prepareClipboardImport(
+        '<svg><div data-mdw-callout="true"><div class="mdw-callout-title">Note</div><div class="mdw-callout-content">hidden</div></div></svg>',
+        false
+    );
+    assert.equal(preparedCo.blocks.length, 0);
+
+    const mm = new MathManager(editor, {});
+    const preparedMath = mm.prepareClipboardImport('<template><span data-mdw-math="inline">x+1</span></template>');
+    assert.equal(preparedMath.formulas.length, 0);
+});
+
+test('Sessions.discardWorkspaceTranscript refuses hard links and parseTranscriptRecord strips query/hash', async (t) => {
+    const { discardWorkspaceTranscript, formatTranscriptRecord, parseTranscriptRecord } = require('../out/transcription/Sessions');
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'manuldown-tx-r2-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+    const session = {
+        id: '11111111-1111-4111-8111-111111111111',
+        document: `file://${dir}/doc.md?foo=1#bar`,
+        created: Date.now(),
+        source: 'mic',
+        model: 'base',
+        elapsedMs: 1000,
+        completed: true,
+        entries: [{ sessionId: '11111111-1111-4111-8111-111111111111', startMs: 0, endMs: 1000, final: true, text: 'hello' }],
+    };
+    const content = formatTranscriptRecord(session);
+    const parsed = parseTranscriptRecord(content, path.join(dir, 't.md'), { boundaryDir: dir });
+    assert.ok(parsed);
+    assert.equal(parsed.document, `file://${dir}/doc.md`);
+
+    const sub = path.join(dir, 'transcripts');
+    await fs.mkdir(sub);
+    const fileA = path.join(sub, 'a.md');
+    const fileB = path.join(sub, 'b.md');
+    await fs.writeFile(fileA, content, 'utf8');
+    await fs.link(fileA, fileB);
+    const discarded = await discardWorkspaceTranscript(fileA, dir);
+    assert.equal(discarded, false, 'hard-linked transcript must not be unlinked');
+});
+
+test('EmphasisBoundarySerializer and MarkdownDocument round-trip nested bold/italic and fenced HTML tags', () => {
+    const vscodeStub = createVscodeStub();
+    const { MarkdownDocument } = loadWithVscode('../out/editor/MarkdownDocument', vscodeStub);
+    const { MarkdownHtmlConverter } = loadWithVscode('../out/editor/MarkdownHtmlConverter', vscodeStub);
+    const converter = new MarkdownHtmlConverter();
+
+    const emptyDoc = { uri: vscodeStub.Uri.file('/ws/doc.md'), eol: 1, getText: () => '' };
+    for (const html of [
+        '<p><strong><em>a</em>b<em>c</em></strong></p>',
+        '<p>x<strong><em>a</em> b <em>c</em></strong></p>',
+    ]) {
+        const md = converter.htmlToMarkdown(html, emptyDoc);
+        const doc = new MarkdownDocument({ uri: vscodeStub.Uri.file('/ws/doc.md'), eol: 1, getText: () => md });
+        const roundtripped = doc.toHtml().replace(/\s+/g, ' ').trim();
+        assert.equal(roundtripped, html, `expected roundtrip for ${html} via "${md}"`);
+    }
+
+    // Opening <div> inside a standalone fenced code block must not steal a later </div>.
+    const fencedHtmlMd = '```html\n<div>\n```\n\nParagraph\n\n</div>\n';
+    const doc = new MarkdownDocument({ uri: vscodeStub.Uri.file('/ws/doc.md'), eol: 1, getText: () => fencedHtmlMd });
+    const rendered = doc.toHtml();
+    assert.ok(rendered.includes('<p>Paragraph</p>'), `expected Paragraph outside raw HTML block: ${rendered}`);
+});
+
+test('MarkdownToc emits canonical Markdown heading slugs while protecting reserved DOM IDs', () => {
+    const { protectMarkdownTocs, renderMarkdownTocs, emptyMarkdownTocHtml } = require('../out/editor/MarkdownToc');
+    const html = `${emptyMarkdownTocHtml()}<h1>Editor</h1><h2>Link</h2>`;
+    const rendered = renderMarkdownTocs(html);
+    const win = domino.createWindow(`<main>${rendered}</main>`);
+    assert.ok(win.document.querySelector('h1').id.startsWith('heading-'));
+
+    const protectedRes = protectMarkdownTocs(html, 'NS');
+    const restored = protectedRes.restore(protectedRes.markers[0]);
+    assert.ok(restored.includes('- [Editor](#editor)'), `expected #editor in saved Markdown TOC: ${restored}`);
+    assert.ok(restored.includes('  - [Link](#link)'), `expected #link in saved Markdown TOC: ${restored}`);
+});
+
+test('MarkdownSelectionMap handles mid-document footnote definitions without shifting later blocks', () => {
+    const vscodeStub = createVscodeStub();
+    const { MarkdownDocument } = loadWithVscode('../out/editor/MarkdownDocument', vscodeStub);
+    const { MarkdownSelectionMap } = loadWithVscode('../out/editor/MarkdownSelection', vscodeStub);
+
+    const md = 'Intro[^1]\n\n[^1]: Note body\n\nFollowing paragraph\n';
+    const doc = new MarkdownDocument({ uri: vscodeStub.Uri.file('/ws/doc.md'), eol: 1, getText: () => md });
+    const map = new MarkdownSelectionMap(doc, md);
+
+    const targetStart = md.indexOf('Following');
+    const renderedSel = map.toRendered({ anchor: targetStart, active: targetStart + 9 });
+    const roundtripped = map.toSource(renderedSel);
+    assert.equal(md.slice(roundtripped.anchor, roundtripped.active), 'Following');
+});
+
+test('DOMUtils.normalizeTableCellForMarkdown converts literal newlines in text nodes to <br>', async () => {
+    const { DOMUtils } = await import('../media/modules/DOMUtils.js');
+    const win = domino.createWindow('<table><tr><td>first\nsecond</td></tr></table>');
+    const cell = win.document.querySelector('td');
+    const utils = new DOMUtils(win.document.body);
+    utils.normalizeTableCellForMarkdown(cell);
+    assert.equal(cell.innerHTML, 'first<br>second');
+});
+
+test('FootnoteManager cascades removal of nested orphaned footnote definitions', async () => {
+    const { FootnoteManager } = await import('../media/modules/FootnoteManager.js');
+    const win = domino.createWindow(
+        '<div id="editor">' +
+        '<p>Body</p>' +
+        '<div data-mdw-footnote-definition="1"><div class="mdw-footnote-content">Parent<sup data-mdw-footnote-ref="2"><a>2</a></sup></div></div>' +
+        '<div data-mdw-footnote-definition="2"><div class="mdw-footnote-content">Nested</div></div>' +
+        '</div>'
+    );
+    const editor = win.document.getElementById('editor');
+    const fm = new FootnoteManager(editor, { saveState() {}, commitStateAfterChange() {} });
+    fm.removeUnusedDefinitions(new Set(['1']));
+    assert.equal(editor.querySelectorAll('[data-mdw-footnote-definition]').length, 0);
+});
+
+test('WebviewMessageRouter posts imageInsertFailed when inactive panel requests image save', async () => {
+    const vscodeStub = createVscodeStub();
+    const { routeWebviewMessage } = loadWithVscode('../out/editor/WebviewMessageRouter', vscodeStub);
+    const posted = [];
+    const ctx = {
+        vscodeApi: vscodeStub,
+        document: { uri: vscodeStub.Uri.file('/ws/doc.md') },
+        documentKey: 'file:///ws/doc.md',
+        webviewPanel: { webview: { postMessage: (msg) => { posted.push(msg); return Promise.resolve(true); } } },
+        isEditorDisposed: () => false,
+        isCurrentPanel: () => true,
+        isActiveCurrentEditor: () => false,
+        saveImageFromDataUrl: async () => { throw new Error('should not be called'); },
+        pickImageForInsertion: async () => { throw new Error('should not be called'); },
+        saveImageFromUri: async () => { throw new Error('should not be called'); },
+    };
+    await routeWebviewMessage({ type: 'saveImage', requestId: 'img-1', dataUrl: '', mimeType: 'image/png' }, ctx);
+    await routeWebviewMessage({ type: 'requestImageFile', requestId: 'img-2' }, ctx);
+    await routeWebviewMessage({ type: 'saveImageFromUri', requestId: 'img-3', uri: 'file:///a.png' }, ctx);
+    assert.deepEqual(posted, [
+        { type: 'imageInsertFailed', requestId: 'img-1' },
+        { type: 'imageInsertFailed', requestId: 'img-2' },
+        { type: 'imageInsertFailed', requestId: 'img-3' },
+    ]);
+});

@@ -260,6 +260,8 @@ export class SearchManager {
 
         let replacedCount = 0;
         let caretRange = null;
+        let fallbackReplacedRange = null;
+        const replacedRanges = [];
         // Replace from the end so earlier Range boundaries remain stable.
         for (let index = ranges.length - 1; index >= 0; index--) {
             if (!replaceable[index]) {
@@ -268,6 +270,8 @@ export class SearchManager {
             const replacedRange = this._replaceRange(ranges[index], replacementText);
             if (replacedRange) {
                 replacedCount++;
+                replacedRanges.push(replacedRange.cloneRange());
+                fallbackReplacedRange = replacedRange;
                 if (index === anchorIndex) {
                     caretRange = replacedRange;
                 }
@@ -279,12 +283,12 @@ export class SearchManager {
         }
 
         if (!caretRange) {
-            caretRange = ranges[0].cloneRange();
+            caretRange = (fallbackReplacedRange || ranges[0]).cloneRange();
             caretRange.collapse(true);
         }
         this.savedSelection = caretRange.cloneRange();
         this._preferEditorHistory = true;
-        this._notifyDidReplace(caretRange);
+        this._notifyDidReplace(caretRange, replacedRanges.reverse());
         this._performSearch({ scrollToCurrentMatch: false });
         return replacedCount;
     }
@@ -610,10 +614,13 @@ export class SearchManager {
         }
     }
 
-    _notifyDidReplace(range) {
+    _notifyDidReplace(range, replacedRanges = null) {
         if (!this.onDidReplace) return;
         try {
-            this.onDidReplace(range.cloneRange());
+            this.onDidReplace(
+                range.cloneRange(),
+                Array.isArray(replacedRanges) ? replacedRanges.map(item => item.cloneRange()) : undefined
+            );
         } catch (error) {
             console.error('[SearchManager] onDidReplace callback failed:', error);
         }

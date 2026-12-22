@@ -156,6 +156,9 @@ function hasConflictingInlineSibling(node: any): boolean {
 }
 
 function canReuseInlineSource(node: any, block: MarkdownSourceBlock): boolean {
+    if (/^(EM|I|STRONG|B)$/.test(node.nodeName) && node.parentElement?.closest('em, i, strong, b')) {
+        return false;
+    }
     if (hasConflictingInlineSibling(node)) {
         return false;
     }

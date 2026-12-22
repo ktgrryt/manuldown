@@ -1072,6 +1072,19 @@ export class MarkdownDocument {
             const line = segment.replace(/\r?\n$/, '');
             const name = this.matchRawHtmlOpeningTag(line);
             if (name) {
+                if (fencedLines[index]) {
+                    let existing: TagNode | undefined = tags;
+                    for (const character of name) {
+                        existing = existing.children?.get(character);
+                        if (!existing) {
+                            break;
+                        }
+                    }
+                    const hasOuterOpen = existing?.openLines?.some(idx => idx >= 0 && !fencedLines[idx]) ?? false;
+                    if (!hasOuterOpen) {
+                        continue;
+                    }
+                }
                 let node = tags;
                 for (let offset = 0; offset < name.length; offset++) {
                     const character = name[offset];

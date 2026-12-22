@@ -6,6 +6,7 @@ import { runWithConcurrency } from '../utils/concurrency';
 import { sanitizeNotificationText } from '../utils/notificationText';
 import {
     isUriLexicallyWithinDirectory,
+    isUriSecurelyWithinDirectory,
     relativeUriPath,
     relativeUriPathWithinDirectory,
     sanitizeWorkspaceLinkDisplayText,
@@ -1065,10 +1066,20 @@ async function pickUnusedImages(
             quickPick.title = buildQuickPickTitle(scopeLabel, selected, items.length);
         });
         quickPick.onDidTriggerItemButton(event => {
-            void vscode.commands.executeCommand('vscode.open', event.item.candidate.uri, {
-                preview: true,
-                preserveFocus: true,
-            });
+            const candidate = event.item.candidate;
+            void (async () => {
+                const safe = await isUriSecurelyWithinDirectory(
+                    candidate.uri,
+                    candidate.workspaceRoot,
+                    componentUri => vscode.workspace.fs.stat(componentUri)
+                );
+                if (safe) {
+                    void vscode.commands.executeCommand('vscode.open', candidate.uri, {
+                        preview: true,
+                        preserveFocus: true,
+                    });
+                }
+            })();
         });
         quickPick.onDidAccept(() => {
             finish(quickPick.selectedItems.map(item => item.candidate));

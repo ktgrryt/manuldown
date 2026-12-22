@@ -1759,7 +1759,7 @@ export function createPasteController(deps) {
         };
     };
 
-    const tryInsertInlineMarkdownFromPastedText = (rawText) => {
+    const tryInsertInlineMarkdownFromPastedText = (rawText, options = {}) => {
         if (typeof rawText !== 'string' || rawText.indexOf('\n') !== -1) {
             return false;
         }
@@ -1771,8 +1771,9 @@ export function createPasteController(deps) {
             return false;
         }
 
+        const inlineOptions = { allowImages: options.allowImages !== false };
         const fragment = document.createDocumentFragment();
-        const converted = appendInlineMarkdownText(fragment, rawText);
+        const converted = appendInlineMarkdownText(fragment, rawText, inlineOptions);
         if (!converted) {
             return false;
         }
@@ -2114,8 +2115,10 @@ export function createPasteController(deps) {
         return true;
     };
 
-    const tryInsertMarkdownBlockquoteFromPastedText = (rawText) => {
+    const tryInsertMarkdownBlockquoteFromPastedText = (rawText, options = {}) => {
         if (typeof rawText !== 'string') return false;
+        const inlineOptions = { allowImages: options.allowImages !== false };
+        const appendInline = (parentNode, text) => appendInlineMarkdownText(parentNode, text, inlineOptions);
         const normalized = rawText.replace(/\r\n?/g, '\n');
         const lines = normalized.split('\n');
         if (lines.length === 0) return false;
@@ -2144,7 +2147,7 @@ export function createPasteController(deps) {
             return false;
         }
 
-        const callouts = calloutManager.createPastedQuoteCallouts(lines, appendInlineMarkdownText);
+        const callouts = calloutManager.createPastedQuoteCallouts(lines, appendInline);
         if (callouts) {
             const last = callouts.lastChild;
             stateManager.saveState();
@@ -2205,7 +2208,7 @@ export function createPasteController(deps) {
             } else if (paragraph.childNodes.length > 0) {
                 paragraph.appendChild(document.createElement('br'));
             }
-            appendInlineMarkdownText(paragraph, line);
+            appendInline(paragraph, line);
         }
         flushEmptyParagraphIfNeeded();
 
@@ -2228,8 +2231,9 @@ export function createPasteController(deps) {
         return true;
     };
 
-    const tryInsertMarkdownHeadingsFromPastedText = (rawText) => {
+    const tryInsertMarkdownHeadingsFromPastedText = (rawText, options = {}) => {
         if (typeof rawText !== 'string') return false;
+        const inlineOptions = { allowImages: options.allowImages !== false };
         const normalized = rawText.replace(/\r\n?/g, '\n');
         const lines = normalized.split('\n');
         if (lines.length === 0) return false;
@@ -2271,7 +2275,7 @@ export function createPasteController(deps) {
                 node.appendChild(document.createElement('br'));
             } else {
                 node = document.createElement(`h${token.level}`);
-                appendInlineMarkdownText(node, token.text);
+                appendInlineMarkdownText(node, token.text, inlineOptions);
             }
             fragment.appendChild(node);
             lastInsertedNode = node;
@@ -2439,8 +2443,9 @@ export function createPasteController(deps) {
         return !container.querySelector(semanticSelector);
     };
 
-    const tryInsertMarkdownListFromPastedText = (rawText) => {
+    const tryInsertMarkdownListFromPastedText = (rawText, options = {}) => {
         if (typeof rawText !== 'string') return false;
+        const inlineOptions = { allowImages: options.allowImages !== false };
 
         const normalized = rawText.replace(/\r\n?/g, '\n').replace(/[\u2028\u2029]/g, '\n');
         const lines = normalized.split('\n');
@@ -2562,10 +2567,10 @@ export function createPasteController(deps) {
                 if (item.text === '') {
                     li.appendChild(document.createTextNode(''));
                 } else {
-                    appendInlineMarkdownText(li, item.text);
+                    appendInlineMarkdownText(li, item.text, inlineOptions);
                 }
             } else if (item.text) {
-                appendInlineMarkdownText(li, item.text);
+                appendInlineMarkdownText(li, item.text, inlineOptions);
             } else {
                 li.appendChild(document.createTextNode(''));
             }
@@ -2604,10 +2609,12 @@ export function createPasteController(deps) {
         return true;
     };
 
-    const tryInsertMixedMarkdownFromPastedText = (rawText) => {
+    const tryInsertMixedMarkdownFromPastedText = (rawText, options = {}) => {
         if (typeof rawText !== 'string' || rawText.indexOf('\n') === -1) {
             return false;
         }
+        const inlineOptions = { allowImages: options.allowImages !== false };
+        const appendInline = (parentNode, text) => appendInlineMarkdownText(parentNode, text, inlineOptions);
 
         const normalized = rawText.replace(/\r\n?/g, '\n').replace(/[\u2028\u2029]/g, '\n');
         const lines = normalized.split('\n');
@@ -2777,7 +2784,7 @@ export function createPasteController(deps) {
             const heading = parseHeadingLine(line);
             if (heading) {
                 const headingNode = document.createElement(`h${heading.level}`);
-                appendInlineMarkdownText(headingNode, heading.text);
+                appendInline(headingNode, heading.text);
                 blocks.push(headingNode);
                 hasMarkdownSyntax = true;
                 i++;
@@ -2802,7 +2809,7 @@ export function createPasteController(deps) {
                     quoteLines.push(qLine);
                     j++;
                 }
-                const callouts = calloutManager.createPastedQuoteCallouts(lines.slice(i, j), appendInlineMarkdownText);
+                const callouts = calloutManager.createPastedQuoteCallouts(lines.slice(i, j), appendInline);
                 if (callouts) {
                     blocks.push(...Array.from(callouts.childNodes));
                     hasMarkdownSyntax = true;
@@ -2859,7 +2866,7 @@ export function createPasteController(deps) {
                     } else if (paragraph.childNodes.length > 0) {
                         paragraph.appendChild(document.createElement('br'));
                     }
-                    const inlineConverted = appendInlineMarkdownText(paragraph, qLine);
+                    const inlineConverted = appendInline(paragraph, qLine);
                     if (inlineConverted) {
                         hasMarkdownSyntax = true;
                     }
@@ -2941,13 +2948,13 @@ export function createPasteController(deps) {
                         if (item.text === '') {
                             li.appendChild(document.createTextNode(''));
                         } else {
-                            const inlineConverted = appendInlineMarkdownText(li, item.text);
+                            const inlineConverted = appendInline(li, item.text);
                             if (inlineConverted) {
                                 hasMarkdownSyntax = true;
                             }
                         }
                     } else if (item.text) {
-                        const inlineConverted = appendInlineMarkdownText(li, item.text);
+                        const inlineConverted = appendInline(li, item.text);
                         if (inlineConverted) {
                             hasMarkdownSyntax = true;
                         }
@@ -2973,7 +2980,7 @@ export function createPasteController(deps) {
                 if (paragraph.childNodes.length > 0) {
                     paragraph.appendChild(document.createElement('br'));
                 }
-                const inlineConverted = appendInlineMarkdownText(paragraph, paragraphLine);
+                const inlineConverted = appendInline(paragraph, paragraphLine);
                 if (inlineConverted) {
                     hasMarkdownSyntax = true;
                 }
@@ -3198,23 +3205,23 @@ export function createPasteController(deps) {
             return true;
         }
 
-        if (rawText && tryInsertMarkdownBlockquoteFromPastedText(rawText)) {
+        if (rawText && tryInsertMarkdownBlockquoteFromPastedText(rawText, options)) {
             return true;
         }
 
-        if (rawText && tryInsertMarkdownHeadingsFromPastedText(rawText)) {
+        if (rawText && tryInsertMarkdownHeadingsFromPastedText(rawText, options)) {
             return true;
         }
 
-        if (rawText && tryInsertMarkdownListFromPastedText(rawText)) {
+        if (rawText && tryInsertMarkdownListFromPastedText(rawText, options)) {
             return true;
         }
 
-        if (rawText && tryInsertMixedMarkdownFromPastedText(rawText)) {
+        if (rawText && tryInsertMixedMarkdownFromPastedText(rawText, options)) {
             return true;
         }
 
-        if (rawText && tryInsertInlineMarkdownFromPastedText(rawText)) {
+        if (rawText && tryInsertInlineMarkdownFromPastedText(rawText, options)) {
             return true;
         }
 

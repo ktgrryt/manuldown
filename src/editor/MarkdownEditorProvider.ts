@@ -827,6 +827,11 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         const hasNewerPendingUpdate = (revision: number): boolean =>
             pendingWebviewUpdate !== null && pendingWebviewUpdate.revision > revision;
 
+        const isRegisteredPanel = (): boolean =>
+            !editorDisposed &&
+            panelSession !== null &&
+            Boolean(this.documentPanels.get(documentKey)?.has(panelSession));
+
         const flushPendingWebviewUpdate = (): Promise<boolean> => {
             if (webviewUpdateFlushPromise) {
                 return webviewUpdateFlushPromise;
@@ -840,7 +845,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                         pendingWebviewUpdate !== null &&
                         unresolvedExternalChangeId === 0 &&
                         activeWillSaveCount === 0 &&
-                        isCurrentEditor()
+                        isRegisteredPanel()
                     ) {
                         const updateToApply = pendingWebviewUpdate;
                         currentUpdateRevision = updateToApply.revision;
@@ -882,7 +887,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                             while (
                                 attempts < 3 &&
                                 activeWillSaveCount === 0 &&
-                                isCurrentEditor() &&
+                                isRegisteredPanel() &&
                                 unresolvedExternalChangeId === 0 &&
                                 updateToApply.revision > lastAppliedWebviewRevision &&
                                 !hasNewerPendingUpdate(updateToApply.revision) &&
@@ -902,7 +907,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                                 if (
                                     applied ||
                                     activeWillSaveCount > 0 ||
-                                    !isCurrentEditor() ||
+                                    !isRegisteredPanel() ||
                                     unresolvedExternalChangeId !== 0 ||
                                     hasNewerPendingUpdate(updateToApply.revision) ||
                                     document.getText() !== originalDocumentText
@@ -916,7 +921,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                         } finally {
                             activeWebviewUpdateTexts.delete(markdown);
                         }
-                        if (!isCurrentEditor()) {
+                        if (!isRegisteredPanel()) {
                             return false;
                         }
                         if (updateToApply.revision <= lastAppliedWebviewRevision) {
@@ -1442,7 +1447,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                     getLastCalloutService: () => this.lastCalloutService,
                     setLastCalloutService: (service) => { this.lastCalloutService = service; },
                     postSettingsToAllPanels: () => this.postSettingsToAllPanels(),
-                    closeResidualCustomTabs: (uri) => this.closeResidualCustomTabs(uri),
+                    closeResidualCustomTabs: (uri) => this.closeResidualCustomTabs(uri, webviewPanel.viewColumn),
                 });
                 } catch (error) {
                     console.error('[webview message] Failed to handle message:', error);
@@ -2171,17 +2176,33 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         }, 0);
     }
 
-    private async closeResidualCustomTabs(documentUri: vscode.Uri): Promise<void> {
-        const customTabs = vscode.window.tabGroups.all.flatMap((group) =>
-            group.tabs.filter((tab) => {
-                const input = tab.input;
-                return (
-                    input instanceof vscode.TabInputCustom &&
-                    input.viewType === MarkdownEditorProvider.viewType &&
-                    input.uri.toString() === documentUri.toString()
-                );
-            })
-        );
+    private async closeResidualCustomTabs(
+        documentUri: vscode.Uri,
+        targetViewColumn?: vscode.ViewColumn
+    ): Promise<void> {
+        const matchesDocument = (tab: vscode.Tab): boolean => {
+            const input = tab.input;
+            return (
+                input instanceof vscode.TabInputCustom &&
+                input.viewType === MarkdownEditorProvider.viewType &&
+                input.uri.toString() === documentUri.toString()
+            );
+        };
+
+        let customTabs: vscode.Tab[];
+        if (targetViewColumn !== undefined) {
+            const group = vscode.window.tabGroups.all.find((candidate) => candidate.viewColumn === targetViewColumn);
+            const groupMatches = group ? group.tabs.filter(matchesDocument) : [];
+            if (groupMatches.length > 1 && group?.activeTab && matchesDocument(group.activeTab)) {
+                customTabs = [group.activeTab];
+            } else {
+                customTabs = groupMatches;
+            }
+        } else {
+            customTabs = vscode.window.tabGroups.all.flatMap((group) =>
+                group.tabs.filter(matchesDocument)
+            );
+        }
 
         if (customTabs.length === 0) {
             return;

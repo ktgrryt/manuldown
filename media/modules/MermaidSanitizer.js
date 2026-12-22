@@ -213,6 +213,28 @@ function rewriteSafeMermaidRootFontRules(cssText) {
     });
 }
 
+function hasMermaidCssStructuralEscape(cssText) {
+    const normalized = normalizeMermaidCssInput(cssText);
+    const escapePattern = /\\([0-9a-f]{1,6})[\t\n ]?|\\([^\n])/gi;
+    let match;
+    while ((match = escapePattern.exec(normalized)) !== null) {
+        let decoded = '';
+        if (match[1]) {
+            const codePoint = Number.parseInt(match[1], 16);
+            if (!Number.isFinite(codePoint) || codePoint <= 0 || codePoint > 0x10ffff || codePoint < 0x20 || codePoint === 0x7f) {
+                return true;
+            }
+            decoded = String.fromCodePoint(codePoint);
+        } else {
+            decoded = match[2] || '';
+        }
+        if (/['"\\{}();&<@/*]/.test(decoded)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 function isSelectorScopedTo(selector, scopeSelector) {
     const trimmed = String(selector || '').trim();
     if (!trimmed || !trimmed.startsWith(scopeSelector)) {
@@ -222,7 +244,69 @@ function isSelectorScopedTo(selector, scopeSelector) {
         return true;
     }
     const next = trimmed[scopeSelector.length];
-    return /[\s>+~.:[#]/.test(next);
+    if (!/[\s>.:[#]/.test(next)) {
+        return false;
+    }
+    // Walk past any compound selector attached directly to scopeSelector
+    // (classes, IDs, attributes, pseudo-classes) until the first top-level combinator.
+    // Disallow sibling combinators (~, +) that can escape outside the scoped diagram.
+    let i = scopeSelector.length;
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    let quote = '';
+    while (i < trimmed.length) {
+        const ch = trimmed[i];
+        if (quote) {
+            if (ch === '\\' && i + 1 < trimmed.length) {
+                i += 2;
+                continue;
+            }
+            if (ch === quote) quote = '';
+            i++;
+            continue;
+        }
+        if (ch === '"' || ch === '\'') {
+            quote = ch;
+            i++;
+            continue;
+        }
+        if (ch === '(') {
+            parenDepth++;
+            i++;
+            continue;
+        }
+        if (ch === ')') {
+            parenDepth = Math.max(0, parenDepth - 1);
+            i++;
+            continue;
+        }
+        if (ch === '[') {
+            bracketDepth++;
+            i++;
+            continue;
+        }
+        if (ch === ']') {
+            bracketDepth = Math.max(0, bracketDepth - 1);
+            i++;
+            continue;
+        }
+        if (parenDepth === 0 && bracketDepth === 0) {
+            if (ch === '~' || ch === '+') {
+                return false;
+            }
+            if (/\s/.test(ch) || ch === '>') {
+                while (i < trimmed.length && /\s/.test(trimmed[i])) {
+                    i++;
+                }
+                if (i < trimmed.length && (trimmed[i] === '~' || trimmed[i] === '+')) {
+                    return false;
+                }
+                return true;
+            }
+        }
+        i++;
+    }
+    return true;
 }
 
 function splitCssSelectors(selectorList) {
@@ -554,15 +638,19 @@ export function sanitizeMermaidCssText(cssText, options = {}) {
             break;
         }
     }
-    const finalDecoded = decodeMermaidCssEscapes(sanitized.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, ''));
+    const rawWithoutComments = sanitized.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '');
+    const finalDecoded = decodeMermaidCssEscapes(rawWithoutComments);
     const selectorScanText = finalDecoded.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g, '""');
+    const rawSelectorScanText = rawWithoutComments.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g, '""');
     if (
         finalDecoded.includes('<') ||
         sanitized.includes('<') ||
+        hasMermaidCssStructuralEscape(rawWithoutComments) ||
         /@import\b|(?:(?:-webkit-)?image-set|image|cross-fade|src|expression)\s*\(|javascript\s*:|-moz-binding|behavior\s*:|(?:^|[;{\s])(?:position|z-index|inset(?:-(?:block|inline)(?:-(?:start|end))?)?)\s*:|:has\s*\(|:root\b/i.test(finalDecoded) ||
         /(?:^|[;{}])\s*[^{};]*&[^{};]*\{/.test(selectorScanText) ||
+        /(?:^|[;{}])\s*[^{};]*&[^{};]*\{/.test(rawSelectorScanText) ||
         hasDisallowedMermaidCssUrl(finalDecoded) ||
-        (scopeSelector && !isMermaidCssScoped(finalDecoded, scopeSelector))
+        (scopeSelector && (!isMermaidCssScoped(rawWithoutComments, scopeSelector) || !isMermaidCssScoped(finalDecoded, scopeSelector)))
     ) {
         return '';
     }

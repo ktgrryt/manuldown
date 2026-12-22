@@ -1539,7 +1539,24 @@ export class TableManager {
     }
 
     hasCellSelection() {
-        if (this.selectedCells && this.selectedCells.length > 0) return true;
+        if (this.selectionRange?.table) {
+            const table = this.selectionRange.table;
+            if (table.isConnected === false || (this.editor && !this.editor.contains(table))) {
+                this.selectionRange = null;
+            }
+        }
+        if (this.selectedCells && this.selectedCells.length > 0) {
+            const liveCells = this.selectedCells.filter(cell =>
+                cell && cell.isConnected !== false && (!this.editor || this.editor.contains(cell))
+            );
+            if (liveCells.length !== this.selectedCells.length) {
+                this.selectedCells = liveCells;
+                if (liveCells.length === 0) {
+                    this.selectionRange = null;
+                }
+            }
+            if (liveCells.length > 0) return true;
+        }
         const domSelected = this._getDomSelectedCells();
         if (!domSelected.length) return false;
         this.selectedCells = domSelected;

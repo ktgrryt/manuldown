@@ -841,9 +841,12 @@ export class MathManager {
     prepareClipboardImport(html) {
         const template = this.document.createElement('template');
         template.innerHTML = html;
+        const droppedContainerSelector = 'applet, audio, base, button, canvas, embed, form, frame, frameset, head, iframe, link, math, meta, noembed, noframes, noscript, object, option, portal, script, select, style, svg, template, textarea, title, video, xmp';
+        const isInsideDroppedTag = node => Boolean(node.parentElement?.closest?.(droppedContainerSelector));
         const prefix = `mdw-clipboard-math-${Math.random().toString(36).slice(2)}-`;
         const formulas = [];
         Array.from(template.content.querySelectorAll(FORMULA_SELECTOR)).forEach(node => {
+            if (isInsideDroppedTag(node)) return;
             const placeholder = this.document.createElement('span');
             placeholder.id = `${prefix}${formulas.length}`;
             formulas.push({
@@ -855,6 +858,7 @@ export class MathManager {
         });
         const blocks = [];
         template.content.querySelectorAll('pre > code[data-mdw-math-delimiter="$$"]').forEach(code => {
+            if (isInsideDroppedTag(code)) return;
             code.id = `${prefix}block-${blocks.length}`;
             blocks.push(code.id);
         });

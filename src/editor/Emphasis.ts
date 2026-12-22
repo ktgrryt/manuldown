@@ -242,6 +242,22 @@ export class EmphasisBoundarySerializer {
                             }
                         }
                     }
+                } else if (!isOrdinaryOutside(outerBefore, true) && !isOrdinaryOutside(outerAfter, false)) {
+                    // Inner `*` spans touch word characters (e.g. `<strong><em>a</em>b<em>c</em></strong>`),
+                    // so switch the outer strong wrapper to `__` instead (`__*a*b*c*__`).
+                    pair.opening.value = '__';
+                    pair.closing.value = '__';
+                } else {
+                    // Outer `**` touches a word character on one side (e.g. `x<strong><em>a</em> b <em>c</em></strong>`).
+                    // Switching whichever boundary inner `*` can legally use `_` breaks the symmetric `***...***` ambiguity.
+                    if (!isOrdinaryOutside(outerBefore, true) && !isOrdinaryOutside(firstAfter, false)) {
+                        firstInner.opening.value = '_';
+                        firstInner.closing.value = '_';
+                    }
+                    if (!isOrdinaryOutside(lastBefore, true) && !isOrdinaryOutside(outerAfter, false)) {
+                        lastInner.opening.value = '_';
+                        lastInner.closing.value = '_';
+                    }
                 }
             } else if (pair.opening.value === '*' && firstInner.opening.value === '**' && lastInner.opening.value === '**') {
                 const outerBefore = pieces[start - 1]?.value;
