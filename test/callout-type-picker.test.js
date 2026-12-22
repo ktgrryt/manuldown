@@ -1326,3 +1326,44 @@ test('Escape closes an open format picker and returns focus to the button even i
         }
     } finally { f.restore(); }
 });
+
+test('callout picker ignores stale resize/scroll events without geometry changes and closes on real changes', async () => {
+    const f = await fixture(':::note warn\nBody.\n:::\n');
+    try {
+        const formatButton = f.block.querySelector('.mdw-callout-format-toggle');
+        const resizeListeners = [];
+        f.window.addEventListener = (type, fn) => { if (type === 'resize') resizeListeners.push(fn); };
+        f.window.removeEventListener = (type, fn) => {
+            if (type === 'resize') {
+                const idx = resizeListeners.indexOf(fn);
+                if (idx >= 0) resizeListeners.splice(idx, 1);
+            }
+        };
+        f.window.innerWidth = 360;
+        f.window.innerHeight = 650;
+        f.editor.scrollTop = 10;
+        f.editor.scrollLeft = 0;
+
+        assert.equal(f.manager.openFormatPicker(formatButton), true);
+        assert.ok(f.document.querySelector('.mdw-callout-format-picker'));
+
+        // Stale resize with unchanged viewport size does not dismiss the picker.
+        for (const fn of [...resizeListeners]) fn({ type: 'resize' });
+        assert.ok(f.document.querySelector('.mdw-callout-format-picker'));
+
+        // Stale scroll with unchanged scroll offset does not dismiss the picker.
+        f.editor.dispatchEvent(new f.window.Event('scroll'));
+        assert.ok(f.document.querySelector('.mdw-callout-format-picker'));
+
+        // Real viewport resize dismisses the picker.
+        f.window.innerWidth = 500;
+        for (const fn of [...resizeListeners]) fn({ type: 'resize' });
+        assert.equal(!!f.document.querySelector('.mdw-callout-format-picker'), false);
+
+        // Real editor scroll dismisses the picker.
+        assert.equal(f.manager.openFormatPicker(formatButton), true);
+        f.editor.scrollTop = 40;
+        f.editor.dispatchEvent(new f.window.Event('scroll'));
+        assert.equal(!!f.document.querySelector('.mdw-callout-format-picker'), false);
+    } finally { f.restore(); }
+});

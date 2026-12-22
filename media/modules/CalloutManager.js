@@ -539,7 +539,19 @@ export class CalloutManager {
         };
         this.document.addEventListener('keydown', this.pickerKeydown, true);
         const view = this.document.defaultView;
-        this.pickerDismiss = () => this.closeTypePicker(false);
+        const openedWidth = view?.innerWidth;
+        const openedHeight = view?.innerHeight;
+        const openedScrollTop = this.editor.scrollTop;
+        const openedScrollLeft = this.editor.scrollLeft;
+        this.pickerDismiss = (event) => {
+            if (event?.type === 'resize' && view && view.innerWidth === openedWidth && view.innerHeight === openedHeight) {
+                return;
+            }
+            if (event?.type === 'scroll' && this.editor.scrollTop === openedScrollTop && this.editor.scrollLeft === openedScrollLeft) {
+                return;
+            }
+            this.closeTypePicker(false);
+        };
         this.editor.addEventListener('scroll', this.pickerDismiss, { passive: true });
         view?.addEventListener?.('resize', this.pickerDismiss);
         this.document.body.appendChild(picker);
