@@ -3,7 +3,7 @@
   "displayName": "ManulDown",
   "description": "WYSIWYG editor for Markdown files in VSCode",
   "icon": "images/icon.png",
-  "version": "2.6.14",
+  "version": "2.6.15",
   "publisher": "ktgrryt",
   "license": "MIT",
   "repository": {

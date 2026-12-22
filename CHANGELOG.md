@@ -6,6 +6,21 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [2.6.15] - 2026-12-22
+
+### Security
+- Harden Mermaid CSS sanitization against backslash quote/structural escape breakouts and sibling combinators (`~`, `+`) escaping the diagram scope.
+- Reject NTFS Alternate Data Stream colons in `file:` URIs and asset directory templates, and fail closed on Windows NT Object Manager / device symlink targets (`\??\GLOBALROOT\...`, `\DosDevices\UNC\...`) and non-missing `lstat` errors.
+- Disable Markdown image path resolution when falling back to plain text synthesized from HTML-only clipboard payloads, and ignore clipboard footnote/callout/math elements nested inside dropped HTML tags (`<svg>`, `<noscript>`, `<template>`, etc.).
+- Harden `discardWorkspaceTranscript` with `O_NOFOLLOW`, `nlink <= 1`, and `dev`/`ino` validation, strip `?query`/`#hash` from `file:` document URIs in `parseTranscriptRecord`, re-verify workspace containment before previewing cleanup candidate images, and guard inactive/disposed panels on image notifications, callout service updates, and clipboard results.
+
+### Fixed
+- Fix multi-panel editor sync (including preserving queued edits across split-editor focus switches and closing only the originating column's tab), Webview message error handling, inactive-panel `imageInsertFailed` cleanup, and command `enablement` conditions for editor and recording actions.
+- Fix Markdown roundtrip and parser edge cases, including nested emphasis (`**_a_ b _c_**`, `<strong><em>a</em>b<em>c</em></strong>`, `x<strong><em>a</em> b <em>c</em></strong>`), badge reference links (`[![...](...)][ref]`), blank lines after images, CRLF footnote definitions, HTML comments and non-delimited HTML blocks inside callouts, standalone fenced HTML opening tags, reserved-prefix TOC/export heading IDs (while keeping canonical Markdown TOC anchors), mid-document footnote selection mapping, short table delimiter lines in PDF export, XML-valid Mermaid `<br/>` SVG serialization, and `<ol start="0">` clipboard HTML.
+- Fix link resolution and image path handling for filenames containing literal `%`, `#`, or `?`, consecutive footnotes, untrimmed reference labels, inline code brackets in alt text, non-ASCII URL fragments without double-encoding, consistent percent-encoded scheme/drive rejection, and unlinking partial image files on write failure.
+- Fix table, list, code block, search/replace, footnote, keyboard navigation, and Enter/Backspace editing edge cases (including multiline pasted table cell `<br>` preservation, stale selection cleanup on external updates, Mermaid search reveal and `replaceAll` across multiple ranges, cascading nested footnote deletion on replacement input, excluding non-navigable elements in backward cursor movement, inserting rows above headers, and cell block detection).
+- Fix transcription session path parsing for POSIX filenames containing colons while rejecting URI schemes, and roll back recording phase if resuming capture fails synchronously.
+
 ## [2.6.14] - 2026-12-21
 
 ### Security
