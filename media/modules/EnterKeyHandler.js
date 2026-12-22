@@ -63,6 +63,14 @@ export function createEnterKeyHandler(deps) {
             return false;
         }
 
+        if (
+            domUtils.getParentElement(container, 'TD') ||
+            domUtils.getParentElement(container, 'TH') ||
+            domUtils.getParentElement(container, 'LI')
+        ) {
+            return false;
+        }
+
         const textNode = container.nodeType === 3 ? container : container.firstChild;
         if (!textNode || textNode.nodeType !== 3) {
             return false;
@@ -70,6 +78,14 @@ export function createEnterKeyHandler(deps) {
 
         const textParent = textNode.parentElement;
         if (textParent && !textParent.contains(range.startContainer)) {
+            return false;
+        }
+        if (
+            textParent &&
+            textParent !== editor &&
+            textParent.tagName !== 'P' &&
+            textParent.tagName !== 'DIV'
+        ) {
             return false;
         }
 
@@ -84,6 +100,20 @@ export function createEnterKeyHandler(deps) {
             : null;
         if (!fenceMatch && !isMathFence && !frontMatterMatch) {
             return false;
+        }
+
+        if (!frontMatterMatch && textParent && textParent !== editor) {
+            const hasOtherContent = Array.from(textParent.childNodes || []).some((child) => {
+                if (child === textNode) return false;
+                if (child.nodeType === Node.ELEMENT_NODE && child.tagName === 'BR') return false;
+                if (child.nodeType === Node.TEXT_NODE) {
+                    return (child.textContent || '').replace(/[\u200B\u2060\uFEFF\u00A0\s]/g, '') !== '';
+                }
+                return true;
+            });
+            if (hasOtherContent) {
+                return false;
+            }
         }
 
         let cursorOffset = null;
@@ -302,7 +332,7 @@ export function createEnterKeyHandler(deps) {
         const endContainerListItem = domUtils.getParentElement(range.endContainer, 'LI');
         const rangeListItemUp = getListItemFromRange(range, 'up');
         const rangeListItemDown = getListItemFromRange(range, 'down');
-        const activeListItem = pickDeepestListItem([
+        let activeListItem = pickDeepestListItem([
             startContainerListItem,
             endContainerListItem,
             rangeListItemDown,
@@ -318,6 +348,21 @@ export function createEnterKeyHandler(deps) {
         // Save state before any Enter operation
         stateManager.saveState();
 
+        let activeContainer = container;
+        if (!range.collapsed) {
+            range.deleteContents();
+            range.collapse(true);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            activeContainer = range.startContainer;
+            const postDeleteListItem = domUtils.getParentElement(activeContainer, 'LI');
+            if (!postDeleteListItem) {
+                notifyChange();
+                return true;
+            }
+            activeListItem = postDeleteListItem;
+        }
+
         // Check if the list item is empty (ignore caret placeholders)
         const directTextForEnter = getDirectTextContent(activeListItem).replace(/[\u00A0\u200B\u2060]/g, '').trim();
         const isEmpty = directTextForEnter === '' && !listItemHasDirectImage(activeListItem);
@@ -330,7 +375,7 @@ export function createEnterKeyHandler(deps) {
 
             if (grandParentItem && grandParentItem.tagName === 'LI') {
                 // Nested list - outdent
-                const textNode = container.nodeType === 3 ? container : container.firstChild;
+                const textNode = activeContainer.nodeType === 3 ? activeContainer : activeContainer.firstChild;
                 const offset = range.startOffset;
                 listManager.outdentListItem(activeListItem, textNode, offset);
             } else {
@@ -411,7 +456,7 @@ export function createEnterKeyHandler(deps) {
 
             if (grandParentItem && grandParentItem.tagName === 'LI') {
                 // ネストされたリスト → アウトデント
-                const textNode = container.nodeType === 3 ? container : container.firstChild;
+                const textNode = activeContainer.nodeType === 3 ? activeContainer : activeContainer.firstChild;
                 const offset = range.startOffset;
                 listManager.outdentListItem(activeListItem, textNode, offset);
             } else {
@@ -491,14 +536,14 @@ export function createEnterKeyHandler(deps) {
             }
 
             if (lastDirectTextNode) {
-                if (container === lastDirectTextNode && range.startOffset === lastDirectTextNode.textContent.length) {
+                if (activeContainer === lastDirectTextNode && range.startOffset === lastDirectTextNode.textContent.length) {
                     isAtEndOfDirectText = true;
                 }
 
                 if (!isAtEndOfDirectText && range.collapsed) {
-                    if (container === activeListItem && range.startOffset >= activeListItem.childNodes.length) {
+                    if (activeContainer === activeListItem && range.startOffset >= activeListItem.childNodes.length) {
                         isAtEndOfDirectText = true;
-                    } else if (parentList && container === parentList) {
+                    } else if (parentList && activeContainer === parentList) {
                         const siblings = Array.from(parentList.childNodes || []);
                         const activeIndex = siblings.indexOf(activeListItem);
                         if (activeIndex !== -1 && range.startOffset >= activeIndex + 1) {
@@ -580,8 +625,8 @@ export function createEnterKeyHandler(deps) {
                 const grandParentItem = parentList ? parentList.parentElement : null;
                 if (grandParentItem && grandParentItem.tagName === 'LI') {
                     // ネストされたチェックボックス行の先頭でEnter → アウトデント
-                    const textNode = container.nodeType === Node.TEXT_NODE
-                        ? container
+                    const textNode = activeContainer.nodeType === Node.TEXT_NODE
+                        ? activeContainer
                         : getFirstDirectTextNodeAfterCheckbox(activeListItem);
                     const offset = range.startOffset;
                     listManager.outdentListItem(activeListItem, textNode, offset);
@@ -592,6 +637,12 @@ export function createEnterKeyHandler(deps) {
                     if (checkbox) {
                         checkbox.remove();
                     }
+
+                    // ネストされた子リストを退避して保持する
+                    const nestedSublists = Array.from(activeListItem.children).filter(
+                        child => child.tagName === 'UL' || child.tagName === 'OL'
+                    );
+                    nestedSublists.forEach(sublist => sublist.remove());
 
                     // チェックボックス専用の先頭プレースホルダーを除去
                     const firstDirectTextNode = getFirstDirectTextNode(activeListItem) || domUtils.getFirstTextNode(activeListItem);
@@ -606,12 +657,22 @@ export function createEnterKeyHandler(deps) {
                     }
 
                     const p = document.createElement('p');
-                    p.innerHTML = activeListItem.innerHTML;
-                    if (p.innerHTML.trim() === '' || p.textContent.trim() === '') {
+                    const directChildren = Array.from(activeListItem.childNodes || []);
+                    if (directChildren.length === 1 && directChildren[0].nodeType === Node.ELEMENT_NODE && directChildren[0].tagName === 'P') {
+                        while (directChildren[0].firstChild) {
+                            p.appendChild(directChildren[0].firstChild);
+                        }
+                    } else {
+                        while (activeListItem.firstChild) {
+                            p.appendChild(activeListItem.firstChild);
+                        }
+                    }
+                    if (!p.querySelector('img, svg, hr') && (p.innerHTML.trim() === '' || p.textContent.trim() === '')) {
                         p.innerHTML = '<br>';
                     }
 
                     if (activeListItem.previousElementSibling || activeListItem.nextElementSibling) {
+                        let insertAfter = p;
                         if (activeListItem.nextElementSibling) {
                             const newList = document.createElement(parentList.tagName);
                             let nextItem = activeListItem.nextElementSibling;
@@ -621,16 +682,32 @@ export function createEnterKeyHandler(deps) {
                                 newList.appendChild(itemToMove);
                             }
                             parentList.parentElement.insertBefore(p, parentList.nextSibling);
-                            parentList.parentElement.insertBefore(newList, p.nextSibling);
+                            nestedSublists.forEach(sublist => {
+                                parentList.parentElement.insertBefore(sublist, insertAfter.nextSibling);
+                                insertAfter = sublist;
+                            });
+                            parentList.parentElement.insertBefore(newList, insertAfter.nextSibling);
                         } else {
                             parentList.parentElement.insertBefore(p, parentList.nextSibling);
+                            nestedSublists.forEach(sublist => {
+                                parentList.parentElement.insertBefore(sublist, insertAfter.nextSibling);
+                                insertAfter = sublist;
+                            });
                         }
                         activeListItem.remove();
                         if (parentList.children.length === 0) {
                             parentList.remove();
                         }
                     } else {
+                        const containerParent = parentList.parentElement;
                         parentList.replaceWith(p);
+                        if (containerParent) {
+                            let insertAfter = p;
+                            nestedSublists.forEach(sublist => {
+                                containerParent.insertBefore(sublist, insertAfter.nextSibling);
+                                insertAfter = sublist;
+                            });
+                        }
                     }
 
                     // カーソルは変換後の段落の先頭に配置

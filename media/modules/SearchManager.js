@@ -711,7 +711,7 @@ export class SearchManager {
         for (const node of textNodes) {
             const raw = node.textContent;
             for (let i = 0; i < raw.length; i++) {
-                if (raw[i] !== '\u200B' && raw[i] !== '\u2060') {
+                if (raw[i] !== '\u200B' && raw[i] !== '\u2060' && raw[i] !== '\uFEFF') {
                     originalPositions.push({ node, offset: i });
                     cleanText += raw[i];
                 }

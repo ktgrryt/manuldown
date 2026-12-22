@@ -131,7 +131,34 @@ function inlineNeighbor(node: any, backwards: boolean): string {
     return '';
 }
 
+function hasConflictingInlineSibling(node: any): boolean {
+    const groupFor = (tag: string): string | null => {
+        if (tag === 'EM' || tag === 'I') { return 'em'; }
+        if (tag === 'STRONG' || tag === 'B') { return 'strong'; }
+        if (tag === 'DEL' || tag === 'S' || tag === 'STRIKE') { return 'del'; }
+        if (tag === 'CODE') { return 'code'; }
+        return null;
+    };
+    const group = groupFor(node.nodeName);
+    if (!group) {
+        return false;
+    }
+    for (const key of ['previousSibling', 'nextSibling'] as const) {
+        let sibling = node[key];
+        while (sibling && sibling.nodeType === 3 && (sibling.textContent || '') === '') {
+            sibling = sibling[key];
+        }
+        if (sibling && sibling.nodeType === 1 && groupFor(sibling.nodeName) === group) {
+            return true;
+        }
+    }
+    return false;
+}
+
 function canReuseInlineSource(node: any, block: MarkdownSourceBlock): boolean {
+    if (hasConflictingInlineSibling(node)) {
+        return false;
+    }
     // Marked has already unescaped table pipes in inline token.raw. Let the
     // table serializer escape them, including content copied from prose.
     if (node.closest('td,th') && /[|\r\n]/.test(block.source)) {

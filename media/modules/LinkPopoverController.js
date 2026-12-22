@@ -197,6 +197,9 @@ export function createLinkPopoverController(deps) {
         ) {
             return true;
         }
+        if (normalized.startsWith('#')) {
+            return false;
+        }
         if (linkInputLooksLikeNativeAbsolutePath(value)) {
             return !isStoredCurrentLinkHref(value);
         }
@@ -215,6 +218,9 @@ export function createLinkPopoverController(deps) {
             selectedLinkSuggestion &&
             normalized === selectedLinkSuggestion.path
         ) {
+            return false;
+        }
+        if (normalized.startsWith('#')) {
             return false;
         }
         return getWorkspaceLinkSuggestionQuery(value) !== null &&
@@ -773,6 +779,18 @@ export function createLinkPopoverController(deps) {
                 href: heading.path,
                 label: heading.linkLabel
             });
+        } else if (type === 'input' && activeLinkPopoverRequestInput.startsWith('#')) {
+            const safeAnchor = sanitizeLinkHref(activeLinkPopoverRequestInput);
+            if (!safeAnchor || safeAnchor.length <= 1 || /\s/.test(safeAnchor)) {
+                finishInlineLinkRequest(requestId, false);
+                return false;
+            }
+            return insertSelectedWorkspaceLink({
+                requestId,
+                linkKind: 'workspace',
+                href: safeAnchor,
+                label: safeAnchor.slice(1)
+            });
         } else if (type === 'input') {
             vscode.postMessage({
                 type: 'requestLinkInputResolution',
@@ -1145,10 +1163,14 @@ export function createLinkPopoverController(deps) {
         let target = null;
         if (anchorId) {
             const headings = Array.from(editor.querySelectorAll('h1, h2, h3, h4, h5, h6'));
-            target = headings.find(heading =>
-                !heading.closest?.('[data-mdw-toc="true"], [data-mdw-opaque-source], [data-exclude-from-markdown="true"]') &&
-                (heading.getAttribute?.('data-mdw-heading-id') || heading.id) === anchorId
-            ) || null;
+            target = headings.find(heading => {
+                if (heading.closest?.('[data-mdw-toc="true"], [data-mdw-opaque-source], [data-exclude-from-markdown="true"]')) {
+                    return false;
+                }
+                const stableId = heading.getAttribute?.('data-mdw-heading-id') || '';
+                const domId = heading.id || '';
+                return stableId === anchorId || domId === anchorId || (stableId && `heading-${stableId}` === anchorId);
+            }) || null;
             if (!target) {
                 const candidate = document.getElementById(anchorId);
                 if (candidate && candidate !== editor && editor.contains(candidate)) {
@@ -1157,7 +1179,19 @@ export function createLinkPopoverController(deps) {
             }
         }
         if (target && editor.contains(target)) {
-            target.scrollIntoView({ block: 'start' });
+            if (
+                editor.clientHeight > 0 &&
+                typeof editor.getBoundingClientRect === 'function' &&
+                typeof target.getBoundingClientRect === 'function'
+            ) {
+                const editorRect = editor.getBoundingClientRect();
+                const targetRect = target.getBoundingClientRect();
+                const maxScrollTop = Math.max(0, (editor.scrollHeight || 0) - editor.clientHeight);
+                const rawTargetTop = (editor.scrollTop || 0) + (targetRect.top - editorRect.top);
+                editor.scrollTop = Math.max(0, Math.min(maxScrollTop, rawTargetTop));
+            } else {
+                target.scrollIntoView({ block: 'start' });
+            }
         }
         return true;
     }

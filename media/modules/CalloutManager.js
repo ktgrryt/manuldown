@@ -538,10 +538,13 @@ export class CalloutManager {
             }
         };
         this.document.addEventListener('keydown', this.pickerKeydown, true);
+        const view = this.document.defaultView;
+        this.pickerDismiss = () => this.closeTypePicker(false);
+        this.editor.addEventListener('scroll', this.pickerDismiss, { passive: true });
+        view?.addEventListener?.('resize', this.pickerDismiss);
         this.document.body.appendChild(picker);
         const anchor = kind === 'format' ? Array.from(block.children).find(child => child.classList.contains('mdw-callout-format-toggle')) : title;
         const rect = anchor?.getBoundingClientRect?.();
-        const view = this.document.defaultView;
         if (rect) {
             const viewportWidth = view.innerWidth || 800, viewportHeight = view.innerHeight || 600;
             const measured = picker.getBoundingClientRect?.();
@@ -561,7 +564,11 @@ export class CalloutManager {
         const title = this.pickerTitle;
         const kind = this.pickerKind;
         if (this.pickerKeydown) this.document.removeEventListener('keydown', this.pickerKeydown, true);
-        this.typePicker.remove(); this.typePicker = null; this.pickerTitle = null; this.pickerKeydown = null; this.pickerMoveOption = null; this.pickerKind = null;
+        if (this.pickerDismiss) {
+            this.editor.removeEventListener('scroll', this.pickerDismiss);
+            this.document.defaultView?.removeEventListener?.('resize', this.pickerDismiss);
+        }
+        this.typePicker.remove(); this.typePicker = null; this.pickerTitle = null; this.pickerKeydown = null; this.pickerDismiss = null; this.pickerMoveOption = null; this.pickerKind = null;
         if (restoreSelection && this.editor.contains(title)) {
             if (kind === 'format') this.focusFormatButton(title); else this.selectTypeLabel(title);
         }

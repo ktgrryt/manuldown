@@ -178,8 +178,10 @@ export class TableManager {
                 }
             });
             input.addEventListener('keydown', (e) => {
-                // Allow: backspace, delete, tab, escape, enter, arrows
-                if ([8, 46, 9, 27, 13, 37, 38, 39, 40].includes(e.keyCode)) return;
+                // Allow Ctrl/Cmd editing shortcuts (select all, copy, paste, cut, undo/redo)
+                if (e.ctrlKey || e.metaKey) return;
+                // Allow: backspace, delete, tab, escape, enter, end, home, arrows
+                if ([8, 46, 9, 27, 13, 35, 36, 37, 38, 39, 40].includes(e.keyCode)) return;
                 // Block non-digit keys (allow numpad 0-9 and main 0-9)
                 if ((e.keyCode < 48 || e.keyCode > 57) && (e.keyCode < 96 || e.keyCode > 105)) {
                     e.preventDefault();
@@ -282,9 +284,15 @@ export class TableManager {
             }
         });
 
-        // ダイアログ内でTabキーのフォーカスをループさせる
+        // ダイアログ内でEscapeによるキャンセルとTabキーのフォーカスループを処理する
         const focusableElements = [rowInput, colInput, cancelBtn, insertBtn];
         dialog.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                closeDialog();
+                return;
+            }
             if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 const currentIndex = focusableElements.indexOf(e.target);
                 if (currentIndex === -1) return;
@@ -1312,7 +1320,9 @@ export class TableManager {
     handleBackspaceKeydown(e) {
         if (e.metaKey || e.altKey) return false;
         const key = e.key.toLowerCase();
-        const isBackwardDelete = e.key === 'Backspace' || (this._isMac && e.ctrlKey && key === 'h');
+        const isCtrlH = this._isMac && e.ctrlKey && key === 'h';
+        if (e.ctrlKey && !isCtrlH) return false;
+        const isBackwardDelete = e.key === 'Backspace' || isCtrlH;
         const isDeleteKey = isBackwardDelete || e.key === 'Delete';
         if (!isDeleteKey) return false;
 
@@ -1492,15 +1502,15 @@ export class TableManager {
     }
 
     handlePaste(e) {
-        const selection = window.getSelection();
-        if (!selection || !selection.rangeCount) return false;
+        const hasCellSelection = this.hasCellSelection();
+        const hasStructureSelection = Boolean(this.structureSelection) &&
+            typeof this.hasStructureSelection === 'function' &&
+            this.hasStructureSelection();
 
-        const hasSelection = this.hasCellSelection();
-
-        // Matrix paste is only for the explicit table-cell selection mode.
+        // Matrix paste is only for explicit table-cell or row/column structure selection mode.
         // A caret or native text selection inside a cell must use the editor's
         // regular paste path so text is inserted or replaces the selected text.
-        if (!hasSelection) return false;
+        if (!hasCellSelection && !hasStructureSelection) return false;
 
         const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
         let matrix = null;
@@ -1520,6 +1530,9 @@ export class TableManager {
 
         this._applyMatrix(startCell, matrix);
         this.clearCellSelection();
+        if (hasStructureSelection) {
+            this.clearStructureSelection?.();
+        }
 
         if (this.notifyChange) this.notifyChange();
         return true;
@@ -2380,6 +2393,8 @@ export class TableManager {
         return {
             left,
             top,
+            right,
+            bottom,
             width: Math.max(0, right - left),
             height: Math.max(0, bottom - top),
         };
@@ -3046,8 +3061,42 @@ export class TableManager {
         this._normalizeRowCells(row, { isHeaderRow: tagName === 'TH', headerCol: false });
     }
 
+    _getCellPlainText(cell) {
+        if (!cell) return '';
+        if (!cell.childNodes || cell.childNodes.length === 0) {
+            return cell.textContent || '';
+        }
+        const parts = [];
+        const walk = (node) => {
+            if (!node) return;
+            if (node.nodeType === Node.TEXT_NODE) {
+                parts.push(node.textContent || '');
+                return;
+            }
+            if (node.nodeType !== Node.ELEMENT_NODE) return;
+            if (node.getAttribute?.('data-exclude-from-markdown') === 'true') return;
+            if (node.tagName === 'BR') {
+                parts.push('\n');
+                return;
+            }
+            for (const child of node.childNodes || []) {
+                walk(child);
+            }
+        };
+        walk(cell);
+        const result = parts.join('');
+        if (result === '\n' && !(cell.textContent || '')) {
+            return '';
+        }
+        return result;
+    }
+
     _handleCopy(e) {
-        if (e.defaultPrevented || !this.hasCellSelection()) return;
+        const hasCellSelection = this.hasCellSelection();
+        const hasStructureSelection = Boolean(this.structureSelection) &&
+            typeof this.hasStructureSelection === 'function' &&
+            this.hasStructureSelection();
+        if (e.defaultPrevented || (!hasCellSelection && !hasStructureSelection)) return;
 
         const matrix = this._getSelectedMatrix();
         if (!matrix) return;
@@ -3063,7 +3112,11 @@ export class TableManager {
     }
 
     _handleCut(e) {
-        if (e.defaultPrevented || !this.hasCellSelection()) return;
+        const hasCellSelection = this.hasCellSelection();
+        const hasStructureSelection = Boolean(this.structureSelection) &&
+            typeof this.hasStructureSelection === 'function' &&
+            this.hasStructureSelection();
+        if (e.defaultPrevented || (!hasCellSelection && !hasStructureSelection)) return;
 
         const matrix = this._getSelectedMatrix();
         if (!matrix) return;
@@ -3071,7 +3124,17 @@ export class TableManager {
         const domSelected = typeof this._getDomSelectedCells === 'function'
             ? this._getDomSelectedCells()
             : [];
-        const targetCells = domSelected.length ? domSelected : (this.selectedCells || []);
+        let targetCells = domSelected.length ? domSelected : (this.selectedCells || []);
+        if (!targetCells.length && hasStructureSelection && typeof this._normalizeStructureSelection === 'function') {
+            const structureSelection = this._normalizeStructureSelection();
+            if (structureSelection && typeof this._collectStructureCells === 'function') {
+                targetCells = this._collectStructureCells(
+                    structureSelection.table,
+                    structureSelection.type,
+                    structureSelection.index
+                );
+            }
+        }
         if (!targetCells.length) return;
 
         const text = matrix.map(row => row.map(value => /["\t\r\n]/.test(value)
@@ -3086,25 +3149,47 @@ export class TableManager {
         this.stateManager.saveState();
         targetCells.forEach(cell => this._clearCellContent(cell));
         this.clearCellSelection();
+        if (hasStructureSelection) {
+            this.clearStructureSelection?.();
+        }
         if (this.notifyChange) this.notifyChange();
         this.stateManager.commitStateAfterChange?.();
     }
 
     _getSelectedMatrix() {
-        if (!this.selectionRange) return null;
-        const { table, minRow, maxRow, minCol, maxCol } = this.selectionRange;
-        const rows = [];
-        for (let r = minRow; r <= maxRow; r++) {
-            const row = table.rows[r];
-            if (!row) continue;
-            const cols = [];
-            for (let c = minCol; c <= maxCol; c++) {
-                const cell = row.cells[c];
-                cols.push(cell ? (cell.textContent || '') : '');
+        if (this.selectionRange) {
+            const { table, minRow, maxRow, minCol, maxCol } = this.selectionRange;
+            const rows = [];
+            for (let r = minRow; r <= maxRow; r++) {
+                const row = table.rows[r];
+                if (!row) continue;
+                const cols = [];
+                for (let c = minCol; c <= maxCol; c++) {
+                    const cell = row.cells[c];
+                    cols.push(cell ? this._getCellPlainText(cell) : '');
+                }
+                rows.push(cols);
             }
-            rows.push(cols);
+            return rows;
         }
-        return rows;
+        if (this.structureSelection && typeof this._normalizeStructureSelection === 'function') {
+            const structureSelection = this._normalizeStructureSelection();
+            if (structureSelection) {
+                const { table, type, index } = structureSelection;
+                if (type === 'row') {
+                    const row = table.rows[index];
+                    if (!row) return null;
+                    return [Array.from(row.cells).map(cell => this._getCellPlainText(cell))];
+                }
+                const rows = [];
+                for (let r = 0; r < table.rows.length; r++) {
+                    const cell = table.rows[r]?.cells[index];
+                    rows.push([cell ? this._getCellPlainText(cell) : '']);
+                }
+                return rows.length ? rows : null;
+            }
+        }
+        return null;
     }
 
     _getTopLeftSelectedCell() {
@@ -3113,7 +3198,20 @@ export class TableManager {
             const row = table.rows[minRow];
             return row ? row.cells[minCol] : null;
         }
-        return this.selectedCells && this.selectedCells.length ? this.selectedCells[0] : null;
+        if (this.selectedCells && this.selectedCells.length) {
+            return this.selectedCells[0];
+        }
+        if (this.structureSelection && typeof this._normalizeStructureSelection === 'function') {
+            const structureSelection = this._normalizeStructureSelection();
+            if (structureSelection) {
+                const { table, type, index } = structureSelection;
+                if (type === 'row') {
+                    return table.rows[index]?.cells[0] || null;
+                }
+                return table.rows[0]?.cells[index] || null;
+            }
+        }
+        return null;
     }
 
     _parseClipboard(text) {
@@ -5398,38 +5496,6 @@ export class TableManager {
     _insertRow(table, index, preferredColIndex = 0) {
         const colCount = table.rows[0] ? table.rows[0].cells.length : 0;
         const referenceRow = table.rows[index] || null;
-        const isHeader = referenceRow && referenceRow.parentElement.tagName === 'THEAD';
-
-        // If inserting above a THEAD row, redirect to the beginning of TBODY
-        // (markdown tables always have exactly one header row)
-        if (isHeader) {
-            const tbody = table.tBodies[0] || (() => {
-                const tb = document.createElement('tbody');
-                table.appendChild(tb);
-                return tb;
-            })();
-            const newRow = document.createElement('tr');
-            for (let i = 0; i < colCount; i++) {
-                const cell = document.createElement('td');
-                const align = table.rows[0]?.cells[i]?.getAttribute('align');
-                if (align) cell.setAttribute('align', align);
-                cell.contentEditable = 'true';
-                cell.appendChild(document.createElement('br'));
-                newRow.appendChild(cell);
-            }
-            tbody.insertBefore(newRow, tbody.firstChild);
-
-            this._normalizeTableSections(table);
-            this._ensureStructureHandles(table);
-            this._syncStructureSelectionUI();
-
-            if (newRow.cells.length) {
-                const targetIndex = Math.max(0, Math.min(preferredColIndex, newRow.cells.length - 1));
-                const targetCell = newRow.cells[targetIndex];
-                if (targetCell) this._setCursorToCellStart(targetCell);
-            }
-            return;
-        }
 
         const section = referenceRow ? referenceRow.parentElement : (table.tBodies[0] || table);
         const newRow = document.createElement('tr');
@@ -5885,6 +5951,7 @@ export class TableManager {
     _getClosestBlock(node) {
         let current = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
         while (current && current !== this.editor) {
+            if (current.tagName === 'TD' || current.tagName === 'TH') return current;
             if (this.domUtils.isBlockElement(current)) return current;
             current = current.parentElement;
         }

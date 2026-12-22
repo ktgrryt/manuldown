@@ -36,7 +36,8 @@ export function createMarkdownClipboardHtml(editor, range, footnoteManager, opti
             if (original.tagName === 'LI' && original.parentElement?.tagName === 'OL') {
                 const list = original.parentElement;
                 const index = Array.from(list.children).indexOf(original);
-                const start = parseInt(list.getAttribute('start') || '1', 10) || 1;
+                const parsedStart = parseInt(list.getAttribute('start') || '1', 10);
+                const start = Number.isNaN(parsedStart) ? 1 : parsedStart;
                 copied.setAttribute('data-mdw-copy-list-number', String(start + index));
             }
         }
@@ -81,7 +82,8 @@ export function createMarkdownClipboardHtml(editor, range, footnoteManager, opti
             }
             if (ancestor.parentElement?.tagName === 'OL') {
                 const list = ancestor.parentElement;
-                const start = parseInt(list.getAttribute('start') || '1', 10) || 1;
+                const parsedStart = parseInt(list.getAttribute('start') || '1', 10);
+                const start = Number.isNaN(parsedStart) ? 1 : parsedStart;
                 shell.setAttribute('data-mdw-copy-list-number', String(start + Array.from(list.children).indexOf(ancestor)));
             }
         }

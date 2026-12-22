@@ -276,7 +276,9 @@ export class CodeBlockManager {
         if (!this.editor) {
             return;
         }
-        const mermaidCodeBlocks = this.editor.querySelectorAll('pre code[class*="language-mermaid"]');
+        const mermaidCodeBlocks = Array.from(this.editor.querySelectorAll('pre code')).filter((codeBlock) =>
+            this._isMermaidLanguage(this._getCodeBlockLanguage(codeBlock))
+        );
         mermaidCodeBlocks.forEach((codeBlock) => {
             const pre = codeBlock.parentElement;
             if (!pre) {
@@ -602,7 +604,7 @@ export class CodeBlockManager {
         if (!this.editor || typeof this.editor.querySelectorAll !== 'function') {
             return;
         }
-        this.editor.querySelectorAll('pre code[class*="language-math"]').forEach((codeBlock) => {
+        this.editor.querySelectorAll('pre code').forEach((codeBlock) => {
             const pre = codeBlock.parentElement;
             if (pre && this._isMathLanguage(this._getCodeBlockLanguage(codeBlock))) {
                 this._scheduleMathRender(pre, codeBlock, true);
@@ -903,7 +905,7 @@ export class CodeBlockManager {
             let width = parseFloat(svg.getAttribute('width') || '');
             let height = parseFloat(svg.getAttribute('height') || '');
             if ((!width || !height) && svg.hasAttribute('viewBox')) {
-                const viewBox = svg.getAttribute('viewBox').split(/\s+/).map(value => parseFloat(value));
+                const viewBox = svg.getAttribute('viewBox').trim().split(/[\s,]+/).map(value => parseFloat(value));
                 if (viewBox.length === 4) {
                     width = width || viewBox[2];
                     height = height || viewBox[3];
@@ -944,7 +946,7 @@ export class CodeBlockManager {
 
             if (!width || !height || isPercent(widthAttr) || isPercent(heightAttr)) {
                 if (svg.hasAttribute('viewBox')) {
-                    const viewBox = svg.getAttribute('viewBox').split(/\s+/).map(value => parseFloat(value));
+                    const viewBox = svg.getAttribute('viewBox').trim().split(/[\s,]+/).map(value => parseFloat(value));
                     if (viewBox.length === 4) {
                         width = viewBox[2];
                         height = viewBox[3];
@@ -1511,7 +1513,7 @@ export class CodeBlockManager {
             }
             
             // クラスから言語名を抽出
-            const match = block.className.match(/language-(\w+)/);
+            const match = block.className.match(/language-([A-Za-z0-9_-]+)/);
             
             if (match) {
                 const language = match[1];
@@ -1524,9 +1526,13 @@ export class CodeBlockManager {
                 }
                 
                 // 言語の文法を取得
-                const grammar = prismAvailable && Object.prototype.hasOwnProperty.call(Prism.languages, language)
-                    ? Prism.languages[language]
-                    : null;
+                const normalizedLanguage = language.toLowerCase();
+                const prismLanguage = prismAvailable && Object.prototype.hasOwnProperty.call(Prism.languages, language)
+                    ? language
+                    : (prismAvailable && Object.prototype.hasOwnProperty.call(Prism.languages, normalizedLanguage)
+                        ? normalizedLanguage
+                        : null);
+                const grammar = prismLanguage ? Prism.languages[prismLanguage] : null;
                 if (!grammar || typeof grammar !== 'object') {
                     console.warn('Grammar not found for language:', language, 'Available:', prismAvailable ? Object.keys(Prism.languages) : []);
                     this.addCodeBlockControls(pre, language);
@@ -1548,7 +1554,7 @@ export class CodeBlockManager {
                     const tokens = Prism.tokenize(code, grammar);
                     
                     // ハイライトされたHTMLを構築
-                    const html = Prism.Token.stringify(Prism.util.encode(tokens), language);
+                    const html = Prism.Token.stringify(Prism.util.encode(tokens), prismLanguage);
                     
                     // コードブロックの内容を更新
                     block.innerHTML = html;
@@ -1594,7 +1600,7 @@ export class CodeBlockManager {
 
     highlightSingleCodeBlock(codeBlock) {
         // 言語クラスがない場合はハイライトしない
-        const languageMatch = codeBlock.className.match(/language-(\w+)/);
+        const languageMatch = codeBlock.className.match(/language-([A-Za-z0-9_-]+)/);
         if (!languageMatch) {
             return;
         }
@@ -1660,9 +1666,13 @@ export class CodeBlockManager {
         const trailingNewlines = this._getTrailingNewlineCount(code);
         
         // Prismを使用してコードをトークン化
-        const grammar = Object.prototype.hasOwnProperty.call(Prism.languages, language)
-            ? Prism.languages[language]
-            : null;
+        const normalizedLanguage = language.toLowerCase();
+        const prismLanguage = Object.prototype.hasOwnProperty.call(Prism.languages, language)
+            ? language
+            : (Object.prototype.hasOwnProperty.call(Prism.languages, normalizedLanguage)
+                ? normalizedLanguage
+                : null);
+        const grammar = prismLanguage ? Prism.languages[prismLanguage] : null;
         if (!grammar || typeof grammar !== 'object' || !this._canSafelyHighlightWithPrism(code)) {
             return;
         }
@@ -1672,7 +1682,7 @@ export class CodeBlockManager {
             const tokens = Prism.tokenize(code, grammar);
             
             // ハイライトされたHTMLを構築
-            const html = Prism.Token.stringify(Prism.util.encode(tokens), language);
+            const html = Prism.Token.stringify(Prism.util.encode(tokens), prismLanguage);
             
             // コードブロックの内容を更新
             codeBlock.innerHTML = html;
@@ -2843,11 +2853,12 @@ export class CodeBlockManager {
         }
 
         const isMermaid = this._isMermaidLanguage(newLang);
+        const isMath = this._isMathLanguage(newLang);
         if (isMermaid && !this._isMermaidLanguage(this._getCodeBlockLanguage(code))) {
             // Choosing Mermaid while editing should leave the source ready to edit.
             this._setMermaidView(pre, 'code');
         }
-        if (this._isMathLanguage(newLang) && !this._isMathLanguage(this._getCodeBlockLanguage(code))) {
+        if (isMath && !this._isMathLanguage(this._getCodeBlockLanguage(code))) {
             this._setMathView(pre, 'code');
         }
         
@@ -2869,8 +2880,32 @@ export class CodeBlockManager {
         const codeText = this._getCodeBlockText(code);
         const trailingNewlines = this._getTrailingNewlineCount(codeText);
         code.textContent = codeText;
-        if (typeof Prism !== 'undefined' && newLang && newLang !== 'plaintext' && !isMermaid) {
-            Prism.highlightElement(code);
+        if (typeof Prism !== 'undefined' && newLang && newLang !== 'plaintext' && !isMermaid && !isMath && this._canSafelyHighlightWithPrism(codeText)) {
+            const normalizedLanguage = String(newLang).trim().toLowerCase();
+            const languages = Prism.languages;
+            const prismLanguage = languages && Object.prototype.hasOwnProperty.call(languages, newLang)
+                ? newLang
+                : (languages && Object.prototype.hasOwnProperty.call(languages, normalizedLanguage)
+                    ? normalizedLanguage
+                    : null);
+            const grammar = prismLanguage ? languages[prismLanguage] : null;
+            if (grammar && typeof grammar === 'object' && typeof Prism.tokenize === 'function') {
+                try {
+                    const tokens = Prism.tokenize(codeText, grammar);
+                    code.innerHTML = Prism.Token.stringify(Prism.util.encode(tokens), prismLanguage);
+                    pre.classList.add(`language-${prismLanguage}`);
+                } catch (error) {
+                    console.error('Error highlighting code block after language change:', error);
+                    code.textContent = codeText;
+                }
+            } else if (typeof Prism.highlightElement === 'function') {
+                try {
+                    Prism.highlightElement(code);
+                } catch (error) {
+                    console.error('Error highlighting code block after language change:', error);
+                    code.textContent = codeText;
+                }
+            }
         }
         this._ensureTrailingNewlines(code, trailingNewlines);
         

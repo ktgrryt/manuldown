@@ -81,7 +81,7 @@ function isTableDelimiterLine(line: string): boolean {
     if (!trimmed || !trimmed.includes('-')) { return false; }
     const inner = trimmed.replace(/^\|/, '').replace(/\|$/, '');
     const cells = inner.split('|');
-    return cells.length >= 1 && cells.every(cell => /^\s*:?-{3,}:?\s*$/.test(cell));
+    return cells.length >= 1 && cells.every(cell => /^\s*:?-{1,}:?\s*$/.test(cell));
 }
 
 function extractTableBodyRowRanges(source: string, start: number, end: number, hasThead: boolean): SourceRange[] {

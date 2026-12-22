@@ -1195,6 +1195,15 @@ export async function runUnusedImageCleanup(
 
     // Re-verify workspace trust and that selected candidates are still unreferenced
     // after confirmation in case documents were edited while the dialog was open.
+    if (options.beforeScan) {
+        const synced = await options.beforeScan();
+        if (!synced) {
+            void vscode.window.showWarningMessage(
+                'ManulDown could not synchronize open editors before scanning. Finish editing and try again.'
+            );
+            return;
+        }
+    }
     const verifyToken: vscode.CancellationToken = {
         isCancellationRequested: false,
         onCancellationRequested: () => ({ dispose() { /* no-op */ } }),

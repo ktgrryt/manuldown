@@ -175,7 +175,9 @@ function headings(root: any): Array<{ level: number; text: string; id: string }>
             const raw = String(node.textContent || '');
             const slug = raw.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, '')
                 .replace(/\s+/g, '-') || `heading-${index}`;
-            const base = RESERVED_TOC_HEADING_ID_PREFIX.test(slug) ? `heading-${slug}` : slug;
+            const base = (RESERVED_TOC_HEADING_ID_PREFIX.test(slug) || RESERVED_TOC_HEADING_ID_PREFIX.test(`${slug}-`))
+                ? `heading-${slug}`
+                : slug;
             let id = base;
             let duplicate = 1;
             while (used.has(id) || isReservedTocHeadingId(id)) {

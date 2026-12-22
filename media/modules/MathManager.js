@@ -586,8 +586,9 @@ export class MathManager {
         if (top + height > this.window.innerHeight - margin && rect.top - gap - height >= margin) {
             top = rect.top - gap - height;
         }
+        const maxTop = Math.max(margin, this.window.innerHeight - height - margin);
         popover.style.left = `${left}px`;
-        popover.style.top = `${Math.max(margin, top)}px`;
+        popover.style.top = `${Math.max(margin, Math.min(top, maxTop))}px`;
     }
 
     setActive(formula, active) {

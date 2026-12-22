@@ -95,14 +95,12 @@
       {
         "command": "manulDown.togglePauseRecording",
         "title": "Pause or Resume Recording",
-        "category": "ManulDown",
-        "enablement": "activeCustomEditorId == 'manulDown.editor'"
+        "category": "ManulDown"
       },
       {
         "command": "manulDown.stopRecording",
         "title": "Stop Recording",
-        "category": "ManulDown",
-        "enablement": "activeCustomEditorId == 'manulDown.editor'"
+        "category": "ManulDown"
       },
       {
         "command": "manulDown.openRecordingHistory",
@@ -140,7 +138,8 @@
       {
         "command": "manulDown.cursorUp",
         "title": "Cursor Up (ManulDown)",
-        "category": "ManulDown"
+        "category": "ManulDown",
+        "enablement": "activeCustomEditorId == 'manulDown.editor'"
       },
       {
         "command": "manulDown.findInEditor",
@@ -150,17 +149,20 @@
       {
         "command": "manulDown.insertWorkspaceLink",
         "title": "Insert Link",
-        "category": "ManulDown"
+        "category": "ManulDown",
+        "enablement": "activeCustomEditorId == 'manulDown.editor'"
       },
       {
         "command": "manulDown.openInsertMenu",
         "title": "Open Insert Command Menu",
-        "category": "ManulDown"
+        "category": "ManulDown",
+        "enablement": "activeCustomEditorId == 'manulDown.editor'"
       },
       {
         "command": "manulDown.openLinkAtCursor",
         "title": "Open Link at Cursor",
-        "category": "ManulDown"
+        "category": "ManulDown",
+        "enablement": "activeCustomEditorId == 'manulDown.editor'"
       },
       {
         "command": "manulDown.copyAsMarkdown",
@@ -171,47 +173,56 @@
       {
         "command": "manulDown.undo",
         "title": "Undo in ManulDown Editor",
-        "category": "ManulDown"
+        "category": "ManulDown",
+        "enablement": "activeCustomEditorId == 'manulDown.editor'"
       },
       {
         "command": "manulDown.redo",
         "title": "Redo in ManulDown Editor",
-        "category": "ManulDown"
+        "category": "ManulDown",
+        "enablement": "activeCustomEditorId == 'manulDown.editor'"
       },
       {
         "command": "manulDown.cursorRight",
         "title": "Cursor Right (ManulDown)",
-        "category": "ManulDown"
+        "category": "ManulDown",
+        "enablement": "activeCustomEditorId == 'manulDown.editor'"
       },
       {
         "command": "manulDown.table.insertRowAbove",
         "title": "Table: Insert Row Above",
-        "category": "ManulDown"
+        "category": "ManulDown",
+        "enablement": "activeCustomEditorId == 'manulDown.editor'"
       },
       {
         "command": "manulDown.table.insertRowBelow",
         "title": "Table: Insert Row Below",
-        "category": "ManulDown"
+        "category": "ManulDown",
+        "enablement": "activeCustomEditorId == 'manulDown.editor'"
       },
       {
         "command": "manulDown.table.insertColumnLeft",
         "title": "Table: Insert Column Left",
-        "category": "ManulDown"
+        "category": "ManulDown",
+        "enablement": "activeCustomEditorId == 'manulDown.editor'"
       },
       {
         "command": "manulDown.table.insertColumnRight",
         "title": "Table: Insert Column Right",
-        "category": "ManulDown"
+        "category": "ManulDown",
+        "enablement": "activeCustomEditorId == 'manulDown.editor'"
       },
       {
         "command": "manulDown.table.selectCurrentColumn",
         "title": "Table: Select Current Column",
-        "category": "ManulDown"
+        "category": "ManulDown",
+        "enablement": "activeCustomEditorId == 'manulDown.editor'"
       },
       {
         "command": "manulDown.table.selectCurrentRow",
         "title": "Table: Select Current Row",
-        "category": "ManulDown"
+        "category": "ManulDown",
+        "enablement": "activeCustomEditorId == 'manulDown.editor'"
       },
       {
         "command": "manulDown.cleanupUnusedImages",

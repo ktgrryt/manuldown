@@ -183,7 +183,10 @@ export class InsertCommandMenu {
                 this.updateSelection(true);
             }
         } else if (direction === 'right') {
-            const offset = Math.min(this.search.value.length, this.search.selectionEnd + 1);
+            const hasSelection = this.search.selectionStart !== this.search.selectionEnd;
+            const offset = hasSelection
+                ? this.search.selectionEnd
+                : Math.min(this.search.value.length, this.search.selectionEnd + 1);
             this.search.setSelectionRange(offset, offset);
         }
         return true;

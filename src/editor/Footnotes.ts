@@ -17,14 +17,14 @@ export function decodeFootnoteLabel(key: string | null): string | null {
 
 function trimTrailingNewlines(value: string): string {
     let end = value.length;
-    while (end > 0 && value.charCodeAt(end - 1) === 10) {
+    while (end > 0 && (value.charCodeAt(end - 1) === 10 || value.charCodeAt(end - 1) === 13)) {
         end--;
     }
     return end === value.length ? value : value.slice(0, end);
 }
 
 export function parseFootnoteDefinition(source: string): { label: string; content: string } | null {
-    const match = source.match(/^ {0,3}\[\^([^\[\]\s\\]+)\]:[ \t]*(.*)(?:\r?\n|$)/);
+    const match = source.match(/^ {0,3}\[\^([^\[\]\s\\]+)\]:[ \t]*([^\r\n]*)(?:\r?\n|$)/);
     if (!match) {
         return null;
     }

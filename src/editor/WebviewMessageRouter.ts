@@ -182,7 +182,11 @@ async function handleExportAndTranscriptionMessage(
             return true;
         case 'openPdfPreview':
             if (!ctx.isActiveCurrentEditor()) { return true; }
-            await ctx.getPdfPreviewProvider().open(document, ctx.captureExport, ctx.resolveExportImage);
+            try {
+                await ctx.getPdfPreviewProvider().open(document, ctx.captureExport, ctx.resolveExportImage);
+            } catch (error) {
+                void vscodeApi.window.showErrorMessage(sanitizeNotificationText(error instanceof Error ? error.message : String(error)));
+            }
             return true;
         default:
             return false;
@@ -248,6 +252,9 @@ async function handleSyncAndLifecycleMessage(
                     let saved = false;
                     try {
                         saved = await document.save();
+                    } catch (error) {
+                        console.error('[saveDocument] Failed to save document:', error);
+                        saved = false;
                     } finally {
                         ctx.setSynchronizedProgrammaticSaveInProgress(false);
                     }

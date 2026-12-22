@@ -190,7 +190,7 @@ function literalMarkdownRanges(source: string): Array<{ start: number; end: numb
 let lastLiteralRangeCache: { source: string; ranges: Array<{ start: number; end: number }> } | null = null;
 
 function getCachedLiteralMarkdownRanges(source: string): Array<{ start: number; end: number }> {
-    if (!/[`~]/.test(source) && !/^(?: {4}|\t)/m.test(source)) {
+    if (!/[`~<]/.test(source) && !/^(?: {4}|\t)/m.test(source)) {
         return [];
     }
     if (lastLiteralRangeCache) {

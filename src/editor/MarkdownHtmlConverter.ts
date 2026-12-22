@@ -857,8 +857,12 @@ export class MarkdownHtmlConverter {
             return '';
         }
         // A lone trailing backslash would escape the closing "$" on reload and
-        // swallow the rest of the line into the formula.
-        if (!display && /(?:^|[^\\])(?:\\\\)*\\$/.test(body)) {
+        // swallow the rest of the line into the formula. For display math, a
+        // trailing "$" (including "\$") would form "$$$" and close early.
+        if (
+            (!display && /(?:^|[^\\])(?:\\\\)*\\$/.test(body)) ||
+            (display && body.endsWith('$'))
+        ) {
             body += ' {}';
         }
         return display ? `$$${body}$$` : `$${body}$`;
@@ -1692,7 +1696,7 @@ export class MarkdownHtmlConverter {
     }
 
     private protectEditableFootnotes(html: string, document: vscode.TextDocument, depth: number, trustedBodySource?: string,
-        trustedPlaceholders: readonly string[] = [], sessionTrustedSources?: TrustedDocumentSources): {
+        trustedPlaceholders: readonly string[] = [], sessionTrustedSources?: TrustedDocumentSources, calloutDepth?: number): {
         html: string;
         restore: (markdown: string) => string;
     } {
@@ -1740,6 +1744,7 @@ export class MarkdownHtmlConverter {
             const definition = original ? parseFootnoteDefinition(original) : null;
             const conversionContext: MarkdownConversionContext = {
                 depth: depth + 1,
+                calloutDepth,
                 trustedBodySource: definition?.label === label ? definition.content : undefined,
                 trustedPlaceholders,
                 sessionTrustedSources,
@@ -1846,12 +1851,16 @@ export class MarkdownHtmlConverter {
         const needsTableNormalization = /<table\b/i.test(html);
         const needsLinkTargetRestore = html.includes('data-mdw-preserved-href');
         const needsImagePathConvert = /<img\b/i.test(html);
-        if (needsNestingCheck || needsTableNormalization || needsLinkTargetRestore || needsImagePathConvert) {
+        const needsInlineMerge = /<\/(?:del|s|strike|code)><(?:del|s|strike|code)\b/i.test(html);
+        if (needsNestingCheck || needsTableNormalization || needsLinkTargetRestore || needsImagePathConvert || needsInlineMerge) {
             const root = createWindow(`<div id="mdw-preprocess-root">${html}</div>`).document.getElementById('mdw-preprocess-root')!;
             if (needsNestingCheck && root.querySelector('blockquote blockquote, [data-mdw-callout="true"] [data-mdw-callout="true"]')) {
                 throw new Error('Callouts cannot nest, and quotations support at most one level');
             }
             let changed = false;
+            if (needsInlineMerge && this.mergeAdjacentInlineSpansInRoot(root)) {
+                changed = true;
+            }
             if (needsTableNormalization && this.normalizeTableGridInRoot(root)) {
                 changed = true;
             }
@@ -1945,7 +1954,7 @@ export class MarkdownHtmlConverter {
             html = protectedCallouts.html;
             const protectedFootnotes = this.protectEditableFootnotes(html, document, footnoteContext.depth,
                 footnoteContext.trustedBodySource, [...(footnoteContext.trustedPlaceholders || []), ...protectedTocs.markers],
-                sessionTrustedSources);
+                sessionTrustedSources, footnoteContext.calloutDepth);
             html = protectedFootnotes.html;
             const protectedInlineSyntax = this.protectInlineSyntaxBoundaries(html);
             html = protectedInlineSyntax.html;
@@ -2020,11 +2029,18 @@ export class MarkdownHtmlConverter {
             // Restore markdown hard break for image lines that were split into
             // separate paragraphs for stable caret navigation in the webview.
             html = html.replace(
-                /<p\b([^>]*)data-mdw-image-hardbreak\s*=\s*(["'])true\2([^>]*)>\s*([\s\S]*?)<\/p>\s*<p\b[^>]*>\s*([\s\S]*?)<\/p>/gi,
-                (match, before, _quote, after, imageSegment, trailingSegment) => {
+                /<p\b([^>]*)data-mdw-image-hardbreak\s*=\s*(["'])true\2([^>]*)>\s*([\s\S]*?)<\/p>\s*<p\b([^>]*)>\s*([\s\S]*?)<\/p>/gi,
+                (match, before, _quote, after, imageSegment, trailingAttrs, trailingSegment) => {
                     const normalizedImage = (imageSegment || '').trim();
                     const normalizedTrailing = (trailingSegment || '').trim();
                     if (!normalizedImage || !/<img\b/i.test(normalizedImage)) {
+                        return match;
+                    }
+                    if (
+                        /\bdata-mdw-blankline\s*=\s*(["'])true\1/i.test(trailingAttrs || '') ||
+                        /(?:MDW(?:SOURCE|OPAQUE|CALLOUT|FOOTNOTE|CONVERSION)|CONVERSION)[A-Za-z0-9_]*END\b/.test(normalizedTrailing) ||
+                        normalizedTrailing.includes(placeholderNamespace)
+                    ) {
                         return match;
                     }
                     const hardBreakHtml = getImageHardBreakHtml(`${before || ''} ${after || ''}`);
@@ -2489,6 +2505,56 @@ export class MarkdownHtmlConverter {
         return document.eol === vscode.EndOfLine.CRLF
             ? normalized.replace(/\n/g, '\r\n')
             : normalized;
+    }
+
+    private mergeAdjacentInlineSpansInRoot(root: DominoElementLike): boolean {
+        let changed = false;
+        const isStrike = (node: DominoNodeLike | null | undefined): node is DominoElementLike =>
+            !!node && node.nodeType === 1 && /^(?:DEL|S|STRIKE)$/.test(node.nodeName);
+        const isInlineCode = (node: DominoNodeLike | null | undefined): node is DominoElementLike =>
+            !!node && node.nodeType === 1 && node.nodeName === 'CODE' && node.parentNode?.nodeName !== 'PRE';
+        const decodeHex = (value: string | null | undefined): string =>
+            value && /^[0-9a-f]+$/i.test(value) ? Buffer.from(value, 'hex').toString('utf8') : '';
+        const readInlineCodeText = (node: DominoElementLike): string => {
+            const whitespace = node.getAttribute?.('data-mdw-code-whitespace');
+            if (whitespace) {
+                return decodeHex(whitespace);
+            }
+            return `${decodeHex(node.getAttribute?.('data-mdw-code-leading'))}${String(node.textContent || '')}${decodeHex(node.getAttribute?.('data-mdw-code-trailing'))}`;
+        };
+
+        const visit = (parent: DominoNodeLike): void => {
+            let child = parent.firstChild;
+            while (child) {
+                if (child.nodeType === 1) {
+                    if (isStrike(child)) {
+                        while (isStrike(child.nextSibling)) {
+                            const next = child.nextSibling;
+                            while (next.firstChild) {
+                                child.appendChild(next.firstChild);
+                            }
+                            next.remove();
+                            changed = true;
+                        }
+                    } else if (isInlineCode(child)) {
+                        while (isInlineCode(child.nextSibling)) {
+                            const next = child.nextSibling;
+                            const combined = readInlineCodeText(child) + readInlineCodeText(next);
+                            child.removeAttribute?.('data-mdw-code-whitespace');
+                            child.removeAttribute?.('data-mdw-code-leading');
+                            child.removeAttribute?.('data-mdw-code-trailing');
+                            child.textContent = combined;
+                            next.remove();
+                            changed = true;
+                        }
+                    }
+                    visit(child);
+                }
+                child = child.nextSibling;
+            }
+        };
+        visit(root);
+        return changed;
     }
 
     private normalizeTableGridInRoot(root: DominoElementLike): boolean {

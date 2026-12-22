@@ -74,6 +74,14 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         return this.htmlConverter.turndownService;
     }
     private webviewPanels = new Map<string, vscode.WebviewPanel>();
+    private documentPanels = new Map<string, Set<{
+        panel: vscode.WebviewPanel;
+        prepareEditorSwitch: () => Promise<{ selection: EditorTextSelection | null } | null>;
+        exportSource: {
+            capture: () => Promise<{ source: string; version: number; document?: vscode.TextDocument }>;
+            resolveImage: (source: string) => Promise<string | null>;
+        };
+    }>>();
     private initializedPanels = new WeakSet<vscode.WebviewPanel>();
     private get sessionTrustedSources(): Map<string, TrustedDocumentSources> {
         return this.htmlConverter.sessionTrustedSources;
@@ -114,6 +122,10 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     public explicitlyRequested = false;
 
     public finishTranscription() { return this.transcription?.finish(); }
+
+    public async controlActiveRecording(command: 'togglePause' | 'stop'): Promise<boolean> {
+        return this.transcription ? await this.transcription.controlActive(command) : false;
+    }
 
     public getTranscriptionController() {
         if (!this.transcription) {
@@ -628,12 +640,23 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         };
 
         let flushPendingBacklinksOnVisible: (() => void) | null = null;
+        let panelSession: {
+            panel: vscode.WebviewPanel;
+            prepareEditorSwitch: () => Promise<{ selection: EditorTextSelection | null } | null>;
+            exportSource: {
+                capture: () => Promise<{ source: string; version: number; document?: vscode.TextDocument }>;
+                resolveImage: (source: string) => Promise<string | null>;
+            };
+        } | null = null;
 
         webviewPanel.onDidChangeViewState((event) => {
             if (event.webviewPanel.visible) {
                 flushPendingBacklinksOnVisible?.();
             }
             if (event.webviewPanel.active) {
+                if (panelSession) {
+                    this.promoteDocumentPanelSession(document, documentKey, panelSession);
+                }
                 this.lastActivePanel = webviewPanel;
                 void webviewPanel.webview.postMessage({ type: 'requestMarkdownCopyFocus' });
                 return;
@@ -902,6 +925,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                         const currentDocumentText = document.getText();
                         const appliedTextIsCurrent = currentDocumentText === markdown;
                         if (appliedTextIsCurrent) {
+                            operationSucceeded = true;
                             lastObservedDocumentText = markdown;
                             lastAppliedWebviewText = markdown;
                             markWebviewRevisionApplied(updateToApply.revision);
@@ -1192,6 +1216,13 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         const exportSource = { capture: captureExport, resolveImage: resolveExportImage };
         this.exportSources.set(documentKey, exportSource);
         this.pdfPreviewProvider?.bindDocument(document, captureExport, resolveExportImage);
+        panelSession = { panel: webviewPanel, prepareEditorSwitch, exportSource };
+        let registeredDocumentPanels = this.documentPanels.get(documentKey);
+        if (!registeredDocumentPanels) {
+            registeredDocumentPanels = new Set();
+            this.documentPanels.set(documentKey, registeredDocumentPanels);
+        }
+        registeredDocumentPanels.add(panelSession);
 
         const isActiveCurrentEditor = (): boolean =>
             !editorDisposed &&
@@ -1304,7 +1335,8 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         // Handle messages from the webview
         webviewPanel.webview.onDidReceiveMessage(
             async (message: unknown) => {
-                await routeWebviewMessage(message, {
+                try {
+                    await routeWebviewMessage(message, {
                     vscodeApi: vscode,
                     extensionContext: this.context,
                     document,
@@ -1412,6 +1444,9 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                     postSettingsToAllPanels: () => this.postSettingsToAllPanels(),
                     closeResidualCustomTabs: (uri) => this.closeResidualCustomTabs(uri),
                 });
+                } catch (error) {
+                    console.error('[webview message] Failed to handle message:', error);
+                }
             }
         );
 
@@ -1672,11 +1707,22 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                         revision: expectedUpdate.revision,
                     });
                 } else if (expectedWillSaveUpdates.size > 0) {
-                    const incorporatedBySave = [...expectedWillSaveUpdates.values()].some(
-                        expected => savedDocument.version >= expected.expectedDocumentVersion
-                    );
+                    let maxIncorporatedRevision = 0;
+                    for (const expected of expectedWillSaveUpdates.values()) {
+                        if (savedDocument.version >= expected.expectedDocumentVersion) {
+                            maxIncorporatedRevision = Math.max(maxIncorporatedRevision, expected.revision);
+                        }
+                    }
                     clearExpectedWillSaveUpdates();
-                    if (!incorporatedBySave) {
+                    if (maxIncorporatedRevision > 0) {
+                        markWebviewRevisionApplied(maxIncorporatedRevision);
+                        saveSyncWarningShown = false;
+                        cancelPendingSaveSyncRetry();
+                        void webviewPanel.webview.postMessage({
+                            type: 'updateApplied',
+                            revision: maxIncorporatedRevision,
+                        });
+                    } else {
                         scheduleDeferredSaveSyncRetry('the pre-save edit was not applied', {
                             manual: true,
                             immediate: true,
@@ -1733,6 +1779,18 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             activeWillSaveCount = 0;
             notifyWillSaveIdle();
             cancelPendingSaveSyncRetry();
+            const registeredSessions = this.documentPanels.get(documentKey);
+            if (registeredSessions && panelSession) {
+                registeredSessions.delete(panelSession);
+                if (registeredSessions.size === 0) {
+                    this.documentPanels.delete(documentKey);
+                }
+            }
+            const remainingSession = registeredSessions && registeredSessions.size > 0
+                ? (Array.from(registeredSessions).find(entry => entry.panel.active)
+                    ?? Array.from(registeredSessions).find(entry => entry.panel.visible)
+                    ?? Array.from(registeredSessions)[0])
+                : undefined;
             if (this.editorSwitchHandlers.get(documentKey) === prepareEditorSwitch) {
                 this.editorSwitchHandlers.delete(documentKey);
             }
@@ -1763,16 +1821,45 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
             }
             clearExpectedWillSaveUpdates();
             if (this.webviewPanels.get(documentKey) === webviewPanel) {
-                this.transcription?.disconnect(documentKey);
-                this.webviewPanels.delete(documentKey);
-                this.sessionTrustedSources.delete(documentKey);
-                this.pendingSourceSelections.delete(documentKey);
-                this.sourceSelectionOrigins.delete(documentKey);
+                if (remainingSession) {
+                    this.promoteDocumentPanelSession(document, documentKey, remainingSession);
+                } else {
+                    this.transcription?.disconnect(documentKey);
+                    this.webviewPanels.delete(documentKey);
+                    this.sessionTrustedSources.delete(documentKey);
+                    this.pendingSourceSelections.delete(documentKey);
+                    this.sourceSelectionOrigins.delete(documentKey);
+                    if (this.pendingRecordingPanel === documentKey) {
+                        this.pendingRecordingPanel = undefined;
+                    }
+                }
             }
             if (this.lastActivePanel === webviewPanel) {
-                this.lastActivePanel = null;
+                this.lastActivePanel = remainingSession?.panel.active ? remainingSession.panel : null;
             }
         });
+    }
+
+    private promoteDocumentPanelSession(
+        document: vscode.TextDocument,
+        documentKey: string,
+        session: {
+            panel: vscode.WebviewPanel;
+            prepareEditorSwitch: () => Promise<{ selection: EditorTextSelection | null } | null>;
+            exportSource: {
+                capture: () => Promise<{ source: string; version: number; document?: vscode.TextDocument }>;
+                resolveImage: (source: string) => Promise<string | null>;
+            };
+        }
+    ): void {
+        this.webviewPanels.set(documentKey, session.panel);
+        this.editorSwitchHandlers.set(documentKey, session.prepareEditorSwitch);
+        this.exportSources.set(documentKey, session.exportSource);
+        this.pdfPreviewProvider?.bindDocument(
+            document,
+            session.exportSource.capture,
+            session.exportSource.resolveImage
+        );
     }
 
     private updateMarkdownCopyFocus(panel: vscode.WebviewPanel, focused: boolean): void {
@@ -1788,8 +1875,11 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         );
     }
 
-    public postMessageToActiveEditor(message: unknown, options?: { reveal?: boolean }): boolean {
-        const panel = this.getActiveWebviewPanel();
+    public postMessageToActiveEditor(
+        message: unknown,
+        options?: { reveal?: boolean; requireActive?: boolean }
+    ): boolean {
+        const panel = this.getActiveWebviewPanel({ requireActive: options?.requireActive });
         if (!panel) {
             return false;
         }
@@ -2013,9 +2103,19 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         this.postSettingsToAllPanels();
     }
 
+    private getAllRegisteredPanels(): vscode.WebviewPanel[] {
+        const panels = new Set<vscode.WebviewPanel>(this.webviewPanels.values());
+        for (const entries of this.documentPanels.values()) {
+            for (const entry of entries) {
+                panels.add(entry.panel);
+            }
+        }
+        return Array.from(panels);
+    }
+
     private postSettingsToAllPanels(): void {
         const settings = this.getWebviewSettings();
-        for (const panel of this.webviewPanels.values()) {
+        for (const panel of this.getAllRegisteredPanels()) {
             panel.webview.postMessage({
                 type: 'settings',
                 settings,
@@ -2023,31 +2123,36 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         }
     }
 
-    private getActiveWebviewPanel(): vscode.WebviewPanel | null {
+    private getActiveWebviewPanel(options?: { requireActive?: boolean }): vscode.WebviewPanel | null {
         if (this.lastActivePanel && this.lastActivePanel.active) {
             return this.lastActivePanel;
         }
 
-        for (const panel of this.webviewPanels.values()) {
+        const allPanels = this.getAllRegisteredPanels();
+        for (const panel of allPanels) {
             if (panel.active) {
                 this.lastActivePanel = panel;
                 return panel;
             }
         }
 
+        if (options?.requireActive) {
+            return null;
+        }
+
         if (this.lastActivePanel && this.lastActivePanel.visible) {
             return this.lastActivePanel;
         }
 
-        const visiblePanels = Array.from(this.webviewPanels.values()).filter((panel) => panel.visible);
+        const visiblePanels = allPanels.filter((panel) => panel.visible);
         if (visiblePanels.length === 1) {
             const [visiblePanel] = visiblePanels;
             this.lastActivePanel = visiblePanel;
             return visiblePanel;
         }
 
-        if (this.webviewPanels.size === 1) {
-            const onlyPanel = Array.from(this.webviewPanels.values())[0];
+        if (allPanels.length === 1) {
+            const [onlyPanel] = allPanels;
             this.lastActivePanel = onlyPanel;
             return onlyPanel;
         }

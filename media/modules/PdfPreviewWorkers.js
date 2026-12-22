@@ -54,6 +54,7 @@ export function createPdfPreviewRuntime(assets) {
         pdfjs.GlobalWorkerOptions.rendererPorts = [renderer];
         return pdfjs;
     });
+    loading.catch(() => {});
     const ready = Promise.race([loading, deadline]).catch(error => {
         dispose(); throw error;
     }).finally(() => clearTimeout(timeout));

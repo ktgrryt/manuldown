@@ -125,9 +125,20 @@ export class WorkspaceLinkPicker {
             return null;
         }
 
+        const hashIndex = rawPath.indexOf('#');
+        const rawFilePath = hashIndex >= 0 ? rawPath.slice(0, hashIndex) : rawPath;
+        const rawFragment = hashIndex >= 0 ? rawPath.slice(hashIndex + 1) : '';
+        if (!rawFilePath) {
+            return null;
+        }
+
         let decodedPath: string;
+        let decodedFragment = '';
         try {
-            decodedPath = decodeURIComponent(rawPath);
+            decodedPath = decodeURIComponent(rawFilePath);
+            if (rawFragment) {
+                decodedFragment = decodeURIComponent(rawFragment.replace(/%(?![0-9A-Fa-f]{2})/g, '%25'));
+            }
         } catch {
             return null;
         }
@@ -136,7 +147,8 @@ export class WorkspaceLinkPicker {
             decodedPath.length > WorkspaceLinkPicker.maxWorkspacePathInputLength ||
             decodedPath.includes('\\') ||
             path.posix.isAbsolute(decodedPath) ||
-            WorkspaceLinkPicker.unsafeWorkspacePathInputPattern.test(decodedPath)
+            WorkspaceLinkPicker.unsafeWorkspacePathInputPattern.test(decodedPath) ||
+            (decodedFragment && WorkspaceLinkPicker.unsafeWorkspacePathInputPattern.test(decodedFragment))
         ) {
             return null;
         }
@@ -154,7 +166,7 @@ export class WorkspaceLinkPicker {
         ) {
             return null;
         }
-        const href = buildWorkspaceRelativeHref(document.uri, targetUri);
+        const href = buildWorkspaceRelativeHref(document.uri, targetUri, decodedFragment || undefined);
         if (
             !href ||
             token?.isCancellationRequested ||

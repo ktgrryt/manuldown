@@ -30,17 +30,24 @@ export class Recording {
     }
     resume() {
         if (this.disposed || (this.phase !== 'starting' && this.phase !== 'paused') || this.capture) { return; }
+        const previousPhase = this.phase;
         this.phase = 'starting';
         this.lastLevelEmit = 0;
         this.lastEmittedLevel = 0;
         this.changed();
-        this.capture = this.open(bytes => {
-            if (this.disposed) { return; }
-            this.receive(bytes);
-            this.session.elapsedMs = this.audio[0].elapsedMs;
-            if (this.phase === 'starting') { this.phase = 'recording'; this.changed(); }
-            this.emitLevel();
-        }, message => this.interrupt(message));
+        try {
+            this.capture = this.open(bytes => {
+                if (this.disposed) { return; }
+                this.receive(bytes);
+                this.session.elapsedMs = this.audio[0].elapsedMs;
+                if (this.phase === 'starting') { this.phase = 'recording'; this.changed(); }
+                this.emitLevel();
+            }, message => this.interrupt(message));
+        } catch (error) {
+            this.phase = previousPhase;
+            this.changed();
+            throw error;
+        }
     }
     private emitLevel() {
         if (!this.onLevel || this.disposed || this.phase !== 'recording') { return; }

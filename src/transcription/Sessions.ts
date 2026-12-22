@@ -189,9 +189,12 @@ export function parseTranscriptRecord(
     const documentPath = typeof documentRaw === 'string' && documentRaw ? documentRaw.replace(/\\/g, '/') : undefined;
     const error = typeof errorRaw === 'string' && errorRaw ? errorRaw : undefined;
 
+    const isNonRelativeDocumentPath = documentPath !== undefined &&
+        /^(?:file:|(?:javascript|vbscript|data|command|mailto|tel|untitled|about|blob):|[a-z][a-z0-9+.-]*:\/\/|[a-z]:\/)/i.test(documentPath);
+
     let document = '';
     if (documentPath) {
-        if (/^[a-z][a-z0-9+.-]*:/i.test(documentPath)) {
+        if (isNonRelativeDocumentPath) {
             try {
                 const parsedUri = new URL(documentPath);
                 if (
@@ -215,7 +218,7 @@ export function parseTranscriptRecord(
     return {
         id,
         document,
-        documentPath: documentPath && !/^[a-z][a-z0-9+.-]*:/i.test(documentPath) ? documentPath : undefined,
+        documentPath: documentPath && !isNonRelativeDocumentPath ? documentPath : undefined,
         workspace: options.workspace,
         created,
         source,

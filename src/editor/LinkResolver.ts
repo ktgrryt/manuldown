@@ -45,8 +45,10 @@ export async function resolveLinkOpenTarget(
         /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\s\\]/u.test(rawUrl)) {
         return invalid;
     }
+    const safeDecodeURIComponent = (value: string): string =>
+        decodeURIComponent(value.replace(/%(?![0-9A-Fa-f]{2})/g, '%25'));
     try {
-        const decodedUrl = decodeURIComponent(rawUrl);
+        const decodedUrl = safeDecodeURIComponent(rawUrl);
         if (/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\\]/u.test(decodedUrl)) {
             return invalid;
         }
@@ -79,9 +81,12 @@ export async function resolveLinkOpenTarget(
             return invalid;
         }
         const fragmentIndex = rawUrl.indexOf('#');
-        const rawPath = fragmentIndex >= 0 ? rawUrl.slice(0, fragmentIndex) : rawUrl;
-        const fragment = fragmentIndex >= 0 ? rawUrl.slice(fragmentIndex + 1) : '';
-        const decodedPath = decodeURIComponent(rawPath);
+        const withoutFragment = fragmentIndex >= 0 ? rawUrl.slice(0, fragmentIndex) : rawUrl;
+        const rawFragment = fragmentIndex >= 0 ? rawUrl.slice(fragmentIndex + 1) : '';
+        const queryIndex = withoutFragment.indexOf('?');
+        const rawPath = queryIndex >= 0 ? withoutFragment.slice(0, queryIndex) : withoutFragment;
+        const decodedPath = safeDecodeURIComponent(rawPath);
+        const fragment = rawFragment ? safeDecodeURIComponent(rawFragment) : '';
         if (
             !decodedPath ||
             rawPath.startsWith('//') ||

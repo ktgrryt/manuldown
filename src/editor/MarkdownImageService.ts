@@ -177,7 +177,7 @@ export class MarkdownImageService {
             if (bytes.byteLength <= 0 || bytes.byteLength > maxPerFileBytes || bytes.byteLength > remainingBudget.bytes) {
                 return undefined;
             }
-            const mime = this.getImageMimeTypeFromPath(uri.path);
+            const mime = this.getImageMimeTypeFromPath(uri.path, true);
             const normalizedMime = normalizeImageMimeType(mime);
             if (!normalizedMime || !imageMatchesMimeType(bytes, normalizedMime)) {
                 return undefined;
@@ -492,7 +492,7 @@ export class MarkdownImageService {
             const sourceStat = await this.vscodeApi.workspace.fs.stat(imageUri);
             this.assertImportedImageSize(sourceStat.size);
             const bytes = await this.vscodeApi.workspace.fs.readFile(imageUri);
-            await this.invokeSaveImageBytes(bytes, this.getImageMimeTypeFromPath(imageUri.path), document, webview, {
+            await this.invokeSaveImageBytes(bytes, this.getImageMimeTypeFromPath(imageUri.path, true), document, webview, {
                 requestId,
                 altText: path.posix.parse(imageUri.path).name || 'image'
             });
@@ -593,8 +593,8 @@ export class MarkdownImageService {
         return null;
     }
 
-    private getImageMimeTypeFromPath(pathLike: string): string {
-        return this.getStrictImageMimeTypeFromPath(pathLike) ?? 'image/png';
+    private getImageMimeTypeFromPath(pathLike: string, isFilePath = false): string {
+        return this.getStrictImageMimeTypeFromPath(pathLike, isFilePath) ?? 'image/png';
     }
 
     private escapeMarkdownImageAltText(altText: string): string {

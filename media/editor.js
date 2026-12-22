@@ -2082,8 +2082,28 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         beforeChange: () => { typingUndoGroup.break(); stateManager.saveState(); },
         onChange: () => { notifyChange(); stateManager.commitStateAfterChange(); },
         onNavigate: (href) => {
+            const rawTarget = String(href || '').replace(/^#/, '');
+            let decodedTarget = rawTarget;
+            try {
+                decodedTarget = decodeURIComponent(rawTarget);
+            } catch (_error) {
+                // Keep raw fragment if decoding fails.
+            }
             const heading = Array.from(editor.querySelectorAll('h1, h2, h3, h4, h5, h6'))
-                .find(node => `#${node.id}` === href);
+                .find(node => {
+                    if (node.closest?.('[data-mdw-toc="true"], [data-mdw-opaque-source], [data-exclude-from-markdown="true"]')) {
+                        return false;
+                    }
+                    const stableId = node.getAttribute?.('data-mdw-heading-id') || '';
+                    const domId = node.id || '';
+                    return (
+                        domId === rawTarget ||
+                        domId === decodedTarget ||
+                        stableId === rawTarget ||
+                        stableId === decodedTarget ||
+                        (stableId && (`heading-${stableId}` === rawTarget || `heading-${stableId}` === decodedTarget))
+                    );
+                });
             if (heading) {
                 focusEditorWithoutScroll();
                 const selection = window.getSelection();
@@ -2169,6 +2189,18 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             if (collapsedFrontMatter) {
                 codeBlockManager.setFrontMatterCollapsed(collapsedFrontMatter, false);
             }
+            const codePre = element?.closest?.('pre');
+            if (codePre) {
+                const codeEl = codePre.querySelector('code');
+                const lang = codeEl ? codeBlockManager._getCodeBlockLanguage(codeEl) : '';
+                if (codeBlockManager._isMermaidLanguage(lang) && codePre.getAttribute('data-mermaid-view') === 'preview') {
+                    codeBlockManager._setMermaidView(codePre, 'code');
+                } else if (codeBlockManager._isMathLanguage(lang) && codePre.getAttribute('data-math-view') === 'preview') {
+                    codeBlockManager._setMathView(codePre, 'code');
+                } else if (codeBlockManager._isHtmlLanguage(lang) && codePre.getAttribute('data-html-view') === 'preview') {
+                    codeBlockManager._setHtmlView(codePre, 'code');
+                }
+            }
         },
         onWillReplace: (range) => {
             typingUndoGroup.break();
@@ -2183,8 +2215,38 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             if (frontMatter) {
                 codeBlockManager._updateFrontMatterPreview(frontMatter);
             }
+            const codePre = element?.closest?.('pre');
+            if (codePre && !frontMatter && !codePre.classList.contains('mdw-opaque-source')) {
+                const codeEl = codePre.querySelector('code');
+                if (codeEl) {
+                    const lang = codeBlockManager._getCodeBlockLanguage(codeEl);
+                    if (codeBlockManager._isMermaidLanguage(lang)) {
+                        codeBlockManager._scheduleMermaidRender(codePre, codeEl, true);
+                    } else if (codeBlockManager._isMathLanguage(lang)) {
+                        codeBlockManager._scheduleMathRender(codePre, codeEl, true);
+                    } else if (codeBlockManager._isHtmlLanguage(lang)) {
+                        codeBlockManager._renderHtmlPreview(codePre, codeEl);
+                    } else {
+                        codeBlockManager.highlightSingleCodeBlock(codeEl);
+                    }
+                }
+            }
+            let effectiveRange = range;
+            const inlineCode = element?.closest?.('code');
+            if (inlineCode && !inlineCode.closest('pre')) {
+                const codeText = (inlineCode.textContent || '').replace(/[\u200B\u2060\uFEFF]/g, '');
+                if (codeText === '' && inlineCode.parentNode) {
+                    const parent = inlineCode.parentNode;
+                    const offset = Array.from(parent.childNodes).indexOf(inlineCode);
+                    inlineCode.remove();
+                    const nextRange = document.createRange();
+                    nextRange.setStart(parent, Math.max(0, Math.min(offset, parent.childNodes.length)));
+                    nextRange.collapse(true);
+                    effectiveRange = nextRange;
+                }
+            }
             stateManager.commitStateAfterChange({
-                changeSelection: stateManager.saveRange(range)
+                changeSelection: stateManager.saveRange(effectiveRange)
             });
             notifyChangeImmediate();
         }
@@ -8169,7 +8231,14 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         return `${action}-${Date.now()}-${syncRequestSequence}`;
     }
 
+    let pendingSaveAfterComposition = false;
+    let pendingCloseAfterComposition = false;
+
     function requestDocumentSave() {
+        if (isComposing || compositionUpdateGate.composing || compositionUpdateGate.finalizing) {
+            pendingSaveAfterComposition = true;
+            return;
+        }
         const snapshot = createSyncSnapshot();
         vscode.postMessage({
             type: 'saveDocument',
@@ -8180,6 +8249,10 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
     }
 
     function requestEditorClose() {
+        if (isComposing || compositionUpdateGate.composing || compositionUpdateGate.finalizing) {
+            pendingCloseAfterComposition = true;
+            return;
+        }
         const snapshot = createSyncSnapshot();
         vscode.postMessage({
             type: 'closeEditorTab',
@@ -9172,6 +9245,9 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         isComposing = false;
         activeCompositionElement = null;
         lastCompositionEndTs = 0;
+        pendingSaveAfterComposition = false;
+        pendingCloseAfterComposition = false;
+        compositionUpdateGate.startHtml = null;
         compositionUpdateGate.reset();
         pendingHistoryCommandsAfterComposition.length = 0;
     }
@@ -16859,6 +16935,9 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             if (cursorManager && typeof cursorManager.clearInlineCodeBoundaryState === 'function') {
                 cursorManager.clearInlineCodeBoundaryState();
             }
+            if (typeof pendingSaveAfterComposition !== 'undefined') pendingSaveAfterComposition = false;
+            if (typeof pendingCloseAfterComposition !== 'undefined') pendingCloseAfterComposition = false;
+            compositionUpdateGate.startHtml = editor.innerHTML;
             compositionUpdateGate.begin();
             isComposing = true;
             updateEditorPlaceholderState();
@@ -16872,8 +16951,11 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             updateEditorPlaceholderState();
             lastCompositionEndTs = Date.now();
             const tableEdgeCompositionBlocked = tableManager.handleEdgeCompositionEnd();
+            const hadStartHtml = typeof compositionUpdateGate.startHtml === 'string';
+            const domChangedDuringComposition = !hadStartHtml || editor.innerHTML !== compositionUpdateGate.startHtml;
+            compositionUpdateGate.startHtml = null;
             const finalizationToken = compositionUpdateGate.end({
-                localChange: !tableEdgeCompositionBlocked
+                localChange: !tableEdgeCompositionBlocked && (domChangedDuringComposition || Boolean(e?.data))
             });
             const finalizeComposition = () => {
                 const finalize = () => {
@@ -16929,6 +17011,16 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                         pendingDirections.forEach((direction) => {
                             performEditorHistoryCommand(direction);
                         });
+                    }
+                    if (!compositionUpdateGate.composing && !compositionUpdateGate.finalizing) {
+                        if (typeof pendingSaveAfterComposition !== 'undefined' && pendingSaveAfterComposition) {
+                            pendingSaveAfterComposition = false;
+                            requestDocumentSave();
+                        }
+                        if (typeof pendingCloseAfterComposition !== 'undefined' && pendingCloseAfterComposition) {
+                            pendingCloseAfterComposition = false;
+                            requestEditorClose();
+                        }
                     }
                 };
                 setTimeout(finalize, 0);
@@ -19589,6 +19681,9 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                         tocManager.update();
                         codeBlockManager.highlightCodeBlocks();
                         scheduleEditorOverflowStateUpdate();
+                        if (localUpdateRevision === 0) {
+                            stateManager.rebaseCurrentHistoryStateComparable?.();
+                        }
                     } catch (error) {
                         console.error('Error while finishing editor initialization:', error);
                     } finally {
@@ -20081,20 +20176,35 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                     }
                     // A will-save handshake must not cancel the normal update
                     // retry path in case the host cannot use this snapshot.
-                    try {
-                        const snapshot = createSyncSnapshot({ preservePendingUpdate: true });
-                        vscode.postMessage({
-                            type: 'syncSnapshot',
-                            requestId: typeof message.requestId === 'string' ? message.requestId : '',
-                            reason: typeof message.reason === 'string' ? message.reason : '',
-                            content: snapshot.content,
-                            revision: snapshot.revision
-                        });
-                    } catch (error) {
-                        console.error('Failed to prepare sync snapshot:', error);
-                        if (typeof message.requestId === 'string') {
-                            vscode.postMessage({ type: 'syncSnapshotFailed', requestId: message.requestId });
+                    const postSyncSnapshot = () => {
+                        try {
+                            const snapshot = createSyncSnapshot({ preservePendingUpdate: true });
+                            vscode.postMessage({
+                                type: 'syncSnapshot',
+                                requestId: typeof message.requestId === 'string' ? message.requestId : '',
+                                reason: typeof message.reason === 'string' ? message.reason : '',
+                                content: snapshot.content,
+                                revision: snapshot.revision
+                            });
+                        } catch (error) {
+                            console.error('Failed to prepare sync snapshot:', error);
+                            if (typeof message.requestId === 'string') {
+                                vscode.postMessage({ type: 'syncSnapshotFailed', requestId: message.requestId });
+                            }
                         }
+                    };
+                    if (compositionUpdateGate.finalizing) {
+                        const waitDeadline = Date.now() + 200;
+                        const waitForFinalization = () => {
+                            if (!compositionUpdateGate.finalizing || Date.now() >= waitDeadline) {
+                                postSyncSnapshot();
+                                return;
+                            }
+                            setTimeout(waitForFinalization, 0);
+                        };
+                        setTimeout(waitForFinalization, 0);
+                    } else {
+                        postSyncSnapshot();
                     }
                 }
                 break;

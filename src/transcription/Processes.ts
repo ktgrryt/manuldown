@@ -115,12 +115,20 @@ export class Recognizer {
         let child = this.child;
         if (!child) {
             const args = recognizerArgs(this.model);
-            child = this.child = launch(this.runtime.executable, args);
+            const spawned = child = this.child = launch(this.runtime.executable, args);
             let diagnostic = '';
-            child.stderr.on('data', chunk => { diagnostic = (diagnostic + chunk.toString()).slice(-1000); });
-            child.stdin.on('error', error => this.pending?.(error));
-            child.on('error', error => this.pending?.(error));
-            child.once('close', code => {
+            spawned.stderr.on('data', chunk => { diagnostic = (diagnostic + chunk.toString()).slice(-1000); });
+            spawned.stdin.on('error', error => {
+                if (this.child !== spawned) { return; }
+                if ((error as NodeJS.ErrnoException).code === 'EPIPE') { return; }
+                this.pending?.(error);
+            });
+            spawned.on('error', error => {
+                if (this.child !== spawned) { return; }
+                this.pending?.(error);
+            });
+            spawned.once('close', code => {
+                if (this.child !== spawned) { return; }
                 this.child = undefined;
                 if (mac || code !== 0) { this.pending?.(new Error(diagnostic.trim() || 'whisper.cpp exited.')); }
             });

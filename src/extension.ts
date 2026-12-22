@@ -55,11 +55,23 @@ export function activate(context: vscode.ExtensionContext) {
         vscode.commands.registerCommand('manulDown.startRecording', () => {
             provider.postMessageToActiveEditor({ type: 'transcriptionCommand', command: 'start' }, { reveal: true });
         }),
-        vscode.commands.registerCommand('manulDown.togglePauseRecording', () => {
-            provider.postMessageToActiveEditor({ type: 'transcriptionCommand', command: 'togglePause' }, { reveal: true });
+        vscode.commands.registerCommand('manulDown.togglePauseRecording', async () => {
+            if (await provider.controlActiveRecording('togglePause')) {
+                return;
+            }
+            provider.postMessageToActiveEditor(
+                { type: 'transcriptionCommand', command: 'togglePause' },
+                { requireActive: true }
+            );
         }),
-        vscode.commands.registerCommand('manulDown.stopRecording', () => {
-            provider.postMessageToActiveEditor({ type: 'transcriptionCommand', command: 'stop' }, { reveal: true });
+        vscode.commands.registerCommand('manulDown.stopRecording', async () => {
+            if (await provider.controlActiveRecording('stop')) {
+                return;
+            }
+            provider.postMessageToActiveEditor(
+                { type: 'transcriptionCommand', command: 'stop' },
+                { requireActive: true }
+            );
         }),
         vscode.commands.registerCommand('manulDown.openRecordingHistory', () => {
             provider.postMessageToActiveEditor({ type: 'transcriptionCommand', command: 'history' }, { reveal: true });
@@ -161,10 +173,13 @@ export function activate(context: vscode.ExtensionContext) {
     const cursorUpCommand = vscode.commands.registerCommand(
         'manulDown.cursorUp',
         () => {
-            const posted = provider.postMessageToActiveEditor({
-                type: 'cursorMove',
-                direction: 'up',
-            });
+            const posted = provider.postMessageToActiveEditor(
+                {
+                    type: 'cursorMove',
+                    direction: 'up',
+                },
+                { requireActive: true }
+            );
             if (!posted) {
                 vscode.window.showInformationMessage('Open a ManulDown editor to use cursor navigation.');
             }
@@ -182,6 +197,7 @@ export function activate(context: vscode.ExtensionContext) {
                 },
                 {
                     reveal: true,
+                    requireActive: true,
                 }
             );
             if (!posted) {
@@ -201,6 +217,7 @@ export function activate(context: vscode.ExtensionContext) {
                 },
                 {
                     reveal: true,
+                    requireActive: true,
                 }
             );
             if (!posted) {
@@ -216,7 +233,7 @@ export function activate(context: vscode.ExtensionContext) {
     const openInsertMenuCommand = vscode.commands.registerCommand(
         'manulDown.openInsertMenu',
         () => {
-            provider.postMessageToActiveEditor({ type: 'openInsertMenu' });
+            provider.postMessageToActiveEditor({ type: 'openInsertMenu' }, { requireActive: true });
         }
     );
 
@@ -225,9 +242,12 @@ export function activate(context: vscode.ExtensionContext) {
     const openLinkAtCursorCommand = vscode.commands.registerCommand(
         'manulDown.openLinkAtCursor',
         () => {
-            provider.postMessageToActiveEditor({
-                type: 'openLinkAtCursor',
-            });
+            provider.postMessageToActiveEditor(
+                {
+                    type: 'openLinkAtCursor',
+                },
+                { requireActive: true }
+            );
         }
     );
 
@@ -236,11 +256,14 @@ export function activate(context: vscode.ExtensionContext) {
     const copyAsMarkdownCommand = vscode.commands.registerCommand(
         'manulDown.copyAsMarkdown',
         (menuContext?: { webviewSection?: string; fromShortcut?: boolean }) => {
-            provider.postMessageToActiveEditor({
-                type: 'copyAsMarkdown',
-                fromContextMenu: menuContext?.webviewSection === 'editor',
-                fromShortcut: menuContext?.fromShortcut === true,
-            });
+            provider.postMessageToActiveEditor(
+                {
+                    type: 'copyAsMarkdown',
+                    fromContextMenu: menuContext?.webviewSection === 'editor',
+                    fromShortcut: menuContext?.fromShortcut === true,
+                },
+                { requireActive: true }
+            );
         }
     );
 
@@ -253,10 +276,13 @@ export function activate(context: vscode.ExtensionContext) {
 
     historyCommands.forEach(({ id, direction }) => {
         const disposable = vscode.commands.registerCommand(id, () => {
-            const posted = provider.postMessageToActiveEditor({
-                type: 'historyCommand',
-                direction,
-            });
+            const posted = provider.postMessageToActiveEditor(
+                {
+                    type: 'historyCommand',
+                    direction,
+                },
+                { requireActive: true }
+            );
             if (!posted) {
                 vscode.window.showInformationMessage('Open a ManulDown editor to use document history.');
             }
@@ -267,10 +293,13 @@ export function activate(context: vscode.ExtensionContext) {
     const cursorRightCommand = vscode.commands.registerCommand(
         'manulDown.cursorRight',
         () => {
-            const posted = provider.postMessageToActiveEditor({
-                type: 'cursorMove',
-                direction: 'right',
-            });
+            const posted = provider.postMessageToActiveEditor(
+                {
+                    type: 'cursorMove',
+                    direction: 'right',
+                },
+                { requireActive: true }
+            );
             if (!posted) {
                 vscode.window.showInformationMessage('Open a ManulDown editor to use cursor navigation.');
             }
@@ -290,10 +319,13 @@ export function activate(context: vscode.ExtensionContext) {
 
     tableCommands.forEach(({ id, command }) => {
         const disposable = vscode.commands.registerCommand(id, () => {
-            const posted = provider.postMessageToActiveEditor({
-                type: 'tableCommand',
-                command,
-            });
+            const posted = provider.postMessageToActiveEditor(
+                {
+                    type: 'tableCommand',
+                    command,
+                },
+                { requireActive: true }
+            );
             if (!posted) {
                 vscode.window.showInformationMessage('Open a ManulDown editor to use table commands.');
             }

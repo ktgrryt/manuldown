@@ -43,6 +43,21 @@ export function createImageResizeController(deps) {
             return;
         }
         const rect = imageResizeRefs.activeResizeImage.getBoundingClientRect();
+        const editorRect = editor.getBoundingClientRect ? editor.getBoundingClientRect() : null;
+        if (
+            editorRect &&
+            editorRect.height > 0 &&
+            editorRect.width > 0 &&
+            (
+                rect.bottom <= editorRect.top ||
+                rect.top >= editorRect.bottom ||
+                rect.right <= editorRect.left ||
+                rect.left >= editorRect.right
+            )
+        ) {
+            imageResizeRefs.imageResizeOverlay.style.display = 'none';
+            return;
+        }
         imageResizeRefs.imageResizeOverlay.style.display = 'block';
         imageResizeRefs.imageResizeOverlay.style.top = `${rect.top + window.scrollY}px`;
         imageResizeRefs.imageResizeOverlay.style.left = `${rect.left + window.scrollX}px`;
@@ -232,7 +247,10 @@ export function createImageResizeController(deps) {
         repositionSlashCommandMenu();
         scheduleEditorOverflowStateUpdate();
     });
-    editor.addEventListener('scroll', repositionLinkPopoverWithinViewport);
+    editor.addEventListener('scroll', () => {
+        syncImageResizeOverlayPosition();
+        repositionLinkPopoverWithinViewport();
+    });
 
     const IMAGE_KEYBOARD_RESIZE_STEP_PX = 16;
     const IMAGE_KEYBOARD_RESIZE_MIN_WIDTH_PX = 40;
@@ -375,8 +393,8 @@ export function createImageResizeController(deps) {
             return;
         }
         const isCtrlH = isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && key === 'h';
-        const isBackspace = e.key === 'Backspace' && !e.metaKey && !e.altKey;
-        if (!isBackspace && !isCtrlH) return;
+        const isDeleteKey = (e.key === 'Backspace' || e.key === 'Delete') && !e.metaKey && !e.altKey && !e.ctrlKey;
+        if (!isDeleteKey && !isCtrlH) return;
 
         e.preventDefault();
         e.stopPropagation();

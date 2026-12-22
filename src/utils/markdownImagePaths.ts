@@ -147,6 +147,30 @@ export function closingBracket(text: string, opening: number): number {
     for (let index = opening; index < text.length; index++) {
         if (text[index] === '\\') {
             index++;
+        } else if (text[index] === '`') {
+            let runEnd = index;
+            while (runEnd < text.length && text[runEnd] === '`') {
+                runEnd++;
+            }
+            const ticks = runEnd - index;
+            let search = runEnd;
+            let matchedEnd = -1;
+            while (search < text.length) {
+                const next = text.indexOf('`', search);
+                if (next === -1) {
+                    break;
+                }
+                let closeEnd = next;
+                while (closeEnd < text.length && text[closeEnd] === '`') {
+                    closeEnd++;
+                }
+                if (closeEnd - next === ticks) {
+                    matchedEnd = closeEnd;
+                    break;
+                }
+                search = closeEnd;
+            }
+            index = (matchedEnd !== -1 ? matchedEnd : runEnd) - 1;
         } else if (text[index] === '[') {
             depth++;
         } else if (text[index] === ']' && --depth === 0) {
@@ -205,7 +229,7 @@ function collectPaths(
     const rawHtmlRanges: Array<[number, number]> = [];
     const inRawHtml = (position: number): boolean =>
         rawHtmlRanges.some(([start, end]) => position >= start && position < end);
-    const normalizeLabel = (label: string): string => label.toLowerCase().replace(/\s+/g, ' ');
+    const normalizeLabel = (label: string): string => label.trim().toLowerCase().replace(/\s+/g, ' ');
 
     const add = (source: SourceText, start: number, end: number, href: string, html = false, quote?: string): void => {
         if (start >= end || source.offsets[start] === undefined || source.offsets[end - 1] === undefined ||
@@ -428,10 +452,11 @@ function collectPaths(
             return;
         }
         const prefix = /^ {0,3}\[\^[^\[\]\s\\]+\]:[ \t]*/gm;
+        let lastFootnoteEnd = -1;
         for (let match; (match = prefix.exec(source.text));) {
             const position = source.offsets[match.index];
             if (seenFootnotes.has(position) || inRawHtml(position) ||
-                !hasBlankLineBefore(source.text, match.index) ||
+                (!hasBlankLineBefore(source.text, match.index) && match.index !== lastFootnoteEnd) ||
                 protectedRanges.some(([start, end]) => position >= start && position < end)) {
                 continue;
             }
@@ -485,6 +510,7 @@ function collectPaths(
             // Notes can use reference definitions from the surrounding document.
             noteLexer.tokens.links = tokens.links;
             visit(noteLexer.lex(body.text), body, true, depth + 1);
+            lastFootnoteEnd = cursor;
             prefix.lastIndex = cursor;
         }
     };

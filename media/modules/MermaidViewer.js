@@ -272,7 +272,7 @@ export class MermaidViewer {
         [clone, ...clone.querySelectorAll('[id]')].forEach(node => {
             if (node.id) ids.set(node.id, `${this.id}-${node.id}`);
         });
-        const replaceIds = text => text.replace(/#([\w-]+)/g, (match, id) => ids.has(id) ? `#${ids.get(id)}` : match);
+        const replaceIds = text => text.replace(/#([\w.:-]+)/g, (match, id) => ids.has(id) ? `#${ids.get(id)}` : match);
         sanitizeMermaidDomTree(clone, {
             includeRoot: true,
             idMap: ids,

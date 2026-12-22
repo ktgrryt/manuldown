@@ -500,6 +500,7 @@ export class OpaqueSourceManager {
     removeBlock(block) {
         if (!block || !this.editor.contains(block)) return false;
         this.beforeChange();
+        const container = block.parentElement || this.editor;
         const prev = block.previousElementSibling;
         const next = block.nextElementSibling;
         const range = this.document.createRange();
@@ -510,13 +511,13 @@ export class OpaqueSourceManager {
             node.getAttribute('data-exclude-from-markdown') !== 'true' &&
             !node.classList?.contains('md-table-insert-line') &&
             node.getAttribute('contenteditable') !== 'false';
-        const remainingEditable = Array.from(this.editor.children).some(hasEditableSibling);
-        if (!remainingEditable && !Array.from(this.editor.childNodes).some(n =>
+        const remainingEditable = Array.from(container.children).some(hasEditableSibling);
+        if (!remainingEditable && !Array.from(container.childNodes).some(n =>
             n.nodeType === 1 && n.getAttribute('data-exclude-from-markdown') !== 'true' &&
             !n.classList?.contains('md-table-insert-line'))) {
             const paragraph = this.document.createElement('p');
             paragraph.appendChild(this.document.createElement('br'));
-            this.editor.appendChild(paragraph);
+            container.appendChild(paragraph);
             range.setStart(paragraph, 0);
             range.collapse(true);
         } else if (hasEditableSibling(prev)) {
@@ -632,7 +633,6 @@ export class OpaqueSourceManager {
         const selectedInline = !activeBlock ? this.getSelectedInline(range) : null;
 
         if (event.inputType?.startsWith('delete')) {
-            const direction = /Backward$/.test(event.inputType) ? 'backward' : 'forward';
             if (activeBlock) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -643,6 +643,10 @@ export class OpaqueSourceManager {
                 event.stopPropagation();
                 return this.removeInline(selectedInline);
             }
+            const direction = /Backward$/.test(event.inputType)
+                ? 'backward'
+                : (/Forward$/.test(event.inputType) ? 'forward' : null);
+            if (!direction) return false;
             const adjacentInline = this.getAdjacentInline(range, direction);
             if (adjacentInline) {
                 event.preventDefault();

@@ -1184,7 +1184,7 @@ export function createBackspaceHandler(deps) {
             }
             return false;
         }
-        if ((isBackwardDelete || isForwardDelete || isCtrlD) && !e.metaKey && !e.altKey) {
+        if ((isBackwardDelete || isForwardDelete || isCtrlD) && !e.metaKey && !e.altKey && (!e.ctrlKey || isCtrlH || isCtrlD)) {
             if (isCtrlD) {
                 if (range && range.collapsed && handleBlockquoteForwardDelete(selection, range)) {
                     e.preventDefault();

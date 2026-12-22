@@ -855,6 +855,7 @@ export class ToolbarManager {
         if ((command === 'codeblock' || command === 'mathblock' || command === 'table' ||
             command === 'checkbox' || command === 'ul' || command === 'ol' ||
             command === 'bold' || command === 'italic' || command === 'strikethrough' ||
+            command === 'link' ||
             this.headingLevelCommands.has(command)) && this.isSelectionInCodeBlockContext()) {
             this.updateToolbarState();
             return;
@@ -2119,7 +2120,18 @@ export class ToolbarManager {
         collectBoundaryChild(range.startContainer, range.startOffset);
         collectBoundaryChild(range.endContainer, range.endOffset);
 
-        return boundaryNodes.some((node) => this._isNodeInCodeBlock(node));
+        if (boundaryNodes.some((node) => this._isNodeInCodeBlock(node))) {
+            return true;
+        }
+        if (!range.collapsed && typeof range.intersectsNode === 'function' && this.editor?.querySelectorAll) {
+            const pres = Array.from(this.editor.querySelectorAll('pre') || []);
+            for (const pre of pres) {
+                if (this._isNodeInCodeBlock(pre) && range.intersectsNode(pre)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     _isNodeInTable(node) {
@@ -2255,15 +2267,70 @@ export class ToolbarManager {
         while (currentBlock && currentBlock !== this.editor) {
             if (currentBlock.tagName && /^H[1-6]$/.test(currentBlock.tagName)) {
                 // すでに見出しの場合、変更
+                const wasCollapsed = range.collapsed;
+                let savedCaretOffset = null;
+                if (wasCollapsed) {
+                    try {
+                        const beforeRange = document.createRange();
+                        beforeRange.selectNodeContents(currentBlock);
+                        beforeRange.setEnd(range.startContainer, range.startOffset);
+                        savedCaretOffset = beforeRange.toString().length;
+                    } catch (_error) {
+                        savedCaretOffset = null;
+                    }
+                }
                 const newElement = document.createElement(tag);
                 newElement.innerHTML = currentBlock.innerHTML;
                 if (currentBlock.parentNode) {
                     currentBlock.parentNode.replaceChild(newElement, currentBlock);
                 }
 
-                // 選択範囲を復元
+                // 選択範囲またはキャレット位置を復元
                 const newRange = document.createRange();
-                newRange.selectNodeContents(newElement);
+                if (wasCollapsed && savedCaretOffset !== null) {
+                    const isSingleEmptyBr =
+                        newElement.childNodes.length === 1 &&
+                        newElement.firstChild.nodeType === 1 &&
+                        newElement.firstChild.tagName === 'BR';
+                    if (isSingleEmptyBr) {
+                        newRange.setStart(newElement, 0);
+                        newRange.collapse(true);
+                    } else {
+                        let remaining = savedCaretOffset;
+                        let placed = false;
+                        const walk = (node) => {
+                            if (placed || !node) return;
+                            if (node.nodeType === 3) {
+                                const len = (node.textContent || '').length;
+                                if (remaining <= len) {
+                                    newRange.setStart(node, Math.max(0, remaining));
+                                    newRange.collapse(true);
+                                    placed = true;
+                                    return;
+                                }
+                                remaining -= len;
+                                return;
+                            }
+                            if (node.nodeType === 1) {
+                                if (node.getAttribute?.('contenteditable') === 'false') {
+                                    remaining -= (node.textContent || '').length;
+                                    return;
+                                }
+                                for (const child of Array.from(node.childNodes || [])) {
+                                    walk(child);
+                                    if (placed) return;
+                                }
+                            }
+                        };
+                        walk(newElement);
+                        if (!placed) {
+                            newRange.selectNodeContents(newElement);
+                            newRange.collapse(false);
+                        }
+                    }
+                } else {
+                    newRange.selectNodeContents(newElement);
+                }
                 selection.removeAllRanges();
                 selection.addRange(newRange);
                 this._dispatchEditorInputEvent();

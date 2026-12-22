@@ -112,7 +112,7 @@ export class EmphasisBoundarySerializer {
             // character preceding an opening delimiter, which splits surrogate
             // pairs (such as astral-plane emoji) into an unpaired low surrogate
             // that fails `/[\p{P}\p{S}]/u` and acts like an ordinary character.
-            if (opening && value.length > 1) {
+            if (opening && value.length > 1 && (value.codePointAt(0) ?? 0) > 0xffff) {
                 return true;
             }
             return !whitespace.test(value) && !punctuation.test(value);
@@ -137,18 +137,22 @@ export class EmphasisBoundarySerializer {
             if (start < 0) {
                 return false;
             }
+            const runChar = piece.value[0];
             let end = start + 1;
-            // Adjacent nested/sibling generated stars form one delimiter run.
-            while (pieces[start - 1]?.wrap) {
+            // Adjacent nested/sibling generated delimiters of the same character form one delimiter run.
+            while (pieces[start - 1]?.wrap && pieces[start - 1].value[0] === runChar) {
                 start--;
             }
-            while (pieces[end]?.wrap) {
+            while (pieces[end]?.wrap && pieces[end].value[0] === runChar) {
                 end++;
             }
             const before = pieces[start - 1]?.value;
             const after = pieces[end]?.value;
             const inside = opening ? after : before;
             const outside = opening ? before : after;
+            if (runChar === '_' && isOrdinaryOutside(outside, opening)) {
+                return true;
+            }
             return inside !== undefined && (whitespace.test(inside) ||
                 (punctuation.test(inside) && isOrdinaryOutside(outside, opening)));
         };
@@ -187,6 +191,65 @@ export class EmphasisBoundarySerializer {
                 closingPairByPiece.set(left.closing, left);
                 right.active = false;
                 i = Math.max(-1, i - 2);
+            }
+        }
+
+        // Prevent `***a* b *c***` and `***a**b**c***` ambiguity where an outer
+        // strong/em shares both ends with distinct inner em/strong spans by
+        // switching the em delimiter to `_` when flanking rules allow it.
+        for (const pair of orderedPairs) {
+            if (!pair.active) {
+                continue;
+            }
+            const start = indexOfPiece(pair.opening);
+            const end = indexOfPiece(pair.closing);
+            if (start < 0 || end <= start + 2) {
+                continue;
+            }
+            const firstInner = openingPairByPiece.get(pieces[start + 1]);
+            const lastInner = closingPairByPiece.get(pieces[end - 1]);
+            if (!firstInner || !lastInner || !firstInner.active || !lastInner.active || firstInner === lastInner) {
+                continue;
+            }
+            if (pair.opening.value === '**' && firstInner.opening.value === '*' && lastInner.opening.value === '*') {
+                const outerBefore = pieces[start - 1]?.value;
+                const outerAfter = pieces[end + 1]?.value;
+                const firstCloseIdx = indexOfPiece(firstInner.closing);
+                const lastOpenIdx = indexOfPiece(lastInner.opening);
+                const firstAfter = pieces[firstCloseIdx + 1]?.value;
+                const lastBefore = pieces[lastOpenIdx - 1]?.value;
+                const canUseUnderscore =
+                    !isOrdinaryOutside(outerBefore, true) &&
+                    !isOrdinaryOutside(outerAfter, false) &&
+                    !isOrdinaryOutside(firstAfter, false) &&
+                    !isOrdinaryOutside(lastBefore, true);
+                if (canUseUnderscore) {
+                    for (const inner of orderedPairs) {
+                        if (!inner.active || inner.opening.value !== '*') {
+                            continue;
+                        }
+                        const iStart = indexOfPiece(inner.opening);
+                        const iEnd = indexOfPiece(inner.closing);
+                        if (iStart > start && iEnd < end) {
+                            const iBefore = pieces[iStart - 1]?.value;
+                            const iAfter = pieces[iEnd + 1]?.value;
+                            if (
+                                (iStart === start + 1 || !isOrdinaryOutside(iBefore, true)) &&
+                                (iEnd === end - 1 || !isOrdinaryOutside(iAfter, false))
+                            ) {
+                                inner.opening.value = '_';
+                                inner.closing.value = '_';
+                            }
+                        }
+                    }
+                }
+            } else if (pair.opening.value === '*' && firstInner.opening.value === '**' && lastInner.opening.value === '**') {
+                const outerBefore = pieces[start - 1]?.value;
+                const outerAfter = pieces[end + 1]?.value;
+                if (!isOrdinaryOutside(outerBefore, true) && !isOrdinaryOutside(outerAfter, false)) {
+                    pair.opening.value = '_';
+                    pair.closing.value = '_';
+                }
             }
         }
 

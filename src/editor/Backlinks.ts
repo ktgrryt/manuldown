@@ -518,7 +518,8 @@ export async function scanWorkspaceBacklinks(
     const multiRoot = folders.length > 1;
     const candidateEntries: Array<{ uri: vscode.Uri; folder: vscode.WorkspaceFolder }> = [];
     const seenCandidateKeys = new Set<string>();
-    let truncated = false;
+    let fileListTruncated = false;
+    let scanBudgetTruncated = false;
 
     for (const folder of folders) {
         if (token?.isCancellationRequested) {
@@ -526,7 +527,7 @@ export async function scanWorkspaceBacklinks(
         }
         const remaining = maxDocuments - candidateEntries.length;
         if (remaining <= 0) {
-            truncated = true;
+            fileListTruncated = true;
             break;
         }
         const found = await vscode.workspace.findFiles(
@@ -536,7 +537,7 @@ export async function scanWorkspaceBacklinks(
             token
         );
         if (found.length > remaining) {
-            truncated = true;
+            fileListTruncated = true;
         }
         for (const uri of found.slice(0, remaining)) {
             const lexical = lexicalUriKey(uri);
@@ -581,7 +582,7 @@ export async function scanWorkspaceBacklinks(
         candidateEntries,
         16,
         async ({ uri, folder }) => {
-            if (token?.isCancellationRequested || truncated) {
+            if (token?.isCancellationRequested || scanBudgetTruncated) {
                 return;
             }
             if (!isUriLexicallyWithinDirectory(uri, folder.uri)) {
@@ -610,7 +611,7 @@ export async function scanWorkspaceBacklinks(
                     return;
                 }
                 if (totalBytesScanned + byteLength > maxScanBytes) {
-                    truncated = true;
+                    scanBudgetTruncated = true;
                     return;
                 }
                 totalBytesScanned += byteLength;
@@ -630,7 +631,7 @@ export async function scanWorkspaceBacklinks(
                     return;
                 }
                 if (totalBytesScanned + stat.size > maxScanBytes) {
-                    truncated = true;
+                    scanBudgetTruncated = true;
                     return;
                 }
                 totalBytesScanned += stat.size;
@@ -685,7 +686,7 @@ export async function scanWorkspaceBacklinks(
                 matches,
             });
         },
-        () => Boolean(token?.isCancellationRequested) || truncated
+        () => Boolean(token?.isCancellationRequested) || scanBudgetTruncated
     );
 
     if (token?.isCancellationRequested) {
@@ -710,6 +711,7 @@ export async function scanWorkspaceBacklinks(
         };
     });
 
+    const truncated = fileListTruncated || scanBudgetTruncated;
     const totalLinks = items.reduce((sum, item) => sum + item.count, 0);
     return {
         status: 'ok',

@@ -972,12 +972,20 @@ export class InlineTocManager {
         const range = this.getRange();
         const selected = this.getSelectedBlock(range);
         if (event.inputType?.startsWith('delete')) {
-            const direction = /Backward$/.test(event.inputType) ? 'backward' : 'forward';
-            const target = selected || this.getAdjacentBlock(range, direction);
+            if (selected) {
+                event.preventDefault();
+                event.stopPropagation();
+                return this.removeBlock(selected);
+            }
+            const direction = /Backward$/.test(event.inputType)
+                ? 'backward'
+                : (/Forward$/.test(event.inputType) ? 'forward' : null);
+            if (!direction) return false;
+            const target = this.getAdjacentBlock(range, direction);
             if (!target) return false;
             event.preventDefault();
             event.stopPropagation();
-            return this.removeBlock(target);
+            return this.select(target);
         }
         return false;
     }

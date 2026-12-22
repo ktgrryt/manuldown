@@ -181,7 +181,9 @@ export async function prepareExportDocument(
         // Same slug rules as MarkdownToc and MarkdownHeadingSlug.js.
         const slug = String(heading.textContent || '').trim().toLowerCase()
             .replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, '').replace(/\s+/g, '-') || `heading-${index}`;
-        const base = reservedExportHeadingIdPrefix.test(slug) ? `heading-${slug}` : slug;
+        const base = (reservedExportHeadingIdPrefix.test(slug) || reservedExportHeadingIdPrefix.test(`${slug}-`))
+            ? `heading-${slug}`
+            : slug;
         let id = base;
         let suffix = 1;
         while (usedIds.has(id) || reservedExportHeadingIdPrefix.test(id)) { id = `${base}-${suffix++}`; }

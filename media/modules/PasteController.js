@@ -676,6 +676,7 @@ export function createPasteController(deps) {
     const appendInlineMarkdownText = (parentNode, text, options = {}) => {
         const source = typeof text === 'string' ? text : '';
         const allowImages = options.allowImages !== false;
+        const depth = typeof options.depth === 'number' ? options.depth : 0;
         const onDeferredImage = typeof options.onDeferredImage === 'function'
             ? options.onDeferredImage
             : null;
@@ -844,7 +845,11 @@ export function createPasteController(deps) {
                     if (content.trim() !== '') {
                         flushText(cursor);
                         const strong = document.createElement('strong');
-                        strong.textContent = content;
+                        if (depth < 8) {
+                            appendInlineMarkdownText(strong, content, { ...options, depth: depth + 1 });
+                        } else {
+                            strong.textContent = content;
+                        }
                         parentNode.appendChild(strong);
                         converted = true;
                         cursor = end + 2;
@@ -861,7 +866,11 @@ export function createPasteController(deps) {
                     if (content.trim() !== '') {
                         flushText(cursor);
                         const strike = document.createElement('del');
-                        strike.textContent = content;
+                        if (depth < 8) {
+                            appendInlineMarkdownText(strike, content, { ...options, depth: depth + 1 });
+                        } else {
+                            strike.textContent = content;
+                        }
                         parentNode.appendChild(strike);
                         converted = true;
                         cursor = end + 2;
@@ -878,7 +887,11 @@ export function createPasteController(deps) {
                     if (content.trim() !== '') {
                         flushText(cursor);
                         const em = document.createElement('em');
-                        em.textContent = content;
+                        if (depth < 8) {
+                            appendInlineMarkdownText(em, content, { ...options, depth: depth + 1 });
+                        } else {
+                            em.textContent = content;
+                        }
                         parentNode.appendChild(em);
                         converted = true;
                         cursor = end + 1;
@@ -895,7 +908,11 @@ export function createPasteController(deps) {
                     if (content.trim() !== '') {
                         flushText(cursor);
                         const em = document.createElement('em');
-                        em.textContent = content;
+                        if (depth < 8) {
+                            appendInlineMarkdownText(em, content, { ...options, depth: depth + 1 });
+                        } else {
+                            em.textContent = content;
+                        }
                         parentNode.appendChild(em);
                         converted = true;
                         cursor = end + 1;
@@ -2557,7 +2574,11 @@ export function createPasteController(deps) {
             lastInsertedLi = li;
         }
 
-        range.insertNode(rootList);
+        if (tableManager && typeof tableManager._insertNodeAsBlock === 'function') {
+            tableManager._insertNodeAsBlock(range, rootList);
+        } else {
+            range.insertNode(rootList);
+        }
         const lastTextNode = lastInsertedLi
             ? (getFirstDirectTextNodeAfterCheckbox(lastInsertedLi) || getFirstDirectTextNode(lastInsertedLi))
             : null;

@@ -704,7 +704,10 @@ export function moveCursorForward(notifyCallback) {
                 }
 
                 // 次のノードに移動
-                const nextNode = this.domUtils.getNextTextNode(currentNode);
+                let nextNode = this.domUtils.getNextTextNode(currentNode);
+                while (nextNode && this._isInNavigationExcludedElement?.(nextNode)) {
+                    nextNode = this.domUtils.getNextTextNode(nextNode);
+                }
                 if (!nextNode) {
                     // これ以上ノードがない場合、現在のノードの終端に留まる
                     break;
@@ -805,6 +808,10 @@ export function moveCursorForward(notifyCallback) {
         if (!moved) {
             let nextNode = this._getTextNodeAfterPosition(node, offset);
             while (nextNode) {
+                if (this._isInNavigationExcludedElement?.(nextNode)) {
+                    nextNode = this.domUtils.getNextTextNode(nextNode);
+                    continue;
+                }
                 const preParent = this.domUtils.getParentElement(nextNode, 'PRE');
                 if (preParent && moveToCodeBlockLabel(preParent)) {
                     return true;

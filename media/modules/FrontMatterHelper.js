@@ -597,62 +597,6 @@ export function formatFrontMatterPreviewSummary(source, format = 'yaml', maxKeys
 
 /**
  * Compute the result of pressing Ctrl+K on an empty line inside front matter.
- * Deletes that empty line and moves the caret up one line (to the end of the
- * preceding line), or keeps offset 0 when deleting an empty first line.
- * Returns null when the caret is not on an empty line.
- */
-export function computeFrontMatterCtrlKEmptyLineRemoval(rawText, cursorOffset) {
-    const text = String(rawText || '').replace(/\r\n?/g, '\n');
-    const hasTrailingNewline = text.endsWith('\n');
-    const rawLines = text.split('\n');
-    const editableLines = hasTrailingNewline && rawLines.length > 1
-        ? rawLines.slice(0, -1)
-        : rawLines;
-    if (editableLines.length === 0) return null;
-
-    const clampedOffset = Math.max(0, Math.min(Number(cursorOffset) || 0, text.length));
-    let offset = 0;
-    let lineIndex = editableLines.length - 1;
-    for (let i = 0; i < editableLines.length; i++) {
-        const lineEnd = offset + editableLines[i].length;
-        if (clampedOffset <= lineEnd) {
-            lineIndex = i;
-            break;
-        }
-        offset = lineEnd + 1;
-    }
-
-    const currentLine = editableLines[lineIndex] || '';
-    if (currentLine.replace(/[\u200B\u2060\uFEFF]/g, '') !== '') {
-        return null;
-    }
-
-    if (editableLines.length === 1) {
-        return {
-            changed: false,
-            text: '\n',
-            caretOffset: 0
-        };
-    }
-
-    const nextLines = editableLines.slice(0, lineIndex).concat(editableLines.slice(lineIndex + 1));
-    const nextText = nextLines.join('\n') + '\n';
-    let caretOffset = 0;
-    if (lineIndex > 0) {
-        const targetLineIndex = lineIndex - 1;
-        let targetStart = 0;
-        for (let i = 0; i < targetLineIndex; i++) {
-            targetStart += nextLines[i].length + 1;
-        }
-        caretOffset = targetStart + nextLines[targetLineIndex].length;
-    }
-    return {
-        changed: true,
-        text: nextText,
-        caretOffset
-    };
-}
-
 /**
  * When Ctrl+K is pressed on an empty line inside front matter, remove that
  * empty line and move the caret up one line (to the end of the preceding line),

@@ -138,9 +138,34 @@ export class TranscriptionController {
         const session = live?.session ?? this.selected.get(doc);
         const ctx = this.docContext(doc);
         const canAutoSave = this.autoSave && Boolean(ctx.docFsPath) && this.workspaceTrusted;
-        const autoSave = canAutoSave && (!session || !session.completed || Boolean(session.transcriptFile));
+        const autoSave = canAutoSave && (Boolean(live) || !session || Boolean(session.transcriptFile));
         this.send(doc, { type: 'transcriptionState', phase: live?.phase || (this.setupDoc === doc ? 'preparing' : 'idle'),
             busy: !!live?.busy, session, model: this.model, autoSave });
+    }
+    async controlActive(command: 'togglePause' | 'stop'): Promise<boolean> {
+        if (this.disposed || this.finishing) { return false; }
+        if (command === 'stop') {
+            let handled = false;
+            if (this.setup) {
+                this.setup.abort();
+                handled = true;
+            }
+            if (this.active && this.active.phase !== 'ended') {
+                await this.active.stop();
+                handled = true;
+            }
+            return handled;
+        }
+        const recording = this.active;
+        if (!recording || recording.phase === 'ended' || recording.phase === 'stopping') {
+            return false;
+        }
+        if (recording.phase === 'recording') {
+            await recording.pause();
+        } else if (recording.phase === 'paused') {
+            recording.resume();
+        }
+        return true;
     }
     refresh(docs: Iterable<string>) {
         for (const doc of docs) { this.snapshot(doc); }
@@ -699,13 +724,17 @@ export class TranscriptionController {
         }
     }
     private async export(session: Session) {
-        const sourcePath = session.transcriptFile || (session.document ? vscode.Uri.parse(session.document).fsPath : '');
-        const baseDir = sourcePath ? path.dirname(sourcePath) : '';
-        const baseName = session.document
-            ? path.basename(vscode.Uri.parse(session.document).path, path.extname(vscode.Uri.parse(session.document).path))
+        const docUri = session.document ? vscode.Uri.parse(session.document) : undefined;
+        const docFsPath = docUri && isFileUri(docUri, session.document) && docUri.fsPath ? docUri.fsPath : '';
+        const sourcePath = session.transcriptFile || docFsPath;
+        const fallbackFolder = vscode.workspace.workspaceFolders?.find(folder => isFileUri(folder.uri));
+        const baseDir = sourcePath ? path.dirname(sourcePath) : (fallbackFolder?.uri.fsPath || '');
+        const baseName = docUri?.path
+            ? path.basename(docUri.path, path.extname(docUri.path)) || 'transcript'
             : 'transcript';
         const suggested = `${baseName}-${formatTranscriptTimestamp(session.created, this.dateFormat)}-${session.id.slice(0, 8)}.md`;
-        const file = await vscode.window.showSaveDialog({ defaultUri: vscode.Uri.file(path.join(baseDir, suggested)), filters: { markdown: ['md'] } });
+        const defaultUri = baseDir ? vscode.Uri.file(path.join(baseDir, suggested)) : undefined;
+        const file = await vscode.window.showSaveDialog({ ...(defaultUri ? { defaultUri } : {}), filters: { markdown: ['md'] } });
         if (!file) { return; }
         if (file.scheme !== 'file') { throw new Error('Choose a local file.'); }
         try { await saveMarkdown(session, file.fsPath); }

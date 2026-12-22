@@ -64,10 +64,10 @@ function renderFrontMatter(source: string): string {
 }
 
 function referenceLabel(raw: string): string | undefined {
-    if (!/^!?\[/.test(raw) || !raw.endsWith(']') || raw.includes('](')) { return; }
+    if (!/^!?\[/.test(raw) || !raw.endsWith(']')) { return; }
     const opening = raw.indexOf('[');
     const closing = closingBracket(raw, opening);
-    if (closing < 0) { return; }
+    if (closing < 0 || raw[closing + 1] === '(') { return; }
     return raw.slice(closing + 2, -1) || raw.slice(opening + 1, closing);
 }
 
@@ -681,10 +681,13 @@ export class MarkdownDocument {
         if (source.slice(cursor).trim() !== '') {
             ranges.push({ start: cursor, end: source.length });
         }
+        const preservedOffsets = new Map<string, number>();
         for (const preserved of protection.sources) {
-            const start = source.indexOf(preserved);
+            const searchFrom = preservedOffsets.get(preserved) ?? 0;
+            const start = source.indexOf(preserved, searchFrom);
             if (start >= 0) {
                 ranges.push({ start, end: start + preserved.length });
+                preservedOffsets.set(preserved, start + preserved.length);
             }
         }
         ranges.sort((a, b) => a.start - b.start);
@@ -1997,7 +2000,10 @@ export class MarkdownDocument {
             return line;
         }
 
-        return line.replace(/<([A-Za-z][A-Za-z0-9-]*)>/g, (match, tagName: string) => {
+        return line.replace(/<([A-Za-z][A-Za-z0-9-]*)>/g, (match, tagName: string, offset: number) => {
+            if (masked.slice(offset, offset + match.length) !== match) {
+                return match;
+            }
             if (MarkdownDocument.commonHtmlTagNames.has(tagName.toLowerCase())) {
                 return match;
             }

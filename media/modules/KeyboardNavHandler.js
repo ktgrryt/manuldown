@@ -1441,6 +1441,44 @@ export function createKeyboardNavHandler(deps) {
             return true;
         }
 
+        if (typeof settingsState !== 'undefined' && settingsState?.useVsCodeCtrlP && isCtrlP && !fromCommand) {
+            const selection = window.getSelection();
+            if (!selection || !selection.rangeCount) {
+                return false;
+            }
+            const range = selection.getRangeAt(0);
+            const codeBlock = domUtils.getParentElement(range.startContainer, 'CODE') ||
+                domUtils.getParentElement(range.endContainer, 'CODE');
+            const selectedLabel = getSelectedCodeBlockLanguageLabel();
+            const node = range.startContainer.nodeType === Node.ELEMENT_NODE
+                ? range.startContainer
+                : range.startContainer.parentElement;
+            const toolbarTarget = node && node.closest
+                ? node.closest('.code-block-toolbar, .code-block-language')
+                : null;
+            if (!codeBlock && !selectedLabel && !toolbarTarget) {
+                if (handleEmptyLineAboveCodeBlockNav(range, selection, 'up')) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    recordCtrlNavHandled('up', fromCommand);
+                    return true;
+                }
+                if (moveCursorIntoCodeBlockFromEmptyBlockBelow(range, selection)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    recordCtrlNavHandled('up', fromCommand);
+                    return true;
+                }
+                if (moveCursorIntoCodeBlockFromTextBlockBelow(range, selection)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    recordCtrlNavHandled('up', fromCommand);
+                    return true;
+                }
+                return false;
+            }
+        }
+
         // Ctrl+* navigation first shares the arrow path for deterministic caret stepping.
         // Ctrl+F has dedicated image-edge fallbacks below, so skip this generic path.
         if (ctrlKey && direction && direction !== 'right') {
@@ -1480,43 +1518,6 @@ export function createKeyboardNavHandler(deps) {
                     recordCtrlNavHandled('up', fromCommand);
                     return true;
                 }
-            }
-        }
-        if (settingsState.useVsCodeCtrlP && isCtrlP && !fromCommand) {
-            const selection = window.getSelection();
-            if (!selection || !selection.rangeCount) {
-                return false;
-            }
-            const range = selection.getRangeAt(0);
-            const codeBlock = domUtils.getParentElement(range.startContainer, 'CODE') ||
-                domUtils.getParentElement(range.endContainer, 'CODE');
-            const selectedLabel = getSelectedCodeBlockLanguageLabel();
-            const node = range.startContainer.nodeType === Node.ELEMENT_NODE
-                ? range.startContainer
-                : range.startContainer.parentElement;
-            const toolbarTarget = node && node.closest
-                ? node.closest('.code-block-toolbar, .code-block-language')
-                : null;
-            if (!codeBlock && !selectedLabel && !toolbarTarget) {
-                if (handleEmptyLineAboveCodeBlockNav(range, selection, 'up')) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    recordCtrlNavHandled('up', fromCommand);
-                    return true;
-                }
-                if (moveCursorIntoCodeBlockFromEmptyBlockBelow(range, selection)) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    recordCtrlNavHandled('up', fromCommand);
-                    return true;
-                }
-                if (moveCursorIntoCodeBlockFromTextBlockBelow(range, selection)) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    recordCtrlNavHandled('up', fromCommand);
-                    return true;
-                }
-                return false;
             }
         }
         // Ctrl+P (上に移動) - macOS/Emacsスタイル
@@ -1902,21 +1903,6 @@ export function createKeyboardNavHandler(deps) {
                 return true;
             }
             recordCtrlNavHandled('right', fromCommand);
-            // チェックボックス上でCtrl+F → 下のリストアイテムのチェックボックスへ移動
-            const cbOnCursorF = isCursorOnCheckbox();
-            if (cbOnCursorF) {
-                const li = cbOnCursorF.parentElement;
-                if (li) {
-                    const nextLi = cursorManager._getAdjacentListItem(li, 'next');
-                    if (nextLi && hasCheckboxAtStart(nextLi)) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        const sel = window.getSelection();
-                        placeCollapsedCaret(sel, nextLi, 0);
-                        return true;
-                    }
-                }
-            }
             if (moveCursorOutOfInlineCodeRight()) {
                 e.preventDefault();
                 e.stopPropagation();

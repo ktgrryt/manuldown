@@ -369,6 +369,10 @@ export class BacklinksPanel {
             this.emptyEl.firstElementChild.textContent = this.status === 'ok'
                 ? 'No backlinks found.'
                 : 'Scanning workspace…';
+            if (this.noteEl && this.truncated) {
+                this.noteEl.hidden = false;
+                this.noteEl.textContent = 'Showing first results; workspace scan limit reached.';
+            }
             return;
         }
 

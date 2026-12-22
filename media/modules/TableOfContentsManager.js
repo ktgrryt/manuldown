@@ -44,6 +44,7 @@ export class TableOfContentsManager {
         this.scrollDuration = this.normalizeScrollDuration(options.scrollDuration);
         this.lastMeasuredClientWidth = -1;
         this.lastMeasuredScrollHeight = -1;
+        this._lockedActiveTarget = null;
     }
 
     /**
@@ -145,6 +146,7 @@ export class TableOfContentsManager {
      */
     update() {
         this.cancelPendingReveal();
+        this._lockedActiveTarget = null;
 
         if (this.transcriptVisible) {
             this.tocContainer.classList.remove('hidden', 'no-headings');
@@ -203,7 +205,10 @@ export class TableOfContentsManager {
             tocItem.dataset.index = tocIndex;
             
             tocItem.addEventListener('click', () => {
-                this.scrollToHeading(heading);
+                const targetScrollTop = this.scrollToHeading(heading);
+                if (typeof targetScrollTop === 'number') {
+                    this._lockedActiveTarget = { index: tocIndex, targetScrollTop };
+                }
                 this.setActiveIndex(tocIndex, { scrollIntoView: true });
             });
             
@@ -262,6 +267,7 @@ export class TableOfContentsManager {
             }, 300);
         }, 500);
         this._highlightStates.set(heading, state);
+        return targetScrollTop;
     }
 
     refreshHeadingPositions() {
@@ -302,6 +308,21 @@ export class TableOfContentsManager {
         if (this.headingTops.length === 0) {
             this.clearActive();
             return;
+        }
+
+        if (this._lockedActiveTarget) {
+            const { index: lockedIndex, targetScrollTop } = this._lockedActiveTarget;
+            if (
+                lockedIndex >= 0 &&
+                lockedIndex < this.headings.length &&
+                (this.scrollAnimationRaf !== null || Math.abs(this.editor.scrollTop - targetScrollTop) <= 4)
+            ) {
+                if (force || lockedIndex !== this.activeIndex) {
+                    this.setActiveIndex(lockedIndex, { scrollIntoView });
+                }
+                return;
+            }
+            this._lockedActiveTarget = null;
         }
 
         const scrollTop = this.editor.scrollTop + this.activeOffset;
@@ -380,6 +401,7 @@ export class TableOfContentsManager {
             cancelAnimationFrame(this.scrollAnimationRaf);
             this.scrollAnimationRaf = null;
         }
+        this._lockedActiveTarget = null;
     }
 
     cancelPendingReveal() {

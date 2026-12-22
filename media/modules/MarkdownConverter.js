@@ -226,10 +226,11 @@ export class MarkdownConverter {
      * content and nested lists. Returns the text node that holds the item text.
      */
     stripItemStartMarker(textNode, itemText, isTaskItem = false, taskChecked = false) {
-        const listItem = textNode.parentNode;
+        const directParent = textNode.parentNode;
+        const listItem = this.domUtils.getParentElement(textNode, 'LI') || directParent;
         const replacement = document.createTextNode(itemText);
         textNode.replaceWith(replacement);
-        if (isTaskItem) {
+        if (isTaskItem && listItem) {
             const hasCheckbox = Array.from(listItem.children).some(
                 (child) => child.tagName === 'INPUT' && child.type === 'checkbox'
             );
@@ -240,7 +241,11 @@ export class MarkdownConverter {
                     checkbox.checked = true;
                     checkbox.setAttribute('checked', '');
                 }
-                listItem.insertBefore(checkbox, replacement);
+                if (directParent === listItem) {
+                    listItem.insertBefore(checkbox, replacement);
+                } else {
+                    listItem.insertBefore(checkbox, listItem.firstChild);
+                }
             }
         }
         return replacement;
@@ -978,14 +983,15 @@ export class MarkdownConverter {
             }
 
             const parent = textNode.parentElement;
-            let ul = this.domUtils.getParentElement(textNode, 'UL');
+            const currentLi = this.domUtils.getParentElement(textNode, 'LI');
+            const immediateParentList = currentLi ? currentLi.parentElement : null;
+            let ul = immediateParentList && immediateParentList.tagName === 'UL' ? immediateParentList : null;
 
             this.notifyBeforeChange();
             if (!ul) {
-                // OLの中にいる場合、リストタイプを変換する（ネストしない）
-                const existingOl = this.domUtils.getParentElement(textNode, 'OL');
-                if (existingOl && parent && parent.tagName === 'LI') {
-                    const currentLi = parent;
+                // OLの直下にいる場合、リストタイプを変換する（ネストしない）
+                const existingOl = immediateParentList && immediateParentList.tagName === 'OL' ? immediateParentList : null;
+                if (existingOl && currentLi) {
                     ul = document.createElement('ul');
 
                     const siblings = Array.from(existingOl.children);
@@ -1002,6 +1008,14 @@ export class MarkdownConverter {
                     }
 
                     this.moveContentAfter(textNode, li);
+                    if (parent && parent !== currentLi && parent.parentElement === currentLi) {
+                        let nextInLi = parent.nextSibling;
+                        while (nextInLi) {
+                            const nextSibling = nextInLi.nextSibling;
+                            li.appendChild(nextInLi);
+                            nextInLi = nextSibling;
+                        }
+                    }
                     currentLi.remove();
                     ul.appendChild(li);
 
@@ -1015,7 +1029,7 @@ export class MarkdownConverter {
                     ul.appendChild(li);
                 }
             } else {
-                if (parent && parent.tagName === 'LI') {
+                if (currentLi) {
                     textContentNode = this.stripItemStartMarker(textNode, listText, isTaskItem, taskChecked);
                 } else {
                     textNode.parentNode.replaceChild(li, textNode);
@@ -1063,15 +1077,16 @@ export class MarkdownConverter {
             }
 
             const parent = textNode.parentElement;
-            let ol = this.domUtils.getParentElement(textNode, 'OL');
+            const currentLi = this.domUtils.getParentElement(textNode, 'LI');
+            const immediateParentList = currentLi ? currentLi.parentElement : null;
+            let ol = immediateParentList && immediateParentList.tagName === 'OL' ? immediateParentList : null;
             const isNewList = !ol;
 
             this.notifyBeforeChange();
             if (!ol) {
-                // ULの中にいる場合、リストタイプを変換する（ネストしない）
-                const existingUl = this.domUtils.getParentElement(textNode, 'UL');
-                if (existingUl && parent && parent.tagName === 'LI') {
-                    const currentLi = parent;
+                // ULの直下にいる場合、リストタイプを変換する（ネストしない）
+                const existingUl = immediateParentList && immediateParentList.tagName === 'UL' ? immediateParentList : null;
+                if (existingUl && currentLi) {
                     ol = document.createElement('ol');
 
                     const siblings = Array.from(existingUl.children);
@@ -1088,6 +1103,14 @@ export class MarkdownConverter {
                     }
 
                     this.moveContentAfter(textNode, li);
+                    if (parent && parent !== currentLi && parent.parentElement === currentLi) {
+                        let nextInLi = parent.nextSibling;
+                        while (nextInLi) {
+                            const nextSibling = nextInLi.nextSibling;
+                            li.appendChild(nextInLi);
+                            nextInLi = nextSibling;
+                        }
+                    }
                     currentLi.remove();
                     ol.appendChild(li);
 
@@ -1101,7 +1124,7 @@ export class MarkdownConverter {
                     ol.appendChild(li);
                 }
             } else {
-                if (parent && parent.tagName === 'LI') {
+                if (currentLi) {
                     textContentNode = this.stripItemStartMarker(textNode, content);
                 } else {
                     textNode.parentNode.replaceChild(li, textNode);
