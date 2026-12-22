@@ -146,6 +146,9 @@ export function isCalloutFormatChange(original: Callout, updated: Callout): bool
         (before.title === before.sourceType && after.title === after.sourceType);
 }
 
+const isDelimitedLiteralHtmlBlock = (raw: string): boolean =>
+    /^ {0,3}(?:<!--|<\?|<!\[CDATA\[|<\/?(?:pre|script|style|textarea)(?:[\s>]|$))/i.test(raw);
+
 function literalMarkdownRanges(source: string): Array<{ start: number; end: number }> {
     const ranges: Array<{ start: number; end: number }> = [];
     let cursor = 0;
@@ -155,14 +158,16 @@ function literalMarkdownRanges(source: string): Array<{ start: number; end: numb
         const start = source.indexOf(token.raw, cursor);
         if (start < 0) {break;}
         cursor = start + token.raw.length;
-        if (token.type === 'code' || token.type === 'html') {ranges.push({ start, end: cursor });}
-        else if (token.type === 'list' || token.type === 'blockquote') {
+        if (token.type === 'code' || (token.type === 'html' && isDelimitedLiteralHtmlBlock(token.raw))) {
+            ranges.push({ start, end: cursor });
+        } else if (token.type === 'list' || token.type === 'blockquote') {
             // Nested code tokens have their list/quote prefixes removed by
             // Marked. Locate their literal lines inside this container, allowing
             // only those structural prefixes between lines. Delimiters inside
             // a list's fenced example must not close the surrounding callout.
             marked.walkTokens([token], child => {
-                if (child.type !== 'code' && child.type !== 'html' &&
+                if (child.type !== 'code' &&
+                    !(child.type === 'html' && isDelimitedLiteralHtmlBlock(child.raw)) &&
                     !(child.type === 'codespan' && child.raw.includes('\n'))) {return;}
                 const trailing = child.raw.endsWith('\n');
                 const parts = child.raw.replace(/\n$/, '').split('\n');
@@ -190,7 +195,7 @@ function literalMarkdownRanges(source: string): Array<{ start: number; end: numb
 let lastLiteralRangeCache: { source: string; ranges: Array<{ start: number; end: number }> } | null = null;
 
 function getCachedLiteralMarkdownRanges(source: string): Array<{ start: number; end: number }> {
-    if (!/[`~<]/.test(source) && !/^(?: {4}|\t)/m.test(source)) {
+    if (!/[`~]/.test(source) && !source.includes('<!--') && !/^(?: {4}|\t)/m.test(source)) {
         return [];
     }
     if (lastLiteralRangeCache) {

@@ -170,7 +170,7 @@ test('MarkdownImageService getImageMimeTypeFromPath preserves # and ? for local 
     assert.equal(service.getImageMimeTypeFromPath('https://example.com/photo.jpg?size=large#top', false), 'image/jpeg');
 });
 
-test('Callouts ignores ::: inside HTML comments within container callouts', () => {
+test('Callouts ignores ::: inside HTML comments without letting standalone tags swallow closers', () => {
     const { parseCallout } = require('../out/editor/Callouts');
     const md = [
         ':::note info',
@@ -182,6 +182,16 @@ test('Callouts ignores ::: inside HTML comments within container callouts', () =
     const callout = parseCallout(md);
     assert.ok(callout);
     assert.ok(callout.body.includes('After comment'));
+
+    const withTag = [
+        ':::note',
+        '`code`',
+        '<img src=x onerror=y>',
+        ':::',
+    ].join('\n');
+    const tagCallout = parseCallout(withTag);
+    assert.ok(tagCallout);
+    assert.ok(tagCallout.body.includes('<img src=x onerror=y>'));
 });
 
 test('Footnotes strips CRLF carriage returns cleanly', () => {
