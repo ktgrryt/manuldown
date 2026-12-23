@@ -2003,3 +2003,42 @@ test('Phase 2 roundtrip regressions: raw HTML comments, details, math, ReDoS, ta
     new MarkdownDocument(createTextDocument('$' + '\\\\'.repeat(30) + 'a <foo> <bar>\n')).toHtml();
     assert.ok(Date.now() - mathMaskStartMs < 1000, 'inline math masking must not catastrophically backtrack');
 });
+
+test('what the editor writes for empty tasks and line breaks opens the same way', () => {
+    const provider = new MarkdownEditorProvider({});
+    const open = source => new MarkdownDocument(createTextDocument(source)).toHtml();
+    const save = html => provider.htmlToMarkdown(html, createTextDocument('- a\n'));
+
+    // An empty task at the end of a list has no space after its brackets.
+    for (const [source, checkboxes] of [
+        ['- [ ] a\n- [ ]\n', 2], ['- [x]\n', 1], ['1. [X]\n2. b\n', 1], ['> - [ ]\n', 1], ['- a\n  - [ ]\n', 1],
+        ['- \\[ \\]\n', 0], ['- [x]: b\n', 0], ['- [ ](a.md)\n', 0], ['-     [ ]\n', 0],
+    ]) {
+        assert.equal((open(source).match(/<input /g) || []).length, checkboxes, source);
+    }
+    assert.equal(save('<ul><li><input type="checkbox"> a</li><li><input type="checkbox"> </li></ul>'), '- [ ]  a\n- [ ]\n');
+
+    // "<br>" is the only line break a table cell or a heading can have.
+    assert.equal(save('<h2>a<br>b</h2>'), '## a<br>b\n');
+    assert.match(open('## a<br>b\n'), /<h2>a<br>b<\/h2>/);
+    const cells = open('| a<br>b | **c<br/>d** `<br>` <b>e</b> |\n| --- | --- |\n| f<BR />g | h |\n');
+    assert.match(cells, /<th>a<br>b<\/th>/);
+    assert.match(cells, /<strong>c<br>d<\/strong> <code>&lt;br&gt;<\/code>/);
+    assert.match(cells, /<td>f<br>g<\/td>/);
+    assert.equal((cells.match(/data-mdw-opaque-kind="raw-html-inline"/g) || []).length, 2, 'other HTML stays source');
+    assert.match(open('a <br> b\n'), /data-mdw-opaque-kind="raw-html-inline"/, 'elsewhere "<br>" stays source');
+
+    // A backslash is a line break only when text follows it in the paragraph.
+    const backslash = '<br data-mdw-break-prefix="5c">';
+    for (const [html, expected] of [
+        [`<p>a${backslash}b</p>`, 'a\\\nb\n'],
+        [`<p>a${backslash}<img src="b.png" alt="b"></p>`, 'a\\\n![b](b.png)\n'],
+        [`<p><strong>a${backslash}</strong>b</p>`, '**a**\\\nb\n'],
+    ]) {
+        assert.equal(save(html), expected, html);
+    }
+    for (const html of [`<p>a${backslash}</p><p>b</p>`, `<p>a${backslash}<br></p><p>b</p>`,
+        `<p><strong>a${backslash}</strong></p>`, `<ul><li>a${backslash}<ul><li>b</li></ul></li></ul>`]) {
+        assert.doesNotMatch(save(html), /\\/, html);
+    }
+});

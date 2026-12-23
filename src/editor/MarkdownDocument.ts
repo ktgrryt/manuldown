@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { marked, Tokens, Links } from 'marked';
+import { marked, Token, Tokens, Links } from 'marked';
 import { getNonce } from '../utils/getNonce';
 import { sanitizeSvgDataUrl } from '../utils/svgSanitizer';
 import { closingBracket } from '../utils/markdownImagePaths';
@@ -31,6 +31,28 @@ function renderOpaqueSource(value: string, kind: string, block: boolean): string
         return `<pre class="mdw-opaque-source" contenteditable="false" title="Preserved Markdown source (read-only)" data-mdw-opaque-kind="${kind}" data-mdw-opaque-source="${encodedSource}"><code class="language-markdown">${escapedSource}</code></pre>\n`;
     }
     return `<code class="mdw-opaque-source" contenteditable="false" title="Preserved Markdown source (read-only)" data-mdw-opaque-kind="${kind}" data-mdw-opaque-source="${encodedSource}">${escapedSource}</code>`;
+}
+
+/**
+ * A table cell or an ATX heading can only hold a line break as "<br>", which the editor
+ * writes there itself. Show it as a break instead of as read-only HTML source.
+ */
+function markSingleLineBreaks(tokens: Token[]): void {
+    const mark = (inlineTokens: Token[]) => marked.walkTokens(inlineTokens, token => {
+        if (token.type === 'html' && /^<br[ \t]*\/?>$/i.test(token.raw)) {
+            (token as Tokens.HTML & { singleLineBreak?: boolean }).singleLineBreak = true;
+        }
+    });
+    marked.walkTokens(tokens, token => {
+        if (token.type === 'heading') {
+            mark((token as Tokens.Heading).tokens);
+        } else if (token.type === 'table') {
+            const { header, rows } = token as Tokens.Table;
+            for (const row of [header, ...rows]) {
+                row.forEach(cell => mark(cell.tokens));
+            }
+        }
+    });
 }
 
 function parseFrontMatter(source: string): {
@@ -347,7 +369,10 @@ marked.use({
         {
             name: 'html',
             renderer(token) {
-                const htmlToken = token as Tokens.HTML;
+                const htmlToken = token as Tokens.HTML & { singleLineBreak?: boolean };
+                if (htmlToken.singleLineBreak) {
+                    return '<br>';
+                }
                 return renderOpaqueSource(
                     htmlToken.raw,
                     htmlToken.block ? 'raw-html-block' : 'raw-html-inline',
@@ -529,6 +554,7 @@ export class MarkdownDocument {
             }
             const tokens = lexer.lex(sourceIndentAnnotatedMarkdown);
             this.referenceLinks = tokens.links;
+            markSingleLineBreaks(tokens);
             let html = marked.parser(tokens);
             html = codeTabProtection.restore(html);
             html = codeInfoProtection.restore(html);
@@ -830,7 +856,7 @@ export class MarkdownDocument {
                 continue;
             }
 
-            const listMatch = lineWithoutEnding.match(/^((?:[ \t]*>[ \t]?)*)([ \t]*)([*+-]|\d+[.)])([ \t]+|$)((?:\[[ xX]\][ \t]+)?)/);
+            const listMatch = lineWithoutEnding.match(/^((?:[ \t]*>[ \t]?)*)([ \t]*)([*+-]|\d+[.)])([ \t]+|$)((?:\[[ xX]\](?:[ \t]+|$))?)/);
             if (!listMatch) {
                 if (trimmed !== '' && !/^<p\b[^>]*\bdata-mdw-blankline=/i.test(trimmed)) {
                     // An image or another indented block continues its list
@@ -925,7 +951,10 @@ export class MarkdownDocument {
                 parserIndent = Math.max(parserIndent, parentEntry.parserContentColumn);
             }
             const parserIndentText = ' '.repeat(Math.max(0, parserIndent));
-            const markerPrefix = `${blockquotePrefix}${parserIndentText}${marker}${spacing || ' '}${taskPrefix}`;
+            // An empty task may end right after its brackets: editors and formatters
+            // trim the space that Marked needs there.
+            const taskSpacing = taskPrefix.endsWith(']') ? ' ' : '';
+            const markerPrefix = `${blockquotePrefix}${parserIndentText}${marker}${spacing || ' '}${taskPrefix}${taskSpacing}`;
             // The space keeps the marker from changing how the item's leading
             // inline delimiters parse: "**(note)**" or "_text_" directly after
             // an alphanumeric marker would no longer open emphasis.

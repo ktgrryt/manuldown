@@ -1907,15 +1907,18 @@ export class CursorManager {
      * this block is a code block ending in a newline, "after that newline" and
      * "start of this block" are the same offset, so updating the composition
      * (k -> か) deletes across the boundary: the block is merged into the code
-     * and the caret goes with it. A temporary anchor keeps the two apart.
+     * and the caret goes with it. Right after non-editable math, the first update
+     * starts a second composition instead, and the first letter stays (k -> kか).
+     * A temporary anchor keeps the composition apart from both.
      */
-    prepareCompositionAfterCodeBlock(selection = window.getSelection()) {
+    prepareCompositionAnchor(selection = window.getSelection()) {
         if (!selection?.rangeCount || !selection.isCollapsed) return false;
         const range = selection.getRangeAt(0);
         const container = range.startContainer;
         if (container === this.editor || !this.editor.contains(container) ||
             this._isInNavigationExcludedElement(container) ||
-            !this._isCompositionStartAfterCodeBlock(container, range.startOffset)) return false;
+            !(this._isCompositionStartAfterCodeBlock(container, range.startOffset) ||
+                this._isCompositionStartAfterMath(container, range.startOffset))) return false;
 
         let text = container;
         if (container.nodeType !== Node.TEXT_NODE) {
@@ -1929,14 +1932,14 @@ export class CursorManager {
             offset: 0
         };
         this._placeCollapsedCaret(selection, text, 1);
-        this._compositionAfterCodeBlockText = text;
+        this._compositionAnchorText = text;
         return true;
     }
 
     /** Remove the temporary anchor once the browser no longer owns the text. */
-    finishCompositionAfterCodeBlock() {
-        const text = this._compositionAfterCodeBlockText;
-        this._compositionAfterCodeBlockText = null;
+    finishCompositionAnchor() {
+        const text = this._compositionAnchorText;
+        this._compositionAnchorText = null;
         if (!text?.isConnected) return false;
         const offset = this.domUtils.getCaretAnchorOffset(text);
         if (offset < 0) return false;
@@ -1964,6 +1967,18 @@ export class CursorManager {
             this._placeCollapsedCaret(selection, text, Math.max(0, caret - (caret > offset ? 1 : 0)));
         }
         return true;
+    }
+
+    _isCompositionStartAfterMath(container, offset) {
+        let previous;
+        if (container.nodeType === Node.TEXT_NODE) {
+            if (offset > 0) return false;
+            previous = container.previousSibling;
+        } else {
+            previous = container.childNodes[offset - 1];
+        }
+        while (previous?.nodeType === Node.TEXT_NODE && previous.data === '') previous = previous.previousSibling;
+        return previous?.nodeType === Node.ELEMENT_NODE && previous.matches('[data-mdw-math]');
     }
 
     _isCompositionStartAfterCodeBlock(container, offset) {

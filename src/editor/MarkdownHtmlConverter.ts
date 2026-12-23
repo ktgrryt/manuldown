@@ -122,6 +122,27 @@ export type MarkdownConversionContext = {
     sessionTrustedSources?: TrustedDocumentSources;
 };
 
+/** Whether only blank text, line breaks, or a nested block follow the node in its paragraph. */
+function isLastInlineContent(node: DominoNodeLike): boolean {
+    const inlineParent = /^(?:A|B|DEL|EM|I|S|SPAN|STRIKE|STRONG)$/;
+    for (let current: DominoNodeLike | null = node; current; current = current.parentNode) {
+        for (let next = current.nextSibling; next; next = next.nextSibling) {
+            if (/^(?:UL|OL|P|DIV|PRE|BLOCKQUOTE|TABLE|H[1-6])$/.test(next.nodeName)) {
+                return true;
+            }
+            const isObject = next.nodeType === 1 && next.nodeName !== 'BR' &&
+                (/^(?:IMG|INPUT)$/.test(next.nodeName) || !!(next as DominoElementLike).querySelector('img, input'));
+            if (isObject || /[^\s\u200B\u2060\uFEFF]/.test(next.textContent || '')) {
+                return false;
+            }
+        }
+        if (!current.parentNode || !inlineParent.test(current.parentNode.nodeName)) {
+            return true;
+        }
+    }
+    return true;
+}
+
 function imageReferenceLabel(node: DominoElementLike): string | undefined {
     const label = node.getAttribute('data-mdw-reference-label')?.replace(/\s+/g, ' ');
     // Only serialize a single Markdown label, including escaped brackets.
@@ -263,6 +284,10 @@ export class MarkdownHtmlConverter {
                     const encodedPrefix = node.getAttribute('data-mdw-break-prefix');
                     if (typeof encodedPrefix === 'string' && /^(?:[0-9a-f]{2})*$/i.test(encodedPrefix)) {
                         const decodedPrefix = Buffer.from(encodedPrefix, 'hex').toString('utf8');
+                        if (decodedPrefix === '\\' && isLastInlineContent(node)) {
+                            // At the end of a paragraph the backslash is literal text.
+                            return '  \n';
+                        }
                         if (/^(?:\\| {2,}|)$/.test(decodedPrefix)) {
                             return `${decodedPrefix}\n`;
                         }

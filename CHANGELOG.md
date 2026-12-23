@@ -9,8 +9,12 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 ### Fixed
 - Keep the caret on the same text, and at the same height on screen, when the file changes outside the editor (format on save, Git, another editor or tool). It used to move to a different line, list item, or table cell when content was added or removed above it, and to the start of the document after choosing "Reload External Changes".
 - Fix Japanese and other IME input at the start of a block directly below a code block merging that block into the code and moving the caret there.
+- Fix the first letter staying in the text ("kか") when Japanese or other IME input starts right after inline math.
 - Keep strikethrough when typing after deleting part of its text, or when pasting plain text into it. The formatting used to be removed from the whole strikethrough, and typed text went in front of it. Deleting all of its text still ends the formatting.
 - Fix Japanese and other IME input being struck through right after all text of a strikethrough was deleted, and strikethrough turned on elsewhere after such a deletion not applying to the typed text.
+- Fix an empty task at the end of a list turning into the text "[ ]" when the file was opened again.
+- Show `<br>` in a table cell or a heading, which is how a line break is saved there, as a line break after the file is opened again. It used to appear as read-only HTML source.
+- Fix a stray backslash left at the end of a paragraph after splitting it at a line break written as `\`.
 - Fix the caret jumping to the end of the paragraph after deleting the space that follows an image.
 - Fix ArrowDown at the start of a line skipping the whole table below it.
 

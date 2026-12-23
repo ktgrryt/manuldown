@@ -230,6 +230,45 @@ test('IME input right after a code block stays in its own block', { timeout: 60_
     assert.deepEqual(await ed.evaluate('editorErrors'), []);
 });
 
+test('IME input right after inline math keeps only the composed text', { timeout: 60_000 }, async t => {
+    const ed = await openEditor(t, 'x\n', { platform: 'MacIntel' });
+    const { type, composeStep, finishComposition } = caretTools(ed);
+    const afterMath = index => ed.select(`(() => {
+        const math = document.querySelectorAll('#editor [data-mdw-math]')[${index}];
+        return [math.parentNode, [...math.parentNode.childNodes].indexOf(math) + 1];
+    })()`);
+    const compose = async (...steps) => {
+        for (const text of steps) await composeStep(text);
+        await finishComposition(steps.at(-1));
+    };
+    const saved = async source => ed.save(await ed.evaluate(`(() => {
+        window.postMessage({ type: 'prepareSyncSnapshot', reason: 'willSave', requestId: 'math' }, '*');
+        return new Promise(resolve => setTimeout(() => resolve(hostMessages.findLast(message => message.type === 'syncSnapshot').content), 50));
+    })()`), source);
+
+    for (const [source, expected] of [
+        ['go $x$ text\n', 'go $x$感字Z text\n'], ['go $x$text\n', 'go $x$感字Ztext\n'], ['go $x$\n', 'go $x$感字Z\n'],
+        ['$x$$y$\n', '$x$感字Z$y$\n'], ['- go $x$ text\n', '- go $x$感字Z text\n'],
+        ['| $x$ | b |\n| --- | --- |\n| c | d |\n', '| $x$感字Z | b |\n| --- | --- |\n| c | d |\n'],
+    ]) {
+        await ed.reset(source);
+        await afterMath(0);
+        await compose('k', 'か', '感');
+        await compose('j', 'じ', '字');
+        await type('Z');
+        assert.equal(await saved(source), expected);
+    }
+
+    // Math that was just typed, and a composition that is cancelled.
+    await ed.reset('x\n');
+    await ed.select("[document.querySelector('#editor p').firstChild, 1]");
+    await type(' $y$');
+    await compose('k', '');
+    await compose('h', 'は');
+    assert.equal(await saved('x\n'), 'x $y$は\n');
+    assert.deepEqual(await ed.evaluate('editorErrors'), []);
+});
+
 test('ArrowDown from a line start enters the table below instead of skipping it', { timeout: 60_000 }, async t => {
     const ed = await openEditor(t, 'x\n', { platform: 'MacIntel' });
     const { place, caret } = caretTools(ed);

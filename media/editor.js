@@ -16997,7 +16997,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                         setTimeout(finalize, 0);
                         return;
                     }
-                    cursorManager?.finishCompositionAfterCodeBlock();
+                    cursorManager?.finishCompositionAnchor();
                     if (compositionUpdateGate.shouldCommitLocalChange(finalizationToken)) {
                         if (pendingRangeReplaceListContext) {
                             const replaceCtx = pendingRangeReplaceListContext;
@@ -17142,7 +17142,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                 pendingStrikeCleanup = false;
             }
             if (!cursorManager.prepareInlineCodeComposition()) {
-                cursorManager.prepareCompositionAfterCodeBlock();
+                cursorManager.prepareCompositionAnchor();
             }
         }, true);
 

@@ -73,11 +73,13 @@ async function openEditor(t, source, options = {}) {
         }});
         document.documentElement.style.cssText='--vscode-editor-background:#0d1117;--vscode-editor-foreground:#c9d1d9;--vscode-foreground:#c9d1d9;--vscode-textLink-foreground:#58a6ff;--vscode-descriptionForeground:#8b949e;--vscode-editorWidget-background:#161b22;--vscode-editorGroup-border:#30363d;--vscode-focusBorder:#58a6ff;--vscode-errorForeground:#f85149;--vscode-list-hoverBackground:#21262d;--vscode-button-secondaryBackground:#30363d;--vscode-button-secondaryForeground:#f0f6fc;--vscode-button-secondaryHoverBackground:#484f58';`;
     html = html.replace('<script type="module"', () => `<script nonce="${nonce}">${bridge}</script><script type="module"`);
-    const browser = await openPdfBrowser(await findPdfBrowser(process.env.MANULDOWN_PDF_BROWSER || ''));
-    t.after(() => browser.dispose());
+    // Editors that share a browser get their own window and keep focus while others are used.
+    const browser = options.browser || await openPdfBrowser(await findPdfBrowser(process.env.MANULDOWN_PDF_BROWSER || ''));
+    if (!options.browser) t.after(() => browser.dispose());
     const connection = browser.connection;
-    const { targetId } = await connection.send('Target.createTarget', { url: 'about:blank' });
+    const { targetId } = await connection.send('Target.createTarget', { url: 'about:blank', newWindow: !!options.browser });
     const { sessionId } = await connection.send('Target.attachToTarget', { targetId, flatten: true });
+    if (options.browser) await connection.send('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId);
     const evaluate = async expression => {
         const result = await connection.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, sessionId);
         if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
@@ -103,6 +105,9 @@ async function openEditor(t, source, options = {}) {
     await waitFor(`document.body&&document.body.dataset.editorState==='ready'`);
     const settle = () => evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
     const render = value => new MarkdownDocument({getText:()=>value,uri:uri('/workspace/notes.md')}).toHtml();
+    // The Markdown the extension writes for the editor HTML.
+    const save = (html, original = '') => new MarkdownEditorProvider({})
+        .htmlToMarkdown(html, { uri: uri('/workspace/notes.md'), getText: () => original });
     const reset = async value => {
         const rendered = render(value);
         await evaluate(`window.postMessage({type:'init',content:${JSON.stringify(rendered)}},'*')`);
@@ -115,7 +120,7 @@ async function openEditor(t, source, options = {}) {
             document.getElementById('editor').focus();getSelection().removeAllRanges();getSelection().addRange(range);})()`);
         await settle();
     };
-    return { evaluate, waitFor, key, settle, render, reset, select, requestedAssets, connection, sessionId };
+    return { evaluate, waitFor, key, settle, render, save, reset, select, requestedAssets, browser, connection, sessionId };
 }
 
 module.exports = { openEditor };
