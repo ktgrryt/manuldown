@@ -32,8 +32,6 @@ export class ChromiumConnection {
         this.writer.on('error', error => this.fail(error));
         process.on('error', error => this.fail(error));
         process.on('exit', () => this.fail(new Error('The PDF browser closed unexpectedly.')));
-        // Drain stderr so a browser warning cannot block its printing pipe.
-        process.stderr?.resume();
     }
 
     private fail(error: Error): void {
@@ -180,7 +178,8 @@ export async function openPdfBrowser(executable: string): Promise<{ connection: 
             '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
             '--disable-component-update', '--disable-extensions', '--disable-sync', '--disable-crash-reporter',
             '--metrics-recording-only', '--disable-features=Translate,MediaRouter', 'about:blank',
-        ], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], windowsHide: true, env: sanitizedNativeEnv() }));
+        // No stderr pipe: on macOS Chrome starts its updater, which inherits stderr and holds it open for minutes.
+        ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: true, env: sanitizedNativeEnv() }));
     } catch (error) {
         await fs.rm(directory, { recursive: true, force: true });
         throw error;
