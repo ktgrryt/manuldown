@@ -152,7 +152,7 @@ npm test
 npm run lint
 ```
 
-Run `npm run test:pdf` with Chrome or Edge installed to verify actual PDF generation and the preview UI.
+Run `npm run test:pdf` with Chrome or Edge installed to verify actual PDF generation, the preview UI, and editing in a real browser. Run `npm run test:vscode` to check editing and saving in a separate, temporary VS Code window.
 
 Use `npm run watch` to watch TypeScript changes. Extension code is in `src/`, editor UI in `media/`, and tests in `test/`. See [CHANGELOG.md](./CHANGELOG.md) for release history.
 

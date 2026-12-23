@@ -152,7 +152,7 @@ npm test
 npm run lint
 ```
 
-実際のブラウザーによるPDF生成・プレビューの検証は、ChromeまたはEdgeがある環境で `npm run test:pdf` を実行します。
+実際のブラウザーによるPDF生成・プレビュー・編集操作の検証は、ChromeまたはEdgeがある環境で `npm run test:pdf` を実行します。VS Code本体での編集と保存は、`npm run test:vscode` で一時的な別ウィンドウを開いて検証します。
 
 `npm run watch` でTypeScriptの変更を監視できます。拡張機能のコードは `src/`、エディタのUIは `media/`、テストは `test/` にあります。変更履歴は [CHANGELOG.md](./CHANGELOG.md) を参照してください。
 
