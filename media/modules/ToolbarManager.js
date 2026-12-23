@@ -49,6 +49,7 @@ export class ToolbarManager {
         this.onExportMarkdownZip = options.onExportMarkdownZip || null;
         this.onExportPdf = options.onExportPdf || null;
         this.onFormatSelectedCells = options.onFormatSelectedCells || null;
+        this.onToggleStrikethrough = options.onToggleStrikethrough || null;
         this.getSelectedCellFormatState = options.getSelectedCellFormatState || (() => null);
         this.toolbarItemVisibility = options.toolbarItems || {};
         this.commandButtons = new Map();
@@ -918,6 +919,7 @@ export class ToolbarManager {
                 execEditorCommand('italic', null);
                 break;
             case 'strikethrough':
+                this.onToggleStrikethrough?.();
                 execEditorCommand('strikeThrough', null);
                 break;
             case 'h1':

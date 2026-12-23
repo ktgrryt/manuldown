@@ -131,6 +131,59 @@ test('strikethrough keeps its formatting and the caret until all of its text is 
     assert.deepEqual(await ed.evaluate('editorErrors'), []);
 });
 
+test('IME input after a strikethrough was emptied is plain, unless strikethrough is turned on again', { timeout: 60_000 }, async t => {
+    const ed = await openEditor(t, 'x\n', { platform: 'MacIntel' });
+    const { place, caret, type, composeStep, finishComposition } = caretTools(ed);
+    const backspace = async () => { await ed.key(...BACKSPACE); await ed.settle(); };
+    const compose = async text => {
+        await composeStep('k');
+        await composeStep(text);
+        await finishComposition(text);
+    };
+    const toggleStrike = async () => { await ed.key('x', 'KeyX', 88, 4 | 8); await ed.settle(); };
+    const strike = () => ed.evaluate(`document.querySelector('#editor :is(del, s, strike)')?.textContent ?? null`);
+    const empty = async (source, text) => {
+        await ed.reset(source);
+        await place(text, text.length);
+        for (let count = 0; count < text.length; count++) await backspace();
+    };
+
+    for (const [source, text, expected] of [
+        ['aa ~~bcd~~ ee ff\n', 'bcd', 'P:aa かき| ee ff'],
+        ['aa **x ~~b~~** ee\n', 'b', 'P:aa x かき| ee'],
+        ['~~b~~\n', 'b', 'P:かき|'],
+        ['- ~~b~~\n', 'b', 'LI:かき|'],
+    ]) {
+        await empty(source, text);
+        await compose('か');
+        await compose('き');
+        assert.equal(await caret(), expected, source);
+        assert.equal(await strike(), null, source);
+    }
+
+    // A cancelled composition does not bring the style back.
+    for (const enter of [compose, type]) {
+        await empty('aa ~~bcd~~ ee ff\n', 'bcd');
+        await composeStep('k');
+        await composeStep('');
+        await finishComposition('');
+        await enter('Z');
+        assert.equal(await caret(), 'P:aa Z| ee ff');
+        assert.equal(await strike(), null);
+    }
+
+    // The deletion must not undo a strikethrough turned on afterwards.
+    for (const enter of [compose, type]) {
+        await empty('aa ~~bcd~~ ee ff\n\nother\n', 'bcd');
+        await place('other', 5);
+        await toggleStrike();
+        await enter('Z');
+        assert.equal(await caret(), 'P:otherZ|');
+        assert.equal(await strike(), 'Z');
+    }
+    assert.deepEqual(await ed.evaluate('editorErrors'), []);
+});
+
 test('deleting the space after an image keeps the caret before the following text', { timeout: 60_000 }, async t => {
     const ed = await openEditor(t, 'before ![a](image.png) after\n', { platform: 'MacIntel' });
     const { place, caret, type } = caretTools(ed);

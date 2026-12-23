@@ -2332,6 +2332,8 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         recordCtrlNavHandled: (direction, fromCommand) => recordCtrlNavHandled(direction, fromCommand),
         toolbarItems: settingsState.toolbarItems,
         onFormatSelectedCells: (command) => tableManager.formatSelectedCells(command),
+        // The user now decides the style of the next text, not an earlier deletion.
+        onToggleStrikethrough: () => { pendingStrikeCleanup = false; },
         getSelectedCellFormatState: (command) => tableManager.getSelectedCellFormatState(command),
         onInsertTable: () => tableManager.openTableDialog(),
         onInsertQuote: () => insertToolbarQuote(),
@@ -8705,6 +8707,16 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             }
         }
         return true;
+    }
+
+    // Only a strikethrough that was emptied must not style the next text. While it
+    // still has content, typing continues inside it.
+    function isSelectionInFilledStrike() {
+        const selection = window.getSelection();
+        const strikeElement = selection?.rangeCount
+            ? getOutermostStrikeElement(selection.getRangeAt(0).commonAncestorContainer)
+            : null;
+        return !!strikeElement && !isEmptyInlineStrike(strikeElement);
     }
 
     function cleanupEmptyStrikeAtSelection() {
@@ -17118,6 +17130,17 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                 editor.appendChild(paragraph);
                 placeCollapsedCaret(compSelection, paragraph, 0);
             }
+            if (pendingStrikeCleanup) {
+                // Chromium continues the deletion's typing command and gives the composed
+                // text the deleted style. beforeinput cannot replace IME text, so end that
+                // command by placing the caret again. Nothing has been composed yet.
+                const strikeSelection = window.getSelection();
+                if (strikeSelection?.rangeCount && strikeSelection.isCollapsed && !isSelectionInFilledStrike()) {
+                    const { startContainer, startOffset } = strikeSelection.getRangeAt(0);
+                    placeCollapsedCaret(strikeSelection, startContainer, startOffset);
+                }
+                pendingStrikeCleanup = false;
+            }
             if (!cursorManager.prepareInlineCodeComposition()) {
                 cursorManager.prepareCompositionAfterCodeBlock();
             }
@@ -17439,16 +17462,8 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                     pendingEmptyListItemInsert = null;
                 }
 
-                if (pendingStrikeCleanup) {
-                    // Only a strikethrough that was emptied must not style the next
-                    // text. While it still has content, typing continues inside it.
-                    const selection = window.getSelection();
-                    const strikeElement = selection?.rangeCount
-                        ? getOutermostStrikeElement(selection.getRangeAt(0).commonAncestorContainer)
-                        : null;
-                    if (strikeElement && !isEmptyInlineStrike(strikeElement)) {
-                        pendingStrikeCleanup = false;
-                    }
+                if (pendingStrikeCleanup && isSelectionInFilledStrike()) {
+                    pendingStrikeCleanup = false;
                 }
 
                 if (pendingStrikeCleanup && e.inputType === 'insertText') {
