@@ -54,7 +54,7 @@ function pasteIntoSelection(html, pastedText) {
         placeCollapsedCaretAfter() {}, setCaretAfterNode() {},
         typingUndoGroup: { break() {} },
         stateManager: { saveState() {}, saveStateDebounced() {}, commitStateAfterChange() {} }, notifyChange() {},
-        cleanupEmptyStrikeAtSelection() {}, cleanupEmptyStrikes() {}, unwrapStrikeAtSelection() {},
+        cleanupEmptyStrikeAtSelection() {}, cleanupEmptyStrikes() {},
         normalizeLineBreakMode: () => 'hard', createLineBreakNode: () => document.createElement('br'),
         normalizeCheckboxListItems() {}, applyImageRenderSizes() {},
         // Markdown conversion paths all decline a range inside PRE/CODE.
@@ -154,7 +154,7 @@ test('pasting a bare URL when caret sits directly on PRE inserts literal text in
         placeCollapsedCaretAfter() {}, setCaretAfterNode() {},
         typingUndoGroup: { break() {} },
         stateManager: { saveState() {}, saveStateDebounced() {}, commitStateAfterChange() {} }, notifyChange() {},
-        cleanupEmptyStrikeAtSelection() {}, cleanupEmptyStrikes() {}, unwrapStrikeAtSelection() {},
+        cleanupEmptyStrikeAtSelection() {}, cleanupEmptyStrikes() {},
         normalizeLineBreakMode: () => 'hard', createLineBreakNode: () => document.createElement('br'),
         normalizeCheckboxListItems() {}, applyImageRenderSizes() {},
         ...Object.fromEntries([

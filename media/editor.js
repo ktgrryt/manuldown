@@ -84,7 +84,7 @@ import {
     imagesMatchSignature,
     writeImageClipboard
 } from './modules/ImageClipboard.js';
-import { captureEditorSelection, restoreEditorSelection } from './vendor/editor-selection.bundle.js';
+import { captureEditorCaret, captureEditorSelection, restoreEditorCaret, restoreEditorSelection } from './vendor/editor-selection.bundle.js';
 import { execEditorCommand } from './modules/ExecCommandHelper.js';
 import { createPasteController } from './modules/PasteController.js';
 import { createEnterKeyHandler } from './modules/EnterKeyHandler.js';
@@ -4140,31 +4140,69 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         );
     }
 
-    function captureHistoryCaretViewportOffset() {
-        if (Number.isFinite(historyCaretViewportOffsetPending)) return false;
-
+    /** Distance from the editor's top edge to the caret's top and bottom. */
+    function measureCaretViewportOffsets() {
         const selection = window.getSelection();
-        if (!selection || !selection.rangeCount || !selection.isCollapsed) return false;
+        if (!selection || !selection.rangeCount || !selection.isCollapsed) return null;
         const range = selection.getRangeAt(0);
-        if (!editor.contains(range.startContainer)) return false;
+        if (!editor.contains(range.startContainer)) return null;
         // Empty element and atomic selections have ambiguous visual affinity. The
         // preserved scrollTop remains their safer fallback.
         if (!range.startContainer || range.startContainer.nodeType !== Node.TEXT_NODE) {
-            return false;
+            return null;
         }
 
         const caretRect = measureCaretRangeRect(range);
-        if (!caretRect) return false;
-        const editorRect = editor.getBoundingClientRect();
-        const viewportBottom = editorRect.top + editor.clientHeight;
-        if (caretRect.bottom < editorRect.top || caretRect.top > viewportBottom) {
-            return false;
-        }
+        if (!caretRect) return null;
+        const editorTop = editor.getBoundingClientRect().top;
+        const top = caretRect.top - editorTop;
+        const bottom = caretRect.bottom - editorTop;
+        return Number.isFinite(top) && Number.isFinite(bottom) ? { top, bottom } : null;
+    }
 
-        const viewportOffset = caretRect.top - editorRect.top;
-        if (!Number.isFinite(viewportOffset)) return false;
+    function measureVisibleCaretViewportOffset() {
+        const offsets = measureCaretViewportOffsets();
+        return offsets && offsets.bottom >= 0 && offsets.top <= editor.clientHeight ? offsets.top : null;
+    }
+
+    function captureHistoryCaretViewportOffset() {
+        if (Number.isFinite(historyCaretViewportOffsetPending)) return false;
+
+        const viewportOffset = measureVisibleCaretViewportOffset();
+        if (viewportOffset === null) return false;
         historyCaretViewportOffsetPending = viewportOffset;
         return true;
+    }
+
+    /** Remember where the user is before the host replaces the rendered document. */
+    function captureCaretForHostRender() {
+        return {
+            scrollTop: editor.scrollTop,
+            path: stateManager.saveSelection(),
+            text: captureEditorCaret(editor, node => domUtils.getCaretAnchorOffset(node)),
+            viewportOffset: measureVisibleCaretViewportOffset()
+        };
+    }
+
+    /**
+     * Call after all DOM normalization. The node path alone names a different
+     * block once lines were added or removed above it, so follow the text too.
+     */
+    function restoreCaretAfterHostRender(saved) {
+        stateManager.restoreSelection(saved.path);
+        restoreEditorCaret(editor, saved.text, node => domUtils.getCaretAnchorOffset(node));
+        codeBlockManager.revealSelectionSource(window.getSelection());
+        editor.scrollTop = saved.scrollTop;
+        const current = saved.viewportOffset === null ? null : measureCaretViewportOffsets();
+        if (current) {
+            editor.scrollTop = calculateCaretAnchorScrollTop({
+                scrollTop: editor.scrollTop,
+                scrollHeight: editor.scrollHeight,
+                clientHeight: editor.clientHeight,
+                currentCaretViewportOffset: current.top,
+                desiredCaretViewportOffset: saved.viewportOffset
+            });
+        }
     }
 
     function ensureCodeBlockCaretVisible(range, caretRect) {
@@ -8745,42 +8783,6 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         return null;
     }
 
-    function unwrapStrikeAtSelection() {
-        const selection = window.getSelection();
-        if (!selection || !selection.rangeCount) return false;
-        const range = selection.getRangeAt(0);
-        const container = range.commonAncestorContainer;
-        let strikeElement = getOutermostStrikeElement(container);
-        if (!strikeElement) {
-            strikeElement = getStrikeSiblingAtCaret(range);
-        }
-        if (!strikeElement) return false;
-
-        const parent = strikeElement.parentNode;
-        if (!parent) return false;
-
-        const fragment = document.createDocumentFragment();
-        while (strikeElement.firstChild) {
-            fragment.appendChild(strikeElement.firstChild);
-        }
-        parent.replaceChild(fragment, strikeElement);
-
-        // Move caret to the end of the unwrapped content
-        const newRange = document.createRange();
-        const lastNode = parent.childNodes[parent.childNodes.length - 1];
-        if (lastNode && lastNode.nodeType === Node.TEXT_NODE) {
-            newRange.setStart(lastNode, lastNode.textContent.length);
-        } else if (lastNode) {
-            newRange.setStartAfter(lastNode);
-        } else {
-            newRange.setStart(parent, parent.childNodes.length);
-        }
-        newRange.collapse(true);
-        selection.removeAllRanges();
-        selection.addRange(newRange);
-        return true;
-    }
-
     function insertPlainTextAtSelection(text) {
         const selection = window.getSelection();
         if (!selection || !selection.rangeCount) return false;
@@ -8788,7 +8790,6 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
 
         cleanupEmptyStrikeAtSelection();
         cleanupEmptyStrikes();
-        unwrapStrikeAtSelection();
 
         // Replace a trailing browser placeholder, keeping authored line breaks.
         if (range.startContainer && range.startContainer.nodeType === Node.ELEMENT_NODE) {
@@ -8832,7 +8833,6 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
 
         cleanupEmptyStrikeAtSelection();
         cleanupEmptyStrikes();
-        unwrapStrikeAtSelection();
 
         if (!range.collapsed) {
             range.deleteContents();
@@ -16985,6 +16985,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                         setTimeout(finalize, 0);
                         return;
                     }
+                    cursorManager?.finishCompositionAfterCodeBlock();
                     if (compositionUpdateGate.shouldCommitLocalChange(finalizationToken)) {
                         if (pendingRangeReplaceListContext) {
                             const replaceCtx = pendingRangeReplaceListContext;
@@ -17117,7 +17118,9 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                 editor.appendChild(paragraph);
                 placeCollapsedCaret(compSelection, paragraph, 0);
             }
-            cursorManager.prepareInlineCodeComposition();
+            if (!cursorManager.prepareInlineCodeComposition()) {
+                cursorManager.prepareCompositionAfterCodeBlock();
+            }
         }, true);
 
         editor.addEventListener('beforeinput', (e) => {
@@ -17436,6 +17439,18 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                     pendingEmptyListItemInsert = null;
                 }
 
+                if (pendingStrikeCleanup) {
+                    // Only a strikethrough that was emptied must not style the next
+                    // text. While it still has content, typing continues inside it.
+                    const selection = window.getSelection();
+                    const strikeElement = selection?.rangeCount
+                        ? getOutermostStrikeElement(selection.getRangeAt(0).commonAncestorContainer)
+                        : null;
+                    if (strikeElement && !isEmptyInlineStrike(strikeElement)) {
+                        pendingStrikeCleanup = false;
+                    }
+                }
+
                 if (pendingStrikeCleanup && e.inputType === 'insertText') {
                     e.preventDefault();
                     stateManager.saveState();
@@ -17604,10 +17619,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                     }
 
                     if (!isInCodeBlock) {
-                        if (pendingStrikeCleanup) {
-                            pendingStrikeCleanup = false;
-                            unwrapStrikeAtSelection();
-                        }
+                        pendingStrikeCleanup = false;
                         // 変換を早めに実行（入力後のラグを減らす）
                         scheduleMarkdownConversion(() => {
                             const converted = markdownConverter.convertMarkdownSyntax(notifyChange, {
@@ -17780,7 +17792,6 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             stateManager,
             stripPastedFenceIndent,
             tableManager,
-            unwrapStrikeAtSelection,
             updateListItemClasses,
             vscode,
         });
@@ -19764,16 +19775,15 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                 stateManager.captureCurrentStateForHistory();
                 temporarilySuppressImageRemovalSync();
                 isUpdating = true;
-                const scrollTop = editor.scrollTop;
-                const savedSelection = stateManager.saveSelection();
+                const savedCaret = captureCaretForHostRender();
                 const prevFrontMatter = editor.querySelector('pre[data-mdw-front-matter]');
                 const prevFrontMatterCollapsed = prevFrontMatter
                     ? prevFrontMatter.getAttribute('data-front-matter-collapsed') === 'true'
                     : null;
                 try {
                     replaceEditorContentFromHtml(message.content);
-                    editor.scrollTop = scrollTop;
-                    stateManager.restoreSelection(savedSelection);
+                    editor.scrollTop = savedCaret.scrollTop;
+                    stateManager.restoreSelection(savedCaret.path);
                 } finally {
                     isUpdating = false;
                 }
@@ -19795,9 +19805,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                 // Normalization and syntax highlighting can rebuild the node that held
                 // the caret. Reapply the pre-update position after that DOM work so a
                 // VS Code-side Undo/Redo cannot leave the selection at document start.
-                stateManager.restoreSelection(savedSelection);
-                codeBlockManager.revealSelectionSource(window.getSelection());
-                editor.scrollTop = scrollTop;
+                restoreCaretAfterHostRender(savedCaret);
                 stateManager.syncExternalUpdate();
                 scheduleEditorOverflowStateUpdate();
                 if (message.external === true) {
@@ -19814,10 +19822,10 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                 resetCompositionState();
                 temporarilySuppressImageRemovalSync();
                 isUpdating = true;
-                const scrollTopRefresh = editor.scrollTop;
+                const savedRefreshCaret = captureCaretForHostRender();
                 try {
                     replaceEditorContentFromHtml(message.content);
-                    editor.scrollTop = scrollTopRefresh;
+                    editor.scrollTop = savedRefreshCaret.scrollTop;
                 } finally {
                     isUpdating = false;
                 }
@@ -19830,6 +19838,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                 updateListItemClasses();
                 tocManager.update();
                 codeBlockManager.highlightCodeBlocks();
+                restoreCaretAfterHostRender(savedRefreshCaret);
                 stateManager.clearHistory();
                 stateManager.seedState();
                 acknowledgedUpdateRevision = localUpdateRevision;

@@ -2834,6 +2834,16 @@ export function moveCursorDown(notifyCallback) {
         if (!elementBelow || !this.editor.contains(elementBelow)) {
             return false;
         }
+        // 表の左右の端は表の高さいっぱいに広がるため、行頭から↓でも当たる
+        // （端は pointer-events: none なので、ラッパー自体に当たることもある）。
+        // 端を飛ばして表の下まで進まず、先頭行のセルに置く。
+        const tableBelow = elementBelow.closest?.('td, th')
+            ? null
+            : elementBelow.closest?.('.md-table-wrapper');
+        if (tableBelow && !tableBelow.contains(container) &&
+            this._placeCursorInTableWrapperAtX(tableBelow, currentX, selection, 'down')) {
+            return true;
+        }
 
         const caretRange = document.caretRangeFromPoint(currentX, targetY);
         if (!caretRange || this._isInNavigationExcludedElement(caretRange.startContainer)) {

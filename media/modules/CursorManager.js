@@ -1902,6 +1902,95 @@ export class CursorManager {
         return true;
     }
 
+    /**
+     * Chromium tracks a composition by plain-text offset. When the text before
+     * this block is a code block ending in a newline, "after that newline" and
+     * "start of this block" are the same offset, so updating the composition
+     * (k -> か) deletes across the boundary: the block is merged into the code
+     * and the caret goes with it. A temporary anchor keeps the two apart.
+     */
+    prepareCompositionAfterCodeBlock(selection = window.getSelection()) {
+        if (!selection?.rangeCount || !selection.isCollapsed) return false;
+        const range = selection.getRangeAt(0);
+        const container = range.startContainer;
+        if (container === this.editor || !this.editor.contains(container) ||
+            this._isInNavigationExcludedElement(container) ||
+            !this._isCompositionStartAfterCodeBlock(container, range.startOffset)) return false;
+
+        let text = container;
+        if (container.nodeType !== Node.TEXT_NODE) {
+            text = document.createTextNode('');
+            container.insertBefore(text, container.childNodes[range.startOffset] || null);
+        }
+        text.insertData(0, INLINE_CODE_RIGHT_CARET_ANCHOR);
+        text.mdwCaretAnchor = {
+            character: INLINE_CODE_RIGHT_CARET_ANCHOR,
+            text: text.textContent,
+            offset: 0
+        };
+        this._placeCollapsedCaret(selection, text, 1);
+        this._compositionAfterCodeBlockText = text;
+        return true;
+    }
+
+    /** Remove the temporary anchor once the browser no longer owns the text. */
+    finishCompositionAfterCodeBlock() {
+        const text = this._compositionAfterCodeBlockText;
+        this._compositionAfterCodeBlockText = null;
+        if (!text?.isConnected) return false;
+        const offset = this.domUtils.getCaretAnchorOffset(text);
+        if (offset < 0) return false;
+
+        const selection = window.getSelection();
+        const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+        const caret = range?.collapsed && range.startContainer === text ? range.startOffset : -1;
+        text.deleteData(offset, 1);
+        delete text.mdwCaretAnchor;
+        const parent = text.parentNode;
+        const next = text.nextSibling;
+        if (text.textContent === '') {
+            // The composition was cancelled in an empty block.
+            const index = Array.prototype.indexOf.call(parent.childNodes, text);
+            if (next || text.previousSibling) {
+                text.remove();
+                if (caret >= 0) this._placeCollapsedCaret(selection, parent, index);
+                return true;
+            }
+        } else if (next?.nodeName === 'BR' && next === parent.lastChild && !next.hasAttributes()) {
+            // The placeholder of a formerly empty block would become a line break.
+            next.remove();
+        }
+        if (caret >= 0) {
+            this._placeCollapsedCaret(selection, text, Math.max(0, caret - (caret > offset ? 1 : 0)));
+        }
+        return true;
+    }
+
+    _isCompositionStartAfterCodeBlock(container, offset) {
+        let start = container;
+        if (container.nodeType === Node.TEXT_NODE) {
+            if (offset > 0) return false;
+        } else if (container.childNodes.length > 0) {
+            start = container.childNodes[offset];
+            if (!start) {
+                if (container.textContent !== '') return false;
+                start = container.lastChild;
+            }
+        }
+        const walker = document.createTreeWalker(this.editor, NodeFilter.SHOW_TEXT);
+        walker.currentNode = start;
+        let previous;
+        while ((previous = walker.previousNode())) {
+            const pre = previous.parentElement?.closest('pre');
+            if (pre && !this._isInNavigationExcludedElement(previous)) {
+                if (previous.data === '') continue;
+                return previous.data.endsWith('\n') && !pre.contains(container);
+            }
+            if (previous.data.trim() !== '' && !this._isInNavigationExcludedElement(previous)) return false;
+        }
+        return false;
+    }
+
     _isSelectionNearInlineCodeLeftBoundary(selection, code) {
         if (!selection || !selection.rangeCount || !selection.isCollapsed || !code) {
             return false;
@@ -3334,7 +3423,8 @@ export class CursorManager {
         return last;
     }
 
-    _placeCursorInTableWrapperAtX(wrapper, currentX, selection) {
+    /** Enter a table from the row nearest to the caret: the last going up, the first going down. */
+    _placeCursorInTableWrapperAtX(wrapper, currentX, selection, direction = 'up') {
         if (!wrapper || !selection ||
             wrapper.nodeType !== Node.ELEMENT_NODE ||
             !wrapper.classList?.contains('md-table-wrapper')) {
@@ -3346,8 +3436,8 @@ export class CursorManager {
             return false;
         }
 
-        const lastRow = table.rows[table.rows.length - 1];
-        const cells = lastRow ? Array.from(lastRow.cells || []) : [];
+        const row = table.rows[direction === 'down' ? 0 : table.rows.length - 1];
+        const cells = row ? Array.from(row.cells || []) : [];
         if (cells.length === 0) {
             return false;
         }
@@ -3375,8 +3465,13 @@ export class CursorManager {
         }
 
         const newRange = document.createRange();
+        const fromLeft = direction === 'down' && Number.isFinite(currentX) &&
+            currentX < targetCell.getBoundingClientRect().left;
+        const firstTextNode = fromLeft ? this._getFirstNavigableTextNode(targetCell) : null;
         const lastTextNode = this._getLastNavigableTextNode(targetCell);
-        if (lastTextNode) {
+        if (firstTextNode) {
+            newRange.setStart(firstTextNode, 0);
+        } else if (lastTextNode) {
             newRange.setStart(lastTextNode, (lastTextNode.textContent || '').length);
         } else {
             // Empty table cells contain only a BR (and optional non-editable handles).

@@ -898,15 +898,18 @@ test('external document updates restore the caret after syntax highlighting', ()
     const updateHandlerSource = editorSource.slice(updateStart, updateEnd);
     const highlightIndex = updateHandlerSource.indexOf('codeBlockManager.highlightCodeBlocks();');
     const finalRestoreIndex = updateHandlerSource.lastIndexOf(
-        'stateManager.restoreSelection(savedSelection);'
-    );
-    const finalScrollRestoreIndex = updateHandlerSource.lastIndexOf(
-        'editor.scrollTop = scrollTop;'
+        'restoreCaretAfterHostRender(savedCaret);'
     );
 
     assert.ok(highlightIndex >= 0);
     assert.ok(finalRestoreIndex > highlightIndex);
-    assert.ok(finalScrollRestoreIndex > finalRestoreIndex);
+
+    const restoreStart = editorSource.indexOf('function restoreCaretAfterHostRender(saved)');
+    const restoreSource = editorSource.slice(restoreStart, editorSource.indexOf('\n    }\n', restoreStart));
+    const pathIndex = restoreSource.indexOf('stateManager.restoreSelection(saved.path);');
+    const textIndex = restoreSource.indexOf('restoreEditorCaret(editor, saved.text');
+    const scrollIndex = restoreSource.indexOf('editor.scrollTop = saved.scrollTop;');
+    assert.ok(pathIndex >= 0 && textIndex > pathIndex && scrollIndex > textIndex);
 });
 
 test('initial document state is seeded before delayed normalization', () => {

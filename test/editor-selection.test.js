@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const Module = require('node:module');
 const test = require('node:test');
 const { createWindow } = require('@mixmark-io/domino');
-const { projectEditorText, mapTextOffset, captureEditorSelection, restoreEditorSelection } = require('../out/editor/EditorSelection');
+const { projectEditorText, mapTextOffset, mapDocumentOffset, captureEditorSelection, restoreEditorSelection } = require('../out/editor/EditorSelection');
 
 const originalLoad = Module._load;
 Module._load = function (name, ...args) {
@@ -105,4 +105,35 @@ test('large source-only spans keep adjacent caret boundaries usable', () => {
     assert.equal(mapTextOffset('\uFFFC', image, 1), image.length);
     assert.equal(mapTextOffset('text', 'text' + longPath, 4), 4);
     assert.equal(mapTextOffset('text' + longPath, 'text', 100_000), 4);
+});
+
+test('document positions follow their line through edits elsewhere', () => {
+    const lines = Array.from({ length: 6 }, (_, index) => `Line ${index}`);
+    const from = lines.join('\n') + '\n';
+    const at = (text, needle, delta) => text.indexOf(needle) + delta;
+    const check = (to, needle, delta, expected = at(to, needle, delta)) =>
+        assert.equal(mapDocumentOffset(from, to, at(from, needle, delta)), expected, JSON.stringify(to));
+
+    check(from, 'Line 3', 4);
+    check('New\n' + from, 'Line 3', 4);
+    check(from.replace('Line 1\n', ''), 'Line 3', 4);
+    check(from + 'New\n', 'Line 3', 0);
+    // Changes on both sides leave no common prefix or suffix to rely on.
+    check('Top\n' + from.replace('Line 1', 'Changed') + 'Bottom\n', 'Line 3', 6);
+    // The caret's own line was edited, before and after the caret.
+    check(from.replace('Line 3', 'My Line 3!'), 'Line 3', 4);
+    // The caret's line is gone: stay where it was, at the following line.
+    const removed = from.replace('Line 3\n', '');
+    check(removed, 'Line 3', 4, removed.indexOf('Line 4'));
+    assert.equal(mapDocumentOffset(from, '', 10), 0);
+    assert.equal(mapDocumentOffset('', from, 0), 0);
+    assert.equal(mapDocumentOffset('same\nsame\nsame\n', 'new\nsame\nsame\nsame\n', 12), 16);
+});
+
+test('document positions stay exact in large documents changed at both ends', () => {
+    const lines = Array.from({ length: 20_000 }, (_, index) => `Paragraph ${index} with some repeated words.`);
+    const from = lines.join('\n');
+    const to = ['Inserted at the top.', ...lines.slice(1, -1), 'Inserted at the end.'].join('\n');
+    const needle = 'Paragraph 12345 ';
+    assert.equal(mapDocumentOffset(from, to, from.indexOf(needle) + 7), to.indexOf(needle) + 7);
 });

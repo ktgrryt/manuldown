@@ -102,8 +102,9 @@ async function openEditor(t, source, options = {}) {
     await connection.send('Page.navigate', { url: origin }, sessionId);
     await waitFor(`document.body&&document.body.dataset.editorState==='ready'`);
     const settle = () => evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
+    const render = value => new MarkdownDocument({getText:()=>value,uri:uri('/workspace/notes.md')}).toHtml();
     const reset = async value => {
-        const rendered = new MarkdownDocument({getText:()=>value,uri:uri('/workspace/notes.md')}).toHtml();
+        const rendered = render(value);
         await evaluate(`window.postMessage({type:'init',content:${JSON.stringify(rendered)}},'*')`);
         await settle();
         // The init message installs table controls and normalizes the DOM asynchronously.
@@ -114,7 +115,7 @@ async function openEditor(t, source, options = {}) {
             document.getElementById('editor').focus();getSelection().removeAllRanges();getSelection().addRange(range);})()`);
         await settle();
     };
-    return { evaluate, waitFor, key, settle, reset, select, requestedAssets, connection, sessionId };
+    return { evaluate, waitFor, key, settle, render, reset, select, requestedAssets, connection, sessionId };
 }
 
 module.exports = { openEditor };

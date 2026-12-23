@@ -6,6 +6,13 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+### Fixed
+- Keep the caret on the same text, and at the same height on screen, when the file changes outside the editor (format on save, Git, another editor or tool). It used to move to a different line, list item, or table cell when content was added or removed above it, and to the start of the document after choosing "Reload External Changes".
+- Fix Japanese and other IME input at the start of a block directly below a code block merging that block into the code and moving the caret there.
+- Keep strikethrough when typing after deleting part of its text, or when pasting plain text into it. The formatting used to be removed from the whole strikethrough, and typed text went in front of it. Deleting all of its text still ends the formatting.
+- Fix the caret jumping to the end of the paragraph after deleting the space that follows an image.
+- Fix ArrowDown at the start of a line skipping the whole table below it.
+
 ## [2.6.15] - 2026-12-22
 
 ### Security

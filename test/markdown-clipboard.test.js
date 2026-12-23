@@ -240,7 +240,7 @@ function clipboardPasteFixture({ editor, document, window, range, copy, calloutM
         replaceListBoundarySelectionWithDirectLink: () => false,
         insertLinkAtCollapsedListBoundary: () => false,
         normalizeLineBreakMode: () => 'hard', createLineBreakNode: () => document.createElement('br'),
-        cleanupEmptyStrikeAtSelection() {}, cleanupEmptyStrikes() {}, unwrapStrikeAtSelection() {},
+        cleanupEmptyStrikeAtSelection() {}, cleanupEmptyStrikes() {},
         saveImageFileToWorkspace(file, targetRange, alt) {
             nativeImages.push({ file, range: targetRange?.cloneRange(), alt });
         },

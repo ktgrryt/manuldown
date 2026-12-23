@@ -55,7 +55,6 @@ export function createPasteController(deps) {
         stateManager,
         stripPastedFenceIndent,
         tableManager,
-        unwrapStrikeAtSelection,
         updateListItemClasses,
         vscode,
     } = deps;
@@ -1140,7 +1139,6 @@ export function createPasteController(deps) {
 
         cleanupEmptyStrikeAtSelection();
         cleanupEmptyStrikes();
-        unwrapStrikeAtSelection();
 
         const replacingEntireEditor = !range.collapsed &&
             typeof isRangeCoveringEntireEditor === 'function' &&

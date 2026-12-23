@@ -978,7 +978,23 @@ export function createBackspaceHandler(deps) {
         }
 
         // 通常のBackspace
+        const deletedText = range.collapsed && container.nodeType === Node.TEXT_NODE ? container : null;
+        const deletedParent = deletedText?.parentNode;
+        const deletedPrevious = deletedText?.previousSibling;
+        const deletedTextLength = deletedText ? deletedText.textContent.length : 0;
         execEditorCommand('delete', null);
+
+        // Deleting the space right after an image makes Chromium put the caret behind
+        // the whole following text. Return it to where the character was removed.
+        // Chromium may have replaced the Text node, so find it by its position.
+        const deletedRange = deletedText && selection.rangeCount ? selection.getRangeAt(0) : null;
+        if (deletedRange?.collapsed && deletedRange.startContainer === deletedParent) {
+            const text = deletedParent.childNodes[deletedRange.startOffset - 1];
+            if (text?.nodeType === Node.TEXT_NODE && text.previousSibling === deletedPrevious) {
+                const removedLength = deletedTextLength - text.textContent.length;
+                placeCollapsedCaret(selection, text, Math.max(0, offset - removedLength));
+            }
+        }
 
         // Backspace後に空のリストアイテムをクリーンアップ
         deferCaretPlacement(() => {

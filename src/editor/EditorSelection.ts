@@ -191,3 +191,122 @@ export function mapTextOffset(from: string, to: string, offset: number): number 
     if (next) { return next[1]; }
     return previous ? previous[1] + 1 : Math.min(target - prefix, second.length) + prefix;
 }
+
+/**
+ * Follow a position through an edit made elsewhere in the document. Lines are
+ * matched first, so text that did not change keeps its caret however much was
+ * inserted or removed around it. Only a line that was itself rewritten falls
+ * back to character matching.
+ */
+export function mapDocumentOffset(from: string, to: string, offset: number): number {
+    const target = Math.max(0, Math.min(offset, from.length));
+    if (from === to || !from.length) { return target; }
+    const oldLines = from.split('\n');
+    const newLines = to.split('\n');
+    const startOf = (lines: string[], index: number): number => {
+        let start = 0;
+        for (let line = 0; line < index; line++) { start += lines[line].length + 1; }
+        return start;
+    };
+    let caretLine = 0;
+    let column = target;
+    while (column > oldLines[caretLine].length) { column -= oldLines[caretLine++].length + 1; }
+
+    let oldStart = 0;
+    let newStart = 0;
+    let oldEnd = oldLines.length;
+    let newEnd = newLines.length;
+    for (;;) {
+        while (oldStart < oldEnd && newStart < newEnd && oldLines[oldStart] === newLines[newStart]) {
+            if (oldStart === caretLine) { return startOf(newLines, newStart) + column; }
+            oldStart++;
+            newStart++;
+        }
+        while (oldEnd > oldStart && newEnd > newStart && oldLines[oldEnd - 1] === newLines[newEnd - 1]) {
+            oldEnd--;
+            newEnd--;
+            if (oldEnd === caretLine) { return startOf(newLines, newEnd) + column; }
+        }
+        // Narrow the changed region to the nearest lines that occur exactly once on both sides.
+        const anchors = uniqueCommonLines(oldLines, oldStart, oldEnd, newLines, newStart, newEnd);
+        const same = anchors.find(([line]) => line === caretLine);
+        if (same) { return startOf(newLines, same[1]) + column; }
+        const before = [...anchors].reverse().find(([line]) => line < caretLine);
+        const after = anchors.find(([line]) => line > caretLine);
+        if (!before && !after) { break; }
+        if (before) { [oldStart, newStart] = [before[0] + 1, before[1] + 1]; }
+        if (after) { [oldEnd, newEnd] = after; }
+    }
+    const regionStart = Math.min(startOf(newLines, newStart), to.length);
+    if (newStart === newEnd) { return regionStart; }
+    return regionStart + mapTextOffset(
+        oldLines.slice(oldStart, oldEnd).join('\n'),
+        newLines.slice(newStart, newEnd).join('\n'),
+        target - startOf(oldLines, oldStart)
+    );
+}
+
+/** Lines occurring once on each side, reduced to the longest run that keeps its order. */
+function uniqueCommonLines(oldLines: string[], oldStart: number, oldEnd: number,
+    newLines: string[], newStart: number, newEnd: number): Array<[number, number]> {
+    const indexUnique = (lines: string[], start: number, end: number): Map<string, number> => {
+        const found = new Map<string, number>();
+        for (let index = start; index < end; index++) { found.set(lines[index], found.has(lines[index]) ? -1 : index); }
+        return found;
+    };
+    const oldUnique = indexUnique(oldLines, oldStart, oldEnd);
+    const newUnique = indexUnique(newLines, newStart, newEnd);
+    const pairs: Array<[number, number]> = [];
+    for (const [line, oldIndex] of oldUnique) {
+        const newIndex = newUnique.get(line);
+        if (oldIndex >= 0 && newIndex !== undefined && newIndex >= 0) { pairs.push([oldIndex, newIndex]); }
+    }
+    pairs.sort((a, b) => a[0] - b[0]);
+    const tails: number[] = [];
+    const previous: number[] = [];
+    pairs.forEach(([, newIndex], index) => {
+        let low = 0;
+        let high = tails.length;
+        while (low < high) {
+            const middle = (low + high) >> 1;
+            if (pairs[tails[middle]][1] < newIndex) { low = middle + 1; } else { high = middle; }
+        }
+        previous[index] = low > 0 ? tails[low - 1] : -1;
+        tails[low] = index;
+    });
+    const ordered: Array<[number, number]> = [];
+    for (let index = tails.length ? tails[tails.length - 1] : -1; index >= 0; index = previous[index]) {
+        ordered.push(pairs[index]);
+    }
+    return ordered.reverse();
+}
+
+export type EditorCaretBookmark = { text: string; selection: EditorTextSelection };
+
+/** Remember the selection together with the text around it, before the document is re-rendered. */
+export function captureEditorCaret(root: HTMLElement, caretAnchorOffset?: (node: Node) => number): EditorCaretBookmark | null {
+    const selection = captureEditorSelection(root, caretAnchorOffset);
+    return selection && { text: projectEditorText(root, caretAnchorOffset).text, selection };
+}
+
+/** Put the selection back on the same text after a re-render. Never moves focus. */
+export function restoreEditorCaret(root: HTMLElement, bookmark: EditorCaretBookmark | null,
+    caretAnchorOffset?: (node: Node) => number): boolean {
+    const selection = root.ownerDocument.defaultView?.getSelection();
+    if (!bookmark || !selection) { return false; }
+    const projection = projectEditorText(root, caretAnchorOffset);
+    const anchor = mapDocumentOffset(bookmark.text, projection.text, bookmark.selection.anchor);
+    const active = mapDocumentOffset(bookmark.text, projection.text, bookmark.selection.active);
+    if (selection.anchorNode && selection.focusNode &&
+        root.contains(selection.anchorNode) && root.contains(selection.focusNode) &&
+        projection.offsetAt(selection.anchorNode, selection.anchorOffset) === anchor &&
+        projection.offsetAt(selection.focusNode, selection.focusOffset) === active) {
+        // Already there. Keep the exact DOM position: one offset can be both
+        // sides of a formatting boundary.
+        return true;
+    }
+    const start = projection.pointAt(anchor);
+    const end = projection.pointAt(active);
+    selection.setBaseAndExtent(start.node, start.offset, end.node, end.offset);
+    return true;
+}
