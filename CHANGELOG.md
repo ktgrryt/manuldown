@@ -18,6 +18,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - Fix the caret jumping to the end of the paragraph after deleting the space that follows an image.
 - Fix ArrowDown at the start of a line skipping the whole table below it.
 - Save the spaces typed in the editor as ordinary spaces. Many edits, such as Enter next to a space or deleting a word, used to write an invisible no-break space (U+00A0) to the file, which broke searches and showed up in diffs. No-break spaces the file already has are kept, and so is an indent of two or more spaces typed at the start of a line, which Markdown cannot store as ordinary spaces.
+- Make a task when `[ ] ` or `[x] ` is typed at the start of a list item, so typing `- [ ] task` works. It used to be saved as the text `\[ \]`.
+- Fix ArrowDown and ArrowUp skipping footnotes that are written between other blocks, and stopping at a footnote's number instead of its text.
+- Keep the space between an image and the text after it when typing at the start of that text.
+- Fix the callout type and format menus closing right after they opened when a late resize or scroll event arrived.
 
 ## [2.6.15] - 2026-12-22
 

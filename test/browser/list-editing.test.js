@@ -46,6 +46,16 @@ test('/checkbox makes a task in a paragraph and in a list', { timeout: 60_000 },
     ['Enter continues the tasks', '- one\n', ['one', 3], ['Enter', 'type /checkbox', 'Enter', 'type a', 'Enter'], '- one\n- [ ] a\n- [ ] Q\n'],
 ]));
 
+test('typing "[ ] " or "[x] " at the start of a list item makes a task', { timeout: 60_000 }, t => runCases(t, [
+    ['new list', 'para\n\nnext\n\n- list\n', ['para', 4], ['Enter', 'type - [ ] '], 'para\n\n- [ ] Q\n\nnext\n\n- list\n'],
+    ['done', '- one\n', ['one', 3], ['Enter', 'type [x] '], '- one\n- [x] Q\n'],
+    ['before existing text', '- one\n- two **b**\n', ['two', 0], ['type [ ] '], '- one\n- [ ] Qtwo **b**\n'],
+    ['numbered', '1. one\n2. two\n', ['two', 0], ['type [ ] '], '1. one\n2. [ ] Qtwo\n'],
+    ['nested', '- one\n  - two\n', ['two', 0], ['type [ ] '], '- one\n  - [ ] Qtwo\n'],
+    ['later in the item it stays text', '- one\n', ['one', 3], ['type  [ ] '], '- one \\[ \\] Q\n'],
+    ['outside a list it stays text', 'one\n', ['one', 0], ['type [ ] '], '\\[ \\] Qone\n'],
+]));
+
 test('clicking a checkbox changes only its state, and an empty task is still a task after reopening', { timeout: 60_000 }, async t => {
     const editor = await openEditor(t, 'x\n', { platform: 'MacIntel' });
     const { place, press, click, savedMarkdown } = editorActions(editor);

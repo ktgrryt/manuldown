@@ -133,3 +133,30 @@ test('an image is resized with its handles and the keyboard, and Undo restores i
     assert.equal(await width(), 160);
     assert.deepEqual(await evaluate('editorErrors'), []);
 });
+
+test('typing right after an image keeps the space that follows it in the file', { timeout: 60_000 }, async t => {
+    const editor = await openEditor(t, 'x\n', { platform: 'MacIntel' });
+    const { reset, select, evaluate } = editor;
+    const { type, compose, savedMarkdown } = editorActions(editor);
+    const image = '![a](https://x.y/z.png)';
+    const afterImage = "document.querySelector('#editor img').nextSibling";
+    for (const [source, caret, expected] of [
+        [`before ${image} after\n`, `[${afterImage}, 0]`, text => `before ${image} ${text}after\n`],
+        [`before ${image} after\n`, `[${afterImage}, 1]`, text => `before ${image} ${text}after\n`],
+        [`before ${image} after\n`, `[${afterImage}.parentNode, 2]`, text => `before ${image} ${text}after\n`],
+        [`- ${image} after\n`, `[${afterImage}, 0]`, text => `- ${image} ${text}after\n`],
+        [`before ${image}after\n`, `[${afterImage}, 0]`, text => `before ${image}${text}after\n`],
+    ]) {
+        await reset(source);
+        await select(caret);
+        await type('XY');
+        assert.equal(await savedMarkdown(source), expected('XY'));
+        await reset(source);
+        await select(caret);
+        await compose('k', 'か', '感');
+        await compose('j', '字');
+        await type('Z');
+        assert.equal(await savedMarkdown(source), expected('感字Z'));
+    }
+    assert.deepEqual(await evaluate('editorErrors'), []);
+});

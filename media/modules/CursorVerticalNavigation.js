@@ -875,7 +875,7 @@ export function moveCursorUp(notifyCallback) {
             return true;
         }
         if (elementAbove && this.editor.contains(elementAbove)) {
-            const caretRange = document.caretRangeFromPoint(currentX, targetY);
+            const caretRange = this._caretRangeForLine(currentX, targetY);
             if (caretRange && !this._isInNavigationExcludedElement(caretRange.startContainer)) {
                 const newRect = caretRange.getBoundingClientRect();
                 // 5px以上上に移動したか確認
@@ -988,7 +988,7 @@ export function moveCursorUp(notifyCallback) {
                                 ? newRect.top + newRect.height / 2
                                 : newRect.top;
                             if (lineCenterY > 0 && Math.abs(lineCenterY - targetY) > 2) {
-                                const adjustedRange = document.caretRangeFromPoint(currentX, lineCenterY);
+                                const adjustedRange = this._caretRangeForLine(currentX, lineCenterY);
                                 if (adjustedRange && this.editor.contains(adjustedRange.startContainer) &&
                                     !this._isInNavigationExcludedElement(adjustedRange.startContainer)) {
                                     caretRange.setStart(adjustedRange.startContainer, adjustedRange.startOffset);
@@ -1136,7 +1136,7 @@ export function moveCursorUp(notifyCallback) {
                         const lastCharRect = lastCharRange.getBoundingClientRect();
                         if (lastCharRect && lastCharRect.height > 0) {
                             const lineCenterY = lastCharRect.top + lastCharRect.height / 2;
-                            const caretRange = document.caretRangeFromPoint(currentX, lineCenterY);
+                            const caretRange = this._caretRangeForLine(currentX, lineCenterY);
                             if (caretRange && prevElement.contains(caretRange.startContainer)) {
                                 this._placeCollapsedCaret(selection, caretRange.startContainer, caretRange.startOffset);
                                 placed = true;
@@ -1192,7 +1192,7 @@ export function moveCursorUp(notifyCallback) {
                     const lastCharRect = lastCharRange.getBoundingClientRect();
                     if (lastCharRect && lastCharRect.height > 0) {
                         const lineCenterY = lastCharRect.top + lastCharRect.height / 2;
-                        const caretRange = document.caretRangeFromPoint(currentX, lineCenterY);
+                        const caretRange = this._caretRangeForLine(currentX, lineCenterY);
                         if (caretRange && prevElement.contains(caretRange.startContainer)) {
                             this._placeCollapsedCaret(selection, caretRange.startContainer, caretRange.startOffset);
                             placed = true;
@@ -2845,7 +2845,7 @@ export function moveCursorDown(notifyCallback) {
             return true;
         }
 
-        const caretRange = document.caretRangeFromPoint(currentX, targetY);
+        const caretRange = this._caretRangeForLine(currentX, targetY);
         if (!caretRange || this._isInNavigationExcludedElement(caretRange.startContainer)) {
             return false;
         }
@@ -2992,7 +2992,7 @@ export function moveCursorDown(notifyCallback) {
                     ? newRect.top + newRect.height / 2
                     : newRect.top;
                 if (lineCenterY > 0 && Math.abs(lineCenterY - targetY) > 2) {
-                    const adjustedRange = document.caretRangeFromPoint(currentX, lineCenterY);
+                    const adjustedRange = this._caretRangeForLine(currentX, lineCenterY);
                     if (adjustedRange && this.editor.contains(adjustedRange.startContainer) &&
                         !this._isInNavigationExcludedElement(adjustedRange.startContainer)) {
                         caretRange.setStart(adjustedRange.startContainer, adjustedRange.startOffset);
@@ -3128,7 +3128,7 @@ export function moveCursorDown(notifyCallback) {
                         const firstCharRect = firstCharRange.getBoundingClientRect();
                         if (firstCharRect && firstCharRect.height > 0) {
                             const lineCenterY = firstCharRect.top + firstCharRect.height / 2;
-                            const caretRange = document.caretRangeFromPoint(currentX, lineCenterY);
+                            const caretRange = this._caretRangeForLine(currentX, lineCenterY);
                             if (caretRange && nextElement.contains(caretRange.startContainer)) {
                                 this._placeCollapsedCaret(selection, caretRange.startContainer, caretRange.startOffset);
                                 placed = true;
@@ -3189,7 +3189,7 @@ export function moveCursorDown(notifyCallback) {
                     const firstCharRect = firstCharRange.getBoundingClientRect();
                     if (firstCharRect && firstCharRect.height > 0) {
                         const lineCenterY = firstCharRect.top + firstCharRect.height / 2;
-                        const caretRange = document.caretRangeFromPoint(currentX, lineCenterY);
+                        const caretRange = this._caretRangeForLine(currentX, lineCenterY);
                         if (caretRange && nextElement.contains(caretRange.startContainer)) {
                             this._placeCollapsedCaret(selection, caretRange.startContainer, caretRange.startOffset);
                             placed = true;

@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { openEditor } = require('../helpers/browser-editor');
+const { editorActions } = require('../helpers/editor-actions');
 
 test('footnote caret correction preserves native lines, neighboring paragraphs and the viewport', { timeout: 30_000 }, async t => {
     const source = 'Body[^a] and second[^b] with another[^a].\n\n[^a]: aaa\n\n[^b]: test\n';
@@ -56,4 +57,50 @@ test('footnote caret correction preserves native lines, neighboring paragraphs a
     });
     assert.equal(await evaluate(`document.querySelectorAll('[data-mdw-footnote-delete]').length`),0);
     assert.deepEqual(await evaluate('editorErrors'), []);
+});
+
+test('ArrowDown and ArrowUp visit footnotes between other blocks', { timeout: 60_000 }, async t => {
+    const editor = await openEditor(t, 'x\n', { platform: 'MacIntel' });
+    const { press, place } = editorActions(editor);
+    const line = () => editor.evaluate(`(() => {
+        const { anchorNode } = getSelection();
+        if (!anchorNode) return document.activeElement.className;
+        const element = anchorNode.nodeType === Node.TEXT_NODE ? anchorNode.parentElement : anchorNode;
+        return element.closest('p, li, td, th, pre')?.textContent.trim();
+    })()`);
+    const notes = '[^a]: first note\n\n[^b]: second\n\n    third\n\n';
+    for (const [before, above, below] of [
+        ['above[^a][^b]\n\n', 'above12', 'below\n'],
+        ['- above[^a][^b]\n\n', 'above12', '- below\n'],
+        ['> above[^a][^b]\n\n', 'above12', '> below\n'],
+        ['above[^a][^b]\n\n', 'above12', '| below | b |\n| --- | --- |\n| c | d |\n'],
+    ]) {
+        await editor.reset(before + notes + below);
+        await place('above');
+        const down = [];
+        for (let i = 0; i < 4; i++) { await press('ArrowDown'); down.push(await line()); }
+        assert.deepEqual(down, ['first note', 'second', 'third', 'below'], before + below);
+
+        await place('below');
+        const up = [];
+        for (let i = 0; i < 12 && up.at(-1) !== above; i++) {
+            await press('ArrowUp');
+            const current = await line();
+            // A table stops at its edge first.
+            if (current !== undefined && current !== 'below' && current !== up.at(-1)) up.push(current);
+        }
+        assert.deepEqual(up, ['third', 'second', 'first note', above], before + below);
+    }
+    // Code and a rule below the notes.
+    for (const below of ['```text\nbelow\n```\n', '---\n\nbelow\n']) {
+        await editor.reset('above[^a][^b]\n\n' + notes + below);
+        await place('below');
+        const visited = [];
+        for (let i = 0; i < 12 && visited.at(-1) !== 'above12'; i++) {
+            await press('ArrowUp');
+            visited.push(await line());
+        }
+        assert.deepEqual(visited.slice(-4), ['third', 'second', 'first note', 'above12'], below);
+    }
+    assert.deepEqual(await editor.evaluate('editorErrors'), []);
 });

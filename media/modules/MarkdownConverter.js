@@ -1054,6 +1054,23 @@ export class MarkdownConverter {
             return true;
         }
 
+        // "- " has already become a list item when the "[ ] " of "- [ ] task" is typed.
+        const taskMarkerMatch = insertedText !== null && isInListItem && !isInTableCell && !isInHeading
+            ? rawText.match(/^\s*\[( |x|X)\]\s+(.*)$/)
+            : null;
+        if (taskMarkerMatch && blockMarkerTyped(/^\s*\[[ xX]\]\s+$/, { requireBlockStart: true })) {
+            const [marker, state, taskText] = taskMarkerMatch;
+            this.notifyBeforeChange();
+            const itemText = this.stripItemStartMarker(textNode, taskText, true, state !== ' ');
+            const newRange = document.createRange();
+            newRange.setStart(itemText, Math.max(0, cursorOffset - (marker.length - taskText.length)));
+            newRange.collapse(true);
+            selection.removeAllRanges();
+            selection.addRange(newRange);
+            this.notifyAfterChange(notifyCallback);
+            return true;
+        }
+
         // 順序付きリスト構文をチェック 1. item
         const olMatch = rawText.match(/^\s*(\d+)\.\s+(.*)$/);
         if (

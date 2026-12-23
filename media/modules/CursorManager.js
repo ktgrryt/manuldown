@@ -1969,6 +1969,38 @@ export class CursorManager {
         return true;
     }
 
+    /**
+     * An image has its own line in the editor, so the browser does not show a space
+     * that follows it, and deletes that space when text is typed there.
+     */
+    rememberSpaceAfterImage(selection = window.getSelection()) {
+        this._spaceAfterImage = null;
+        if (!selection?.rangeCount || !selection.isCollapsed) return;
+        const { startContainer, startOffset } = selection.getRangeAt(0);
+        let text = startContainer;
+        let offset = startOffset;
+        if (text.nodeType !== Node.TEXT_NODE) {
+            text = text.childNodes[startOffset];
+            offset = 0;
+        }
+        if (text?.nodeType !== Node.TEXT_NODE || text.previousSibling?.nodeName !== 'IMG' ||
+            !this.editor.contains(text)) return;
+        const spaces = /^ +/.exec(text.data)?.[0] || '';
+        if (spaces && spaces.length < text.length && offset <= spaces.length) {
+            this._spaceAfterImage = { image: text.previousSibling, spaces };
+        }
+    }
+
+    restoreSpaceAfterImage() {
+        const { image, spaces } = this._spaceAfterImage || {};
+        this._spaceAfterImage = null;
+        const text = image?.isConnected ? image.nextSibling : null;
+        if (text?.nodeType !== Node.TEXT_NODE || /^[\s\u00a0]/.test(text.data)) return false;
+        // A caret in the text moves along with it.
+        text.insertData(0, spaces);
+        return true;
+    }
+
     _isCompositionStartAfterMath(container, offset) {
         let previous;
         if (container.nodeType === Node.TEXT_NODE) {
@@ -3050,6 +3082,10 @@ export class CursorManager {
     placeCursorAtLastVisualLineStart(block, selection) {
         if (!block || !selection) {
             return false;
+        }
+        if (block.matches?.('[data-mdw-footnote-definition]')) {
+            // 脚注の番号はコントロールなので、本文の最後のブロックに置く
+            block = block.querySelector('.mdw-footnote-content')?.lastElementChild || block;
         }
         block = this._getLastBlockInQuote(block);
         if (block.classList?.contains('md-table-wrapper')) {
@@ -4588,6 +4624,17 @@ export class CursorManager {
         } catch (e) {
             return false;
         }
+    }
+
+    /**
+     * The caret position on the line at a point. A footnote's number is a control
+     * to the left of its text, so a caret at the start of a line would miss the note.
+     */
+    _caretRangeForLine(x, y) {
+        const content = document.elementFromPoint(x, y)
+            ?.closest?.('[data-mdw-footnote-definition]')?.querySelector('.mdw-footnote-content');
+        const left = content ? content.getBoundingClientRect().left + 1 : x;
+        return document.caretRangeFromPoint(Math.max(x, left), y);
     }
 
     _restoreOriginalCaret(selection, originContainer, originOffset) {

@@ -9103,7 +9103,11 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
 
         // カーソルを次の要素の先頭に移動
         const newRange = document.createRange();
-        const firstNode = getPreferredFirstTextNodeForElement(nextElement);
+        // ArrowRight stops at a footnote's number first. ArrowDown goes to its text.
+        const noteText = options.direction === 'down' && nextElement.matches?.('[data-mdw-footnote-definition]')
+            ? nextElement.querySelector('.mdw-footnote-content')
+            : null;
+        const firstNode = getPreferredFirstTextNodeForElement(noteText || nextElement);
         if (firstNode) {
             newRange.setStart(firstNode, 0);
         } else {
@@ -16998,6 +17002,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                         return;
                     }
                     cursorManager?.finishCompositionAnchor();
+                    cursorManager?.restoreSpaceAfterImage?.();
                     if (compositionUpdateGate.shouldCommitLocalChange(finalizationToken)) {
                         if (pendingRangeReplaceListContext) {
                             const replaceCtx = pendingRangeReplaceListContext;
@@ -17141,6 +17146,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                 }
                 pendingStrikeCleanup = false;
             }
+            cursorManager.rememberSpaceAfterImage?.();
             if (!cursorManager.prepareInlineCodeComposition()) {
                 cursorManager.prepareCompositionAnchor();
             }
@@ -17211,6 +17217,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                 pendingEmptyListItemInsert = null;
                 return;
             }
+            if (e.inputType === 'insertText') cursorManager?.rememberSpaceAfterImage?.();
 
             if (typeof handleBeforeInputAboveFrontMatter === 'function' &&
                 handleBeforeInputAboveFrontMatter(editor, e, window.getSelection(), {
@@ -17528,6 +17535,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                     return;
                 }
 
+                cursorManager?.restoreSpaceAfterImage?.();
                 calloutManager.handleInput(e);
 
                 codeBlockGapManager.reconcile(window.getSelection());
