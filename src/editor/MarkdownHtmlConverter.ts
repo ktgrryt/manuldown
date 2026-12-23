@@ -13,6 +13,7 @@ import {
 import { MarkdownSourceBlock, markdownContentMatches, preserveMarkdownSource } from './MarkdownSource';
 import { EmphasisBoundarySerializer } from './Emphasis';
 import { protectMarkdownTocs } from './MarkdownToc';
+import { restoreTypedSpaces } from './TypedSpaces';
 import { isCalloutFormatChange, isCalloutTypeChange, parseCallout, serializeCallout } from './Callouts';
 import { formatTableHeaderComment, readTableHeaderConfigFromNode } from './TableHeaders';
 import {
@@ -1959,26 +1960,43 @@ export class MarkdownHtmlConverter {
             // Pre-process HTML to restore document-spelled link targets
             const sessionTrustedSources = this.getSessionTrustedSources(document, footnoteContext);
             html = this.restoreDocumentSpelledLinkTargets(html, documentText, sessionTrustedSources);
+            const originalDocument = new MarkdownDocument(document);
+            const readSource = () => {
+                const text = documentText.replace(/\r\n?/g, '\n');
+                if (this.sourceCache?.text !== text) {
+                    this.sourceCache = { text, html: originalDocument.toHtml() };
+                }
+                return this.sourceCache!;
+            };
+            // Callout and footnote bodies are part of the document's own HTML.
+            const spaceMarkers: string[] = [];
+            const spaceNamespace = this.createPlaceholderNamespace(html + documentText, 'SPACES');
+            if (footnoteContext.depth === 0 && !footnoteContext.calloutDepth && /\u00a0|&nbsp;/.test(html)) {
+                const mayHaveAuthoredSpaces = /\u00a0|&(?:nbsp|#160|#xa0);/i.test(documentText);
+                html = restoreTypedSpaces(html, mayHaveAuthoredSpaces ? readSource().html : '', count => {
+                    const marker = `${spaceNamespace}${count}END`;
+                    spaceMarkers.push(marker);
+                    return marker;
+                });
+            }
+            const trustedPlaceholders = [
+                ...(footnoteContext.trustedPlaceholders || []), ...protectedTocs.markers, ...new Set(spaceMarkers),
+            ];
             let preservedSource = { html, restore: (value: string) => value };
             if (footnoteContext.depth === 0 && footnoteContext.preserveSource !== false) {
-                const sourceText = documentText.replace(/\r\n?/g, '\n');
-                const originalDocument = new MarkdownDocument(document);
-                if (!this.sourceCache || this.sourceCache.text !== sourceText) {
-                    this.sourceCache = { text: sourceText, html: originalDocument.toHtml() };
-                }
-                const cache = this.sourceCache;
-                preservedSource = preserveMarkdownSource(html, sourceText, cache.html, () =>
+                const cache = readSource();
+                preservedSource = preserveMarkdownSource(html, cache.text, cache.html, () =>
                     cache.blocks ??= originalDocument.getSourceBlocks());
             }
             html = preservedSource.html;
             const protectedCallouts = this.protectEditableCallouts(html, document, {
                 ...footnoteContext,
                 sessionTrustedSources,
-                trustedPlaceholders: [...(footnoteContext.trustedPlaceholders || []), ...protectedTocs.markers],
+                trustedPlaceholders,
             });
             html = protectedCallouts.html;
             const protectedFootnotes = this.protectEditableFootnotes(html, document, footnoteContext.depth,
-                footnoteContext.trustedBodySource, [...(footnoteContext.trustedPlaceholders || []), ...protectedTocs.markers],
+                footnoteContext.trustedBodySource, trustedPlaceholders,
                 sessionTrustedSources, footnoteContext.calloutDepth);
             html = protectedFootnotes.html;
             const protectedInlineSyntax = this.protectInlineSyntaxBoundaries(html);
@@ -2499,7 +2517,8 @@ export class MarkdownHtmlConverter {
                 return protectedTocs.restore(emphasisSerializer.restore(protectedInlineSyntax.restore(restoredContent.replace(
                     new RegExp(`${this.escapeRegExp(zeroWidthNamespace)}(200b|2060|feff)END`, 'g'),
                     (_match, characterCode) => String.fromCharCode(parseInt(characterCode, 16))
-                ))));
+                ).replace(new RegExp(`${this.escapeRegExp(spaceNamespace)}(\\d+)END`, 'g'),
+                    (_match, count) => ' '.repeat(Number(count))))));
             };
             const restoredMarkdown = footnoteContext.depth === 0 && footnoteContext.preserveSource !== false
                 ? this.preserveLiteralSourceSpelling(markdown, document, restore)

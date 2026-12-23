@@ -3,6 +3,7 @@
 //   - typed text appears at the caret, and the caret follows it
 //   - no other text is lost, added, or moved
 //   - saving and opening the file again gives the same text and formatting
+//   - the file gets ordinary spaces, not the no-break spaces the browser uses
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { createWindow } = require('@mixmark-io/domino');
@@ -281,6 +282,7 @@ async function checkEdit(editor, source, plan, left, right) {
     await PLANS[plan]({ ...editor, expectText }, left, right);
     const html = await editor.savedHtml();
     const markdown = editor.save(html, source);
+    assert.doesNotMatch(markdown, /\u00a0/, `saves a no-break space: ${JSON.stringify(markdown)}`);
     const [reopened, saved] = [editor.render(markdown), html].map(describeFormatting);
     assert.deepEqual(reopened, saved,
         `opens differently after saving ${JSON.stringify(markdown)}: ${JSON.stringify(reopened)} instead of ${JSON.stringify(saved)}`);

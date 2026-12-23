@@ -36,6 +36,8 @@ function textDocument(text = '') {
 function toMarkdown(html) {
     return new MarkdownEditorProvider({}).htmlToMarkdown(html, textDocument());
 }
+// The browser writes U+00A0 for some typed spaces. The file gets ordinary ones.
+const withOrdinarySpaces = text => text.replace(/\u00a0/g, ' ');
 function reopen(html) {
     const markdown = toMarkdown(html);
     return domino.createWindow(new MarkdownDocument(textDocument(markdown)).toHtml()).document;
@@ -267,7 +269,7 @@ test('heading and quote shortcuts keep the rich inline content of their line', a
             assert.equal(result.range.startContainer, block.firstChild);
             assert.equal(result.range.startOffset, 0);
             assert.equal(toMarkdown(result.html),
-                `before\n\n${marker} ${text}**world** [link](./note.md) ![diagram](image.png)\n\nafter\n`);
+                `before\n\n${marker} ${withOrdinarySpaces(text)}**world** [link](./note.md) ![diagram](image.png)\n\nafter\n`);
         }
     }
 });
@@ -338,7 +340,7 @@ test('typing inline code preserves its literal content until a matching backtick
             assert.equal(result.target.lastChild.textContent, after);
             const reloaded = reopen(result.html);
             assert.equal(reloaded.querySelector('code').textContent, expected, syntax);
-            assert.equal(reloaded.querySelector(tableCell ? 'td' : 'p').textContent, before + expected + after);
+            assert.equal(reloaded.querySelector(tableCell ? 'td' : 'p').textContent, withOrdinarySpaces(before + expected + after));
         }
     }
 });
@@ -632,8 +634,8 @@ test('link and image shortcuts preserve quoted titles through Markdown saving', 
                 const reopened = domino.createWindow(marked.parse(saved)).document;
                 assert.equal(reopened.querySelector(tag).getAttribute(attribute), destination);
                 assert.equal(reopened.querySelector(tag).getAttribute('title'), title);
-                assert.ok(saved.startsWith(before));
-                assert.ok(saved.endsWith(after + '\n'));
+                assert.ok(saved.startsWith(withOrdinarySpaces(before)));
+                assert.ok(saved.endsWith(withOrdinarySpaces(after) + '\n'));
             }
         }
     }

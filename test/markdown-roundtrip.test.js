@@ -2042,3 +2042,55 @@ test('what the editor writes for empty tasks and line breaks opens the same way'
         assert.doesNotMatch(save(html), /\\/, html);
     }
 });
+
+test('spaces typed in the editor are saved as ordinary spaces, and authored no-break spaces stay', () => {
+    const provider = new MarkdownEditorProvider({});
+    const open = source => new MarkdownDocument(createTextDocument(source)).toHtml();
+    const save = (html, original = '') => provider.htmlToMarkdown(html, createTextDocument(original));
+    const N = '\u00a0';
+
+    // What Chromium leaves in the editor, and what was typed.
+    for (const [html, expected] of [
+        [`<p>aa${N}bb</p>`, 'aa bb\n'],
+        ['<p>aa&nbsp;bb</p>', 'aa bb\n'],
+        [`<p>aa${N}</p><p>${N}bb</p>`, 'aa\n\nbb\n'],
+        [`<p>aa.${N} bb</p>`, 'aa.  bb\n'],
+        [`<p>aa ${N} ${N}bb</p>`, 'aa    bb\n'],
+        [`<p>aa${N}<strong>bb</strong>${N}cc</p>`, 'aa **bb** cc\n'],
+        [`<p><strong>aa</strong>${N}<em>bb</em></p>`, '**aa** *bb*\n'],
+        [`<p>aa${N}<br>${N}bb</p>`, 'aa  \nbb\n'],
+        [`<p><code>a${N}b</code> <code>c${N}</code></p>`, '`a b` `c `\n'],
+        [`<ul><li>aa${N}</li><li>bb${N}<ul><li>${N}cc</li></ul></li></ul>`, '* aa\n* bb\n  * cc\n'],
+        [`<p>aa<br>${N} <img src="b.png" alt="b">${N}cc</p>`, 'aa  \n![b](b.png) cc\n'],
+        [`<h2>aa${N}bb${N}</h2>`, '## aa bb\n'],
+        [`<table><thead><tr><th>a${N}b</th></tr></thead><tbody><tr><td>c${N}</td></tr></tbody></table>`,
+            '| a b |\n| --- |\n| c |\n'],
+        // An indent has no other spelling, and four ordinary spaces would make code.
+        [`<p>${N} ${N} aa</p>`, `${N} ${N} aa\n`],
+        [`<pre><code>a${N}b</code></pre>`, `\`\`\`\na${N}b\n\`\`\`\n`],
+    ]) {
+        assert.equal(save(html), expected, JSON.stringify(html));
+    }
+
+    // The bodies of callouts and footnotes, including a run of spaces.
+    for (const source of ['> [!NOTE]\n> aa bb\n', 'x[^1]\n\n[^1]: aa bb\n']) {
+        assert.equal(save(open(source).replace('aa bb', `aa${N}cc. ${N}bb`), source), source.replace('aa bb', 'aa cc.  bb'));
+    }
+
+    // An edit elsewhere in the paragraph, and one that splits or joins it.
+    const authored = `10${N}km and 20${N}km\n\nother text\n`;
+    const html = open(authored);
+    assert.equal(save(html, authored), authored);
+    for (const [from, to, expected] of [
+        ['other text', `other${N}new text`, `10${N}km and 20${N}km\n\nother new text\n`],
+        ['and', `and${N}then`, `10${N}km and then 20${N}km\n\nother text\n`],
+        [`10${N}km`, `100${N}km`, `100${N}km and 20${N}km\n\nother text\n`],
+        [' and ', `${N}</p><p>and `, `10${N}km\n\nand 20${N}km\n\nother text\n`],
+        ['</p>\n<p>', '', `10${N}km and 20${N}kmother text\n`],
+    ]) {
+        assert.ok(html.includes(from), from);
+        assert.equal(save(html.replace(from, to), authored), expected);
+    }
+    // Typing next to a space must not change how the rest of the file is spelled.
+    assert.equal(save(open('a b\n\n* x\n').replace('a b', `a${N}b`), 'a b\n\n* x\n'), 'a b\n\n* x\n');
+});
