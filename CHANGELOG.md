@@ -8,6 +8,9 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [2.7.0] - 2026-12-25
 
+### Security
+- Update `es-toolkit` to address GHSA-mc5p-3gj7-h877 and rebuild the Mermaid bundle.
+
 ### Fixed
 - Keep the caret on the same text, and at the same height on screen, when the file changes outside the editor (format on save, Git, another editor or tool). It used to move to a different line, list item, or table cell when content was added or removed above it, and to the start of the document after choosing "Reload External Changes".
 - Fix Japanese and other IME input at the start of a block directly below a code block merging that block into the code and moving the caret there.
