@@ -2063,7 +2063,8 @@ test('leaving a quote enters a following code block as leaving a paragraph does'
 });
 
 function loadHRNavigation(fixture) {
-    const { navigateFromHR } = loadEditorFunctions(fixture, ['navigateFromHR', 'getContentBeside', ...CODE_BLOCK_NAVIGATION]);
+    const { navigateFromHR } = loadEditorFunctions(fixture, ['navigateFromHR', 'getContentBeside', ...CODE_BLOCK_NAVIGATION],
+        { enterReadOnlyBlockBeside: () => false });
     return (direction) => navigateFromHR(fixture.editor.querySelector('hr'), direction);
 }
 

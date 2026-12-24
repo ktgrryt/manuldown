@@ -16,6 +16,8 @@ export class OpaqueSourceManager {
         this.onChange = options.onChange || (() => {});
         this.moveToBlockGap = options.moveToBlockGap || (() => false);
         this.placeBesideBlock = options.placeBesideBlock || null;
+        this.keepSelected = options.keepSelected || (() => {});
+        this.removeSelected = options.removeSelected || (() => false);
         this.getCaretRect = options.getCaretRect || (range => range.getBoundingClientRect?.());
         this.isMac = !!options.isMac;
         this.initialized = false;
@@ -161,6 +163,7 @@ export class OpaqueSourceManager {
         range.selectNode(block);
         selection.removeAllRanges();
         selection.addRange(range);
+        this.keepSelected(block);
         this.syncSelection();
         return true;
     }
@@ -382,6 +385,11 @@ export class OpaqueSourceManager {
         return this.selectBlock(opaqueBlock);
     }
 
+    /** Enters the block from the one beside it. */
+    enter(block) {
+        return !!block?.matches(OPAQUE_BLOCK_SELECTOR) && this.selectBlock(block);
+    }
+
     exitBlock(block, direction) {
         const selection = this.window?.getSelection?.();
         if (!selection || !block || !this.editor.contains(block)) return false;
@@ -500,6 +508,11 @@ export class OpaqueSourceManager {
     removeBlock(block) {
         if (!block || !this.editor.contains(block)) return false;
         this.beforeChange();
+        if (this.removeSelected(block, this.window?.getSelection?.())) {
+            this.syncSelection();
+            this.onChange();
+            return true;
+        }
         const container = block.parentElement || this.editor;
         const prev = block.previousElementSibling;
         const next = block.nextElementSibling;

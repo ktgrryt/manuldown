@@ -1,3 +1,5 @@
+/* Chromium does not match :focus-visible after a Ctrl key such as Ctrl+N. For
+   that focus, modules/KeyboardFocus.js sets data-keyboard-focus on the root. */
 * {
     box-sizing: border-box;
     margin: 0;
@@ -279,10 +281,15 @@ body.toc-resizing {
 }
 
 .toolbar-overflow-item:hover,
-.toolbar-overflow-item:focus-visible,
 .toolbar-overflow-item[aria-expanded="true"] {
-    outline: none;
     background: var(--md-ui-hover);
+    color: var(--md-ui-foreground);
+}
+
+.toolbar-overflow-item:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
+    background: var(--md-ui-selected);
     color: var(--md-ui-foreground);
 }
 
@@ -334,7 +341,7 @@ body.toc-resizing {
     outline: none;
 }
 
-.toolbar-btn:focus-visible {
+.toolbar-btn:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     background-color: var(--vscode-list-hoverBackground);
     border-color: var(--vscode-focusBorder);
 }
@@ -349,11 +356,11 @@ body.toc-resizing {
 }
 
 .toolbar-btn.is-active:hover,
-.toolbar-btn.is-active:focus-visible,
+.toolbar-btn.is-active:is(:focus-visible, :where([data-keyboard-focus]) :focus),
 .toolbar-btn.is-active:disabled:hover,
 .toolbar-btn.is-active.is-disabled:hover,
-.toolbar-btn.is-active:disabled:focus-visible,
-.toolbar-btn.is-active.is-disabled:focus-visible {
+.toolbar-btn.is-active:disabled:is(:focus-visible, :where([data-keyboard-focus]) :focus),
+.toolbar-btn.is-active.is-disabled:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     background-color: var(--vscode-list-hoverBackground);
     border-color: var(--vscode-editorGroup-border);
 }
@@ -370,8 +377,8 @@ body.toc-resizing {
 .toolbar-btn.is-disabled:hover,
 .toolbar-btn:disabled:active,
 .toolbar-btn.is-disabled:active,
-.toolbar-btn:disabled:focus-visible,
-.toolbar-btn.is-disabled:focus-visible {
+.toolbar-btn:disabled:is(:focus-visible, :where([data-keyboard-focus]) :focus),
+.toolbar-btn.is-disabled:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     background-color: transparent;
     border-color: transparent;
 }
@@ -386,11 +393,11 @@ body.toc-resizing {
 }
 
 .toolbar-btn.is-current-heading:hover,
-.toolbar-btn.is-current-heading:focus-visible,
+.toolbar-btn.is-current-heading:is(:focus-visible, :where([data-keyboard-focus]) :focus),
 .toolbar-btn.is-current-heading:disabled:hover,
 .toolbar-btn.is-current-heading.is-disabled:hover,
-.toolbar-btn.is-current-heading:disabled:focus-visible,
-.toolbar-btn.is-current-heading.is-disabled:focus-visible {
+.toolbar-btn.is-current-heading:disabled:is(:focus-visible, :where([data-keyboard-focus]) :focus),
+.toolbar-btn.is-current-heading.is-disabled:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     background-color: var(--vscode-list-hoverBackground);
     border-color: var(--vscode-editorGroup-border);
 }
@@ -768,6 +775,13 @@ body[data-list-dash-style="true"] #editor ul ul ul {
     outline-offset: 2px;
 }
 
+/* Only keeps the block selected (CodeBlockGapManager.keepSelected). */
+#editor .md-block-whole-selected + p[data-mdw-code-gap="true"] {
+    position: absolute;
+    height: 0;
+    overflow: hidden;
+}
+
 #editor hr.md-block-whole-selected {
     border-top-color: var(--vscode-focusBorder, #007fd4);
     box-shadow: 0 -1px 0 0 var(--vscode-focusBorder, #007fd4);
@@ -867,7 +881,7 @@ body[data-list-dash-style="true"] #editor ul ul ul {
     opacity: 1;
 }
 
-#editor .mdw-toc-options-toggle:focus-visible {
+#editor .mdw-toc-options-toggle:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     background: var(--md-ui-selected);
     color: var(--md-ui-foreground);
     opacity: 1;
@@ -1088,7 +1102,7 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
     background: var(--md-ui-hover);
 }
 
-.md-table-header-toggle:focus-visible {
+.md-table-header-toggle:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     outline: 1px solid var(--vscode-focusBorder, #007fd4);
     outline-offset: -1px;
 }
@@ -1378,7 +1392,7 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
     color: var(--md-ui-foreground);
 }
 
-.md-image-cleanup-icon-btn:focus-visible {
+.md-image-cleanup-icon-btn:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: -1px;
 }
@@ -1388,7 +1402,7 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
 }
 
 .md-image-cleanup-item:hover .md-image-cleanup-open-btn,
-.md-image-cleanup-open-btn:focus-visible {
+.md-image-cleanup-open-btn:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     opacity: 1;
 }
 
@@ -1806,8 +1820,8 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
     pointer-events: none;
 }
 
-.code-block-preview-toggle:focus-visible,
-.code-block-icon-btn:focus-visible {
+.code-block-preview-toggle:is(:focus-visible, :where([data-keyboard-focus]) :focus),
+.code-block-icon-btn:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: -1px;
 }
@@ -1861,10 +1875,14 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
     cursor: pointer;
 }
 
-.code-block-export-btn:hover,
-.code-block-export-btn:focus-visible {
-    outline: none;
+.code-block-export-btn:hover {
     background: var(--md-ui-hover);
+}
+
+.code-block-export-btn:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
+    background: var(--md-ui-selected);
 }
 
 .code-block-export-description {
@@ -2034,7 +2052,7 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
     flex-direction: column;
 }
 
-.mermaid-viewer-viewport:focus-visible {
+.mermaid-viewer-viewport:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: -1px;
 }
@@ -2260,7 +2278,7 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
 }
 
 #editor .mdw-callout-title.nav-selected,
-#editor .mdw-callout-title:focus-visible {
+#editor .mdw-callout-title:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     background: var(--md-ui-selected);
     color: var(--md-ui-foreground);
     outline: 1px solid var(--vscode-focusBorder);
@@ -2307,14 +2325,14 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
 }
 
 #editor .mdw-callout-format-toggle:hover,
-#editor .mdw-callout-format-toggle:focus-visible,
+#editor .mdw-callout-format-toggle:is(:focus-visible, :where([data-keyboard-focus]) :focus),
 #editor .mdw-callout-format-toggle[aria-expanded="true"] {
     background: var(--md-ui-hover);
     color: var(--md-ui-foreground);
     opacity: 1;
 }
 
-#editor .mdw-callout-format-toggle:focus-visible {
+#editor .mdw-callout-format-toggle:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: -1px;
 }
@@ -2518,7 +2536,7 @@ body[data-toc-visible="true"] #toc-resizer {
 }
 
 #toc-resizer:hover::before,
-#toc-resizer:focus-visible::before,
+#toc-resizer:is(:focus-visible, :where([data-keyboard-focus]) :focus)::before,
 body.toc-resizing #toc-resizer::before {
     opacity: 1;
     background: var(--vscode-focusBorder, var(--vscode-textLink-foreground));
@@ -2605,7 +2623,7 @@ body.toc-resizing #toc-resizer::before {
     outline: none;
 }
 
-.side-panel-title-trigger:focus-visible {
+.side-panel-title-trigger:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: -1px;
 }
@@ -2845,7 +2863,7 @@ body.toc-resizing #toc-resizer::before {
 }
 
 #backlinks-filter-clear:hover,
-#backlinks-filter-clear:focus-visible {
+#backlinks-filter-clear:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     background: var(--md-ui-hover);
     color: var(--md-ui-foreground);
     outline: none;
@@ -2882,7 +2900,7 @@ body.toc-resizing #toc-resizer::before {
     padding: 4px 0 8px;
 }
 
-#backlinks-list:focus-visible {
+#backlinks-list:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: -1px;
 }
@@ -2937,7 +2955,7 @@ body.toc-resizing #toc-resizer::before {
     outline: none;
 }
 
-.backlinks-open-btn:focus-visible {
+.backlinks-open-btn:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: -1px;
     background: var(--md-ui-hover);
@@ -3026,7 +3044,7 @@ body.toc-resizing #toc-resizer::before {
 }
 
 .backlinks-card:hover .backlinks-match,
-.backlinks-card:focus-visible .backlinks-match {
+.backlinks-card:is(:focus-visible, :where([data-keyboard-focus]) :focus) .backlinks-match {
     color: var(--md-ui-foreground);
 }
 
@@ -3118,17 +3136,17 @@ body.toc-resizing #toc-resizer::before {
 }
 
 .transcript-button:focus,
-#transcript-entries:focus-visible {
+#transcript-entries:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: -1px;
 }
 
-.transcript-entry:has(:focus-visible),
+.transcript-entry:has(:is(:focus-visible, :where([data-keyboard-focus]) :focus)),
 .transcript-entry:has(input:focus) {
     outline: none;
 }
 
-.transcript-entry:has(:focus-visible)::after,
+.transcript-entry:has(:is(:focus-visible, :where([data-keyboard-focus]) :focus))::after,
 .transcript-entry:has(input:focus)::after {
     content: '';
     position: absolute;
@@ -3330,7 +3348,7 @@ body.toc-resizing #toc-resizer::before {
 }
 
 #transcript-history-filter-clear:hover,
-#transcript-history-filter-clear:focus-visible {
+#transcript-history-filter-clear:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     background: var(--md-ui-hover);
     color: var(--md-ui-foreground);
     outline: none;
@@ -3421,11 +3439,11 @@ body.toc-resizing #toc-resizer::before {
 }
 
 .transcript-history-row [data-history-action="open"]:hover,
-.transcript-history-row [data-history-action="open"]:focus-visible {
+.transcript-history-row [data-history-action="open"]:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     background: transparent;
 }
 
-.transcript-history-row [data-history-action="open"]:focus-visible {
+.transcript-history-row [data-history-action="open"]:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: -1px;
 }
@@ -3747,10 +3765,10 @@ body.toc-resizing #toc-resizer::before {
     transform: translateY(-0.04em) rotate(45deg);
 }
 
-#editor li > input[type="checkbox"]:focus-visible,
+#editor li > input[type="checkbox"]:is(:focus-visible, :where([data-keyboard-focus]) :focus),
 #editor li > input[type="checkbox"].cursor-on {
-    color: var(--vscode-editorCursor-foreground, var(--vscode-editor-foreground));
-    outline: none;
+    outline: 2px solid var(--vscode-focusBorder, currentColor);
+    outline-offset: 1px;
 }
 
 #editor li:has(> input[type="checkbox"].cursor-on) {
@@ -3933,9 +3951,9 @@ body.image-resizing * {
     color: var(--md-ui-foreground);
 }
 
-.link-popover-btn:focus-visible,
-.search-bar-btn:focus-visible,
-.md-table-dialog-btn:focus-visible {
+.link-popover-btn:is(:focus-visible, :where([data-keyboard-focus]) :focus),
+.search-bar-btn:is(:focus-visible, :where([data-keyboard-focus]) :focus),
+.md-table-dialog-btn:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     outline: 1px solid var(--vscode-focusBorder);
     outline-offset: -1px;
 }
@@ -3968,7 +3986,7 @@ body.image-resizing * {
 }
 
 .link-popover-btn.danger:hover,
-.link-popover-btn.danger:focus-visible {
+.link-popover-btn.danger:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     background: var(--vscode-inputValidation-errorBackground);
     color: var(--vscode-errorForeground);
 }
@@ -4465,7 +4483,8 @@ body.image-resizing * {
 
 /* High-contrast themes retain an explicit boundary for keyboard selection. */
 :is(body.vscode-high-contrast, body.vscode-high-contrast-light)
-:is(.toolbar-overflow-item:focus-visible, .code-block-export-btn:focus-visible,
+:is(.toolbar-overflow-item:is(:focus-visible, :where([data-keyboard-focus]) :focus),
+    .code-block-export-btn:is(:focus-visible, :where([data-keyboard-focus]) :focus),
     .language-suggestion-item.selected, .slash-command-item.selected,
     .link-popover-suggestion.active, .search-bar-toggle.active,
     .transcript-history-row.is-current) {

@@ -55,8 +55,8 @@ body.vscode-high-contrast-light {
     color: var(--md-ui-foreground);
 }
 
-.md-preview button:focus-visible,
-.md-preview .viewer-control:focus-visible {
+.md-preview button:is(:focus-visible, :where([data-keyboard-focus]) :focus),
+.md-preview .viewer-control:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
     outline: 1px solid var(--vscode-focusBorder, #007fd4);
     outline-offset: -1px;
 }

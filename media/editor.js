@@ -55,6 +55,8 @@ import {
     getMarkdownHeadingLinkSuggestions
 } from './modules/MarkdownHeadingSlug.js';
 import { InlineTocManager } from './modules/InlineTocManager.js';
+import { trackKeyboardFocus } from './modules/KeyboardFocus.js';
+import { getReadOnlyBlockBeside } from './modules/ReadOnlyBlocks.js';
 import {
     computeFrontMatterCtrlKEmptyLineDeletion,
     createFrontMatterBlock,
@@ -1910,8 +1912,8 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             footnoteManager.moveAcrossReference(selection, direction) ||
             mathManager.moveAcrossFormula(selection, direction)
     });
-    const verticalCaretGuard = new VerticalCaretGuard(editor, cursorManager);
-    const horizontalCaretGuard = new HorizontalCaretGuard(editor, cursorManager);
+    const verticalCaretGuard = new VerticalCaretGuard(editor, cursorManager, enterReadOnlyBlock);
+    const horizontalCaretGuard = new HorizontalCaretGuard(editor, cursorManager, enterReadOnlyBlock);
     const listManager = new ListManager(editor, domUtils, { deferCaretPlacement });
     const markdownConverter = new MarkdownConverter(editor, domUtils, {
         applyImageSourcePolicy,
@@ -2095,6 +2097,11 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         shouldSuppressKeydownNav: (direction) => shouldSuppressKeydownNav(direction),
         recordCtrlNavHandled: (direction, fromCommand) => recordCtrlNavHandled(direction, fromCommand),
         getCaretRect: range => cursorManager._getCaretRect(range),
+        moveToBlockGap: (block, direction, selection, allowLabelSelection) =>
+            codeBlockGapManager.moveToGap(block, direction, selection, allowLabelSelection),
+        placeBesideBlock,
+        keepSelected: block => codeBlockGapManager.keepSelected(block),
+        removeSelected: (block, selection) => codeBlockGapManager.removeSelected(block, selection),
         beforeChange: () => { typingUndoGroup.break(); stateManager.saveState(); },
         onChange: () => { notifyChange(); stateManager.commitStateAfterChange(); },
         onNavigate: (href) => {
@@ -2135,48 +2142,12 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         onChange: () => { notifyChange(); stateManager.commitStateAfterChange(); },
         moveToBlockGap: (block, direction, selection, allowLabelSelection) =>
             codeBlockGapManager.moveToGap(block, direction, selection, allowLabelSelection),
-        placeBesideBlock: (block, direction, selection) => {
-            const before = direction === 'up' || direction === 'backward';
-            let sibling = before ? getPreviousElementSibling(block) : getNextElementSibling(block);
-            if (!sibling) return false;
-            if (sibling.matches('[data-mdw-callout="true"]') || sibling.querySelector('[data-mdw-callout="true"]')) {
-                sibling = cursorManager._getCalloutBoundaryBlock(sibling, before ? 'up' : 'down');
-            }
-            if (sibling.tagName === 'HR') {
-                const range = document.createRange();
-                range.selectNode(sibling);
-                selection.removeAllRanges();
-                selection.addRange(range);
-                return true;
-            }
-            focusEditorWithoutScroll();
-            if (before) {
-                if (sibling.tagName === 'PRE' && moveCursorToCodeBlockLastContentLineEnd(sibling, selection)) {
-                    return true;
-                }
-                const placed = direction === 'up'
-                    ? cursorManager.placeCursorAtLastVisualLineStart(sibling, selection)
-                    : !sibling.classList.contains('md-table-wrapper') &&
-                        cursorManager.placeCursorAtBlockEnd(sibling, selection);
-                if (placed) return true;
-                return placeCursorAtElementBoundary(sibling, direction === 'up' ? 'start' : 'end');
-            }
-            if (sibling.tagName === 'PRE' && enterCodeBlockFromAbove(sibling, selection, direction)) {
-                return true;
-            }
-            if (sibling.tagName === 'P' && placeCaretInEmptyParagraph(sibling, selection)) {
-                return true;
-            }
-            if (cursorManager.placeCursorAtLeadingImageLine(sibling, selection)) {
-                return true;
-            }
-            if (cursorManager._placeCursorBeforeLeadingInlineCode(sibling, selection)) {
-                return true;
-            }
-            return placeCursorAtElementBoundary(sibling, 'start');
-        }
+        placeBesideBlock,
+        keepSelected: block => codeBlockGapManager.keepSelected(block),
+        removeSelected: (block, selection) => codeBlockGapManager.removeSelected(block, selection)
     });
     const tableManager = new TableManager(editor, domUtils, stateManager, {
+        enterReadOnlyBlockBeside,
         placeCaretBeforeInlineCode: (code, selection) =>
             cursorManager._placeCursorBeforeInlineCodeElement(code, selection),
         placeCaretAtBlockLastLineStart: (block, selection) =>
@@ -14824,10 +14795,65 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         return !!code && cursorManager.setCodeBlockCursorOffset(code, selection, 0);
     }
 
+    /** Puts the caret in the block next to one that is left as a whole, as a move from a paragraph does. */
+    function placeBesideBlock(block, direction, selection) {
+        const before = direction === 'up' || direction === 'left' || direction === 'backward';
+        let sibling = before ? getPreviousElementSibling(block) : getNextElementSibling(block);
+        if (!sibling) return false;
+        if (sibling.matches('[data-mdw-callout="true"]') || sibling.querySelector('[data-mdw-callout="true"]')) {
+            sibling = cursorManager._getCalloutBoundaryBlock(sibling, before ? 'up' : 'down');
+        }
+        if (sibling.tagName === 'HR') {
+            const range = document.createRange();
+            range.selectNode(sibling);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            return true;
+        }
+        focusEditorWithoutScroll();
+        if (before) {
+            if (sibling.tagName === 'PRE' && moveCursorToCodeBlockLastContentLineEnd(sibling, selection)) {
+                return true;
+            }
+            const placed = direction === 'up'
+                ? cursorManager.placeCursorAtLastVisualLineStart(sibling, selection)
+                : !sibling.classList.contains('md-table-wrapper') &&
+                    cursorManager.placeCursorAtBlockEnd(sibling, selection);
+            if (placed) return true;
+            return placeCursorAtElementBoundary(sibling, direction === 'up' ? 'start' : 'end');
+        }
+        if (sibling.tagName === 'PRE' && enterCodeBlockFromAbove(sibling, selection, direction)) {
+            return true;
+        }
+        if (direction === 'down' && sibling.classList.contains('md-table-wrapper')) {
+            return placeCursorAtElementBoundary(sibling.querySelector('th, td') || sibling, 'start');
+        }
+        if (sibling.tagName === 'P' && placeCaretInEmptyParagraph(sibling, selection)) {
+            return true;
+        }
+        if (cursorManager.placeCursorAtLeadingImageLine(sibling, selection)) {
+            return true;
+        }
+        if (cursorManager._placeCursorBeforeLeadingInlineCode(sibling, selection)) {
+            return true;
+        }
+        return placeCursorAtElementBoundary(sibling, 'start');
+    }
+
+    function enterReadOnlyBlock(block, direction) {
+        return inlineTocManager.enter(block, direction) || opaqueSourceManager.enter(block);
+    }
+
+    function enterReadOnlyBlockBeside(node, direction) {
+        const block = getReadOnlyBlockBeside(node, direction === 'up' || direction === 'left');
+        return !!block && enterReadOnlyBlock(block, direction);
+    }
+
     // 水平線から指定方向にカーソルを移動
     function navigateFromHR(hr, direction) {
         const selection = window.getSelection();
         if (!selection) return false;
+        if (enterReadOnlyBlockBeside(hr, direction)) return true;
         const newRange = document.createRange();
 
         if (direction === 'up' || direction === 'left') {
@@ -17686,6 +17712,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
 
     function setupEditor() {
         setupImageRemovalSyncObserver();
+        trackKeyboardFocus(document);
 
         document.addEventListener('focusin', () => syncMarkdownCopyFocus(), true);
         document.addEventListener('focusout', () => syncMarkdownCopyFocus(false), true);

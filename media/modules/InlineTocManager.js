@@ -26,6 +26,10 @@ export class InlineTocManager {
         this.beforeChange = options.beforeChange || (() => {});
         this.onChange = options.onChange || (() => {});
         this.onNavigate = options.onNavigate || null;
+        this.moveToBlockGap = options.moveToBlockGap || (() => false);
+        this.placeBesideBlock = options.placeBesideBlock || (() => false);
+        this.keepSelected = options.keepSelected || (() => {});
+        this.removeSelected = options.removeSelected || (() => false);
         this.isComposing = options.isComposing || (() => false);
         this.getCaretRect = options.getCaretRect || (range => range.getBoundingClientRect?.());
         this.isMac = !!options.isMac;
@@ -150,18 +154,18 @@ export class InlineTocManager {
             const block = this.getBlock(button);
             if (!block) return false;
             if (direction === 'up' || direction === 'left') {
-                this.placeBeside(block, true);
+                this.placeBeside(block, direction);
             } else if (direction === 'down' || direction === 'right') {
-                if (!this.focusItem(block, 0)) this.placeBeside(block, false);
+                if (!this.focusItem(block, 0)) this.placeBeside(block, direction);
             }
             return true;
         }
         const item = this.getFocusedItem();
         if (item) {
             if (direction === 'up' || direction === 'left') {
-                this.moveItem(item, -1);
+                this.moveItem(item, -1, direction);
             } else if (direction === 'down' || direction === 'right') {
-                this.moveItem(item, 1);
+                this.moveItem(item, 1, direction);
             }
             return true;
         }
@@ -182,8 +186,8 @@ export class InlineTocManager {
                 return true;
             }
             const moved = (nav.navDirection === 'up' || nav.navDirection === 'left')
-                ? this.placeBeside(block, true)
-                : (this.focusItem(block, 0) || this.placeBeside(block, false));
+                ? this.placeBeside(block, nav.navDirection)
+                : (this.focusItem(block, 0) || this.placeBeside(block, nav.navDirection));
             if (moved) {
                 event.preventDefault();
                 if (nav.isCtrlNav) this.recordCtrlNavHandled?.(nav.navDirection, false);
@@ -200,8 +204,8 @@ export class InlineTocManager {
             handled = this.select(block);
         } else if (event.key === 'Tab' && !event.ctrlKey) {
             handled = event.shiftKey
-                ? this.placeBeside(block, true)
-                : (this.focusItem(block, 0) || this.placeBeside(block, false));
+                ? this.placeBeside(block, 'left')
+                : (this.focusItem(block, 0) || this.placeBeside(block, 'right'));
         } else if (event.key === 'Home' && !event.ctrlKey) {
             handled = this.focusOptionsButton(block);
         } else if (event.key === 'End' && !event.ctrlKey) {
@@ -301,7 +305,7 @@ export class InlineTocManager {
                 event.preventDefault(); event.stopPropagation();
                 this.closeLevelPicker(false);
                 if (event.shiftKey) this.focusOptionsButton(block);
-                else if (!this.focusItem(block, 0)) this.placeBeside(block, false);
+                else if (!this.focusItem(block, 0)) this.placeBeside(block, 'right');
             }
         });
         this.document.body.appendChild(picker);
@@ -396,12 +400,12 @@ export class InlineTocManager {
         return true;
     }
 
-    moveItem(item, step) {
+    moveItem(item, step, direction = step < 0 ? 'left' : 'right') {
         const block = this.getBlock(item);
         const items = Array.from(block.querySelectorAll('a[href]'));
         const index = items.indexOf(item) + step;
         if (index < 0) return this.focusOptionsButton(block);
-        if (index >= items.length) return this.placeBeside(block, false);
+        if (index >= items.length) return this.placeBeside(block, direction);
         return this.focusItem(block, index);
     }
 
@@ -667,11 +671,13 @@ export class InlineTocManager {
         range.selectNode(block);
         selection.removeAllRanges();
         selection.addRange(range);
+        this.keepSelected(block);
         this.syncSelection();
         return true;
     }
 
-    getAdjacentBlock(range, direction) {
+    /** Deleting at the edge of a list item changes the item, but the caret can move on from there. */
+    getAdjacentBlock(range, direction, { leavesListItem = false } = {}) {
         if (!range?.collapsed || !this.editor.contains(range.startContainer)) return null;
         const inside = this.getBlock(range.startContainer);
         if (inside) return inside;
@@ -688,7 +694,8 @@ export class InlineTocManager {
         }
         while (container && this.editor.contains(container)) {
             if (!candidate) {
-                if (container === this.editor || /^(?:LI|TD|TH|PRE|CODE)$/.test(container.tagName || '')) return null;
+                if (container === this.editor || /^(?:TD|TH|PRE|CODE)$/.test(container.tagName || '') ||
+                    (container.tagName === 'LI' && !leavesListItem)) return null;
                 candidate = backward ? container.previousSibling : container.nextSibling;
                 container = container.parentNode;
                 continue;
@@ -802,15 +809,27 @@ export class InlineTocManager {
         if (after?.collapsed && (after.startContainer === block || block.contains(after.startContainer))) return true;
         // Read-only blocks can be skipped by native navigation too. If the
         // browser crosses the boundary, stop on the TOC rather than past it.
-        return direction === 'backward'
-            ? (this.focusItem(toc, Number.MAX_SAFE_INTEGER) || this.focusOptionsButton(toc))
-            : this.focusOptionsButton(toc);
+        return this.enter(toc, direction === 'backward' ? 'up' : 'down');
     }
 
-    placeBeside(block, before) {
+    /** Enters the table of contents from the block beside it. */
+    enter(block, direction) {
+        if (!block?.matches(TOC_SELECTOR)) return false;
+        if (direction === 'left' || direction === 'right') return this.select(block);
+        return (direction === 'up' && this.focusItem(block, Number.MAX_SAFE_INTEGER)) || this.focusOptionsButton(block);
+    }
+
+    /** Leaves the table of contents. Between two blocks without a line of their own the caret would not be visible. */
+    placeBeside(block, direction) {
         const selection = this.window.getSelection?.();
         if (!selection) return false;
+        const before = direction === 'up' || direction === 'left';
         this.editor.focus?.({ preventScroll: true });
+        if (this.moveToBlockGap(block, before ? 'up' : 'down', selection, true) ||
+            this.placeBesideBlock(block, direction, selection)) {
+            this.syncSelection();
+            return true;
+        }
         const range = this.document.createRange();
         const sibling = before ? block.previousElementSibling : block.nextElementSibling;
         if (sibling && /^(?:P|H[1-6])$/.test(sibling.tagName) &&
@@ -834,16 +853,16 @@ export class InlineTocManager {
             const block = this.getBlock(button);
             if (!block) return false;
             return direction === 'backward'
-                ? this.placeBeside(block, true)
-                : (this.focusItem(block, 0) || this.placeBeside(block, false));
+                ? this.placeBeside(block, 'left')
+                : (this.focusItem(block, 0) || this.placeBeside(block, 'right'));
         }
         if (selection?.rangeCount !== 1) return false;
         const item = this.getFocusedItem();
         if (item) return this.moveItem(item, direction === 'backward' ? -1 : 1);
         const range = selection.getRangeAt(0);
         const selected = this.getSelectedBlock(range);
-        if (selected) return this.placeBeside(selected, direction === 'backward');
-        const adjacent = this.getAdjacentBlock(range, direction);
+        if (selected) return this.placeBeside(selected, direction === 'backward' ? 'left' : 'right');
+        const adjacent = this.getAdjacentBlock(range, direction, { leavesListItem: true });
         return adjacent ? this.select(adjacent) : false;
     }
 
@@ -851,6 +870,11 @@ export class InlineTocManager {
         if (!this.editor.contains(block)) return false;
         if (this.pickerBlock === block) this.closeLevelPicker(false);
         this.beforeChange();
+        if (this.removeSelected(block, this.window.getSelection?.())) {
+            this.syncSelection();
+            this.onChange();
+            return true;
+        }
         const range = this.document.createRange();
         range.setStartBefore(block);
         range.collapse(true);
@@ -872,14 +896,14 @@ export class InlineTocManager {
     insertParagraphAfter(block) {
         let paragraph = block.nextElementSibling;
         let changed = false;
-        if (!paragraph || paragraph.tagName !== 'P') {
+        if (!paragraph || paragraph.tagName !== 'P' || paragraph.getAttribute('data-mdw-code-gap') === 'true') {
             this.beforeChange();
             paragraph = this.document.createElement('p');
             paragraph.appendChild(this.document.createElement('br'));
             block.parentNode.insertBefore(paragraph, block.nextSibling);
             changed = true;
         }
-        const handled = this.placeBeside(block, false);
+        const handled = this.placeBeside(block, 'right');
         if (changed) this.onChange();
         return handled;
     }
@@ -899,7 +923,11 @@ export class InlineTocManager {
                 (control && ['b', 'p'].includes(key));
             const forward = (!event.ctrlKey && ['ArrowRight', 'ArrowDown'].includes(event.key)) ||
                 (control && ['f', 'n'].includes(key));
-            if (!event.shiftKey && (backward || forward)) handled = this.moveItem(focusedItem, backward ? -1 : 1);
+            const isVertical = ['ArrowUp', 'ArrowDown'].includes(event.key) || (control && ['p', 'n'].includes(key));
+            if (!event.shiftKey && (backward || forward)) {
+                handled = this.moveItem(focusedItem, backward ? -1 : 1,
+                    isVertical ? (backward ? 'up' : 'down') : (backward ? 'left' : 'right'));
+            }
             else if (event.key === 'Tab' && !event.ctrlKey) handled = this.moveItem(focusedItem, event.shiftKey ? -1 : 1);
             else if (event.key === 'Enter' && !event.ctrlKey) handled = this.activateItem(focusedItem);
             else if (event.key === 'Home' || event.key === 'End') {
@@ -937,11 +965,7 @@ export class InlineTocManager {
             const adjacent = this.getVerticalAdjacentBlock(this.getRange(), direction, (block, toc) => {
                 handled = this.moveWithinNeighboringBlock(block, toc, direction);
             });
-            if (adjacent) {
-                handled = backward
-                    ? (this.focusItem(adjacent, Number.MAX_SAFE_INTEGER) || this.focusOptionsButton(adjacent))
-                    : this.focusOptionsButton(adjacent);
-            }
+            if (adjacent) handled = this.enter(adjacent, backward ? 'up' : 'down');
         }
         else if (!event.ctrlKey || (control && key === 'h')) {
             const deletion = event.key === 'Backspace' || (control && key === 'h') ? 'backward'

@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { calloutDialects, fencedDescriptor, gitbookCloser, matchesFencedCloser, mystHasOptions, resolveCalloutService, supportsFencedType } from '../../src/editor/CalloutFormats';
+import { getReadOnlyBlockBeside } from './ReadOnlyBlocks.js';
 export { resolveCalloutService };
 
 // Loaded callouts use the host Markdown parser. These deliberately narrower
@@ -857,7 +858,8 @@ export class CalloutManager {
             // An empty line below a callout belongs to the outer document. Enter
             // the callout's last body line before code/table navigation treats it
             // as an empty line above the next block.
-            if (!vertical || !this.cursorManager?._isEffectivelyEmptyBlock(current)) return false;
+            if (!vertical || !this.cursorManager?._isEffectivelyEmptyBlock(current) ||
+                getReadOnlyBlockBeside(current, true)) return false;
             const previous = this.getBoundaryCallout(this.navigableSibling(current.previousSibling, true), true);
             return !!previous && this.moveToBlockBoundary(previous, selection, 'up');
         }
@@ -873,6 +875,7 @@ export class CalloutManager {
             if (current.matches('[data-mdw-callout="true"]') && this.moveToBlockGap?.(current, 'down', selection)) {
                 this.refresh(); return true;
             }
+            if (getReadOnlyBlockBeside(current, false)) return false;
             const next = this.navigableSibling(current.nextSibling);
             if (next) {
                 const incoming = this.getBoundaryCallout(next);

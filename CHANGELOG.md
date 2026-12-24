@@ -18,6 +18,12 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - Fix a stray backslash left at the end of a paragraph after splitting it at a line break written as `\`.
 - Fix the caret jumping to the end of the paragraph after deleting the space that follows an image.
 - Fix ArrowDown at the start of a line skipping the whole table below it.
+- Show where the caret is in places that had no visible sign of it:
+  - The "…" button of a table of contents or a callout, the buttons of a code block, and the items of menus and side panels had no frame when they were reached with Ctrl+N, Ctrl+P, Ctrl+F, or Ctrl+B after a mouse click.
+  - The checkbox of a task has a frame while the caret is on it. Only its color changed, which many themes did not show. The selected item of the export and "More tools" menus is easier to see, too.
+  - Below or above a table of contents, the caret could stay between two blocks, where it is not drawn.
+- Fix the arrow keys around a table of contents or an HTML block. They skipped the block next to it or jumped to an earlier line, and could not get past a table of contents with a code block, a formula, or HTML below it. Rules, tables, lists, and callouts passed over the block beside them.
+- Fix the caret jumping to the start of the document at the next key or mouse movement when an HTML block or a table of contents between two such blocks was selected. Typed text went to the start of the document.
 - Save the spaces typed in the editor as ordinary spaces. Many edits, such as Enter next to a space or deleting a word, used to write an invisible no-break space (U+00A0) to the file, which broke searches and showed up in diffs. No-break spaces the file already has are kept, and so is an indent of two or more spaces typed at the start of a line, which Markdown cannot store as ordinary spaces.
 - Make a task when `[ ] ` or `[x] ` is typed at the start of a list item, so typing `- [ ] task` works. It used to be saved as the text `\[ \]`.
 - Fix ArrowDown and ArrowUp skipping footnotes that are written between other blocks, and stopping at a footnote's number instead of its text.

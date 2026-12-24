@@ -8,7 +8,8 @@ export class CodeBlockGapManager {
     isBoundaryBlock(node) {
         return node?.nodeType === Node.ELEMENT_NODE && (
             (node.tagName === 'PRE' && !!node.querySelector('code')) ||
-            node.getAttribute('data-mdw-callout') === 'true'
+            node.getAttribute('data-mdw-callout') === 'true' ||
+            node.getAttribute('data-mdw-toc') === 'true'
         );
     }
 
@@ -98,6 +99,7 @@ export class CodeBlockGapManager {
         if (direction === 'up' && this.isFrontMatterBlock(block)) {
             return false;
         }
+        if (!selection.isCollapsed) this.getGapAfter(block)?.remove();
         const adjacent = this.adjacentNode(block, direction);
         if (adjacent && adjacent.nodeType === Node.ELEMENT_NODE &&
             adjacent.getAttribute('data-mdw-code-gap') === 'true' && this.isEmpty(adjacent)) {
@@ -122,11 +124,49 @@ export class CodeBlockGapManager {
             if (anchor.parentElement !== this.editor) return false;
         }
 
+        const paragraph = this.createGap();
+        anchor.parentElement.insertBefore(paragraph, direction === 'up' ? anchor : anchor.nextSibling);
+        return this.placeCaret(paragraph, selection);
+    }
+
+    createGap() {
         const paragraph = document.createElement('p');
         paragraph.setAttribute('data-mdw-code-gap', 'true');
         paragraph.textContent = '\u200B';
         paragraph.firstChild.mdwCaretAnchor = { character: '\u200B', text: '\u200B', offset: 0 };
-        anchor.parentElement.insertBefore(paragraph, direction === 'up' ? anchor : anchor.nextSibling);
+        return paragraph;
+    }
+
+    /**
+     * Chromium drops the selection of a read-only block that has no text beside
+     * it, and at the next input puts the caret at the start of the document. An
+     * empty line, which the styles hide while the block is selected, prevents it.
+     */
+    keepSelected(block) {
+        const isText = node => !!node && (node.nodeType === Node.TEXT_NODE ||
+            (/^(?:P|H[1-6]|UL|OL|BLOCKQUOTE)$/.test(node.tagName) && node.getAttribute('contenteditable') !== 'false'));
+        const previous = this.adjacentNode(block, 'up');
+        // The empty line above is removed when the caret has left it.
+        const isAfterText = isText(previous) && previous.getAttribute?.('data-mdw-code-gap') !== 'true';
+        if (isAfterText || isText(this.adjacentNode(block, 'down'))) return;
+        block.parentElement.insertBefore(this.createGap(), block.nextSibling);
+    }
+
+    getGapAfter(block) {
+        const next = this.adjacentNode(block, 'down');
+        return next?.nodeType === Node.ELEMENT_NODE && next.getAttribute('data-mdw-code-gap') === 'true' &&
+            this.isEmpty(next) ? next : null;
+    }
+
+    /** Deletes a block that has no text beside it, and leaves the caret in the empty line that kept it selected. */
+    removeSelected(block, selection) {
+        const paragraph = this.getGapAfter(block);
+        if (!paragraph || !selection) return false;
+        block.remove();
+        if (!this.adjacentNode(paragraph, 'up') && !this.adjacentNode(paragraph, 'down')) {
+            paragraph.removeAttribute('data-mdw-code-gap');
+            paragraph.innerHTML = '<br>';
+        }
         return this.placeCaret(paragraph, selection);
     }
 
@@ -159,6 +199,8 @@ export class CodeBlockGapManager {
     reconcile(selection, composing = false) {
         if (composing) return;
         const range = selection && selection.rangeCount ? selection.getRangeAt(0) : null;
+        const selected = range && range.startContainer === range.endContainer &&
+            range.endOffset === range.startOffset + 1 ? range.startContainer.childNodes[range.startOffset] : null;
         this.editor.querySelectorAll('[data-mdw-code-gap="true"]').forEach(paragraph => {
             if (!this.isEmpty(paragraph)) {
                 paragraph.removeAttribute('data-mdw-code-gap');
@@ -167,7 +209,9 @@ export class CodeBlockGapManager {
             const containsCaret = range && (
                 paragraph.contains(range.startContainer) || paragraph.contains(range.endContainer)
             );
-            if (!containsCaret) paragraph.remove();
+            const followsSelectedBlock = selected?.getAttribute?.('contenteditable') === 'false' &&
+                this.adjacentNode(paragraph, 'up') === selected;
+            if (!containsCaret && !followsSelectedBlock) paragraph.remove();
         });
     }
 }

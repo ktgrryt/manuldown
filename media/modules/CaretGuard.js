@@ -1,4 +1,6 @@
 // @ts-nocheck
+import { READ_ONLY_BLOCK_SELECTOR } from './ReadOnlyBlocks.js';
+
 /**
  * Checks each move of the caret to the line above or below, or by a character.
  *
@@ -10,14 +12,19 @@
 const NOT_TEXT = '.code-block-toolbar, [data-exclude-from-markdown="true"], .mdw-callout-title';
 
 const LINE_BLOCKS = 'p, li, h1, h2, h3, h4, h5, h6, td, th, pre';
-const OBJECTS = 'img, hr';
+const OBJECTS = `img, hr, ${READ_ONLY_BLOCK_SELECTOR}`;
 
 const centerOf = rect => (rect.top + rect.bottom) / 2;
 
 class CaretGuard {
-    constructor(editor, cursorManager) {
+    constructor(editor, cursorManager, enterReadOnlyBlock) {
         this.editor = editor;
         this.cursorManager = cursorManager;
+        this.enterReadOnlyBlock = enterReadOnlyBlock;
+    }
+
+    _isReadOnlyBlock(node) {
+        return node.nodeType === Node.ELEMENT_NODE && node.matches(READ_ONLY_BLOCK_SELECTOR);
     }
 
     _elementOf(node) {
@@ -88,7 +95,7 @@ export class VerticalCaretGuard extends CaretGuard {
             const isBehindLine = !!line && !pre.contains(line.node) && !!(pre.compareDocumentPosition(line.node) &
                 (before.direction === 'up' ? Node.DOCUMENT_POSITION_FOLLOWING : Node.DOCUMENT_POSITION_PRECEDING));
             if (!line || (pre !== before.node && !isBehindLine)) return false;
-            return this._place(selection, line, before.rect.left);
+            return this._place(selection, line, before);
         }
         if (!this.editor.contains(node)) return false;
         const isBesideTable = !!this._elementOf(node).closest('[data-table-edge]');
@@ -111,14 +118,15 @@ export class VerticalCaretGuard extends CaretGuard {
         const isPastLine = sign * (centerOf(rect) - centerOf(line.rect)) > (line.rect.bottom - line.rect.top) / 2 + 2 &&
             !this._isInSameRow(node, line.node);
         if (!isStuck && !isWrongWay && !isPastLine && !isBesideTable) return false;
-        return this._place(selection, line, before.rect.left);
+        return this._place(selection, line, before);
     }
 
-    _place(selection, line, x) {
+    _place(selection, line, { direction, rect: { left: x } }) {
         if (line.node.nodeName === 'HR') {
             this._select(selection, line.node);
             return true;
         }
+        if (this._isReadOnlyBlock(line.node)) return this.enterReadOnlyBlock(line.node, direction);
         const target = this._findPosition(line, x);
         if (target) selection.collapse(target.node, target.offset);
         return !!target;
@@ -146,7 +154,7 @@ export class VerticalCaretGuard extends CaretGuard {
 
     /** The lines of a text, or of a rule, an image, or a line break that has a line for itself. */
     _getLines(node) {
-        if (node.nodeName === 'HR') return [node.getBoundingClientRect()];
+        if (node.nodeName === 'HR' || this._isReadOnlyBlock(node)) return [node.getBoundingClientRect()];
         if (node.nodeName === 'IMG') {
             const block = node.closest(LINE_BLOCKS);
             const isAlone = !!block && !block.closest('table') && !/[^\s\u200B\u2060\uFEFF]/.test(block.textContent);
@@ -315,10 +323,7 @@ export class HorizontalCaretGuard extends CaretGuard {
     /** The first text, object, or empty line in the next block, if the caret is at the edge of its own. */
     _findNextLine({ direction, node, offset, block }) {
         const step = direction === 'right' ? 'nextNode' : 'previousNode';
-        const walker = document.createTreeWalker(this.editor, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, current =>
-            current.nodeType === Node.TEXT_NODE || current.nodeName === 'BR' || current.matches(OBJECTS) ? NodeFilter.FILTER_ACCEPT
-                : current.getAttribute('contenteditable') === 'false' && !current.querySelector('[contenteditable="true"]') ||
-                    current.matches(NOT_TEXT) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP);
+        const walker = this._createWalker();
         const range = document.createRange();
         const isBeyond = (current) => {
             range.selectNode(current);
@@ -355,6 +360,8 @@ export class HorizontalCaretGuard extends CaretGuard {
     _place(selection, line, isForward) {
         if (line.nodeName === 'HR') {
             this._select(selection, line);
+        } else if (this._isReadOnlyBlock(line)) {
+            this.enterReadOnlyBlock(line, isForward ? 'right' : 'left');
         } else if (line.nodeType === Node.TEXT_NODE) {
             const text = line.data;
             const isInCode = !!line.parentElement.closest('pre');

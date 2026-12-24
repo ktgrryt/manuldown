@@ -33,6 +33,7 @@ export class TableManager {
         this.placeCaretAtLeadingImageLine = options.placeCaretAtLeadingImageLine || null;
         // (wrapper, selection, direction) => boolean. Leave a table at a callout boundary.
         this.moveVerticallyFromTable = options.moveVerticallyFromTable || null;
+        this.enterReadOnlyBlockBeside = options.enterReadOnlyBlockBeside || null;
         // (event, { anchorCell, direction, wholeCell, startX, startY }) => boolean.
         // Hand a cell drag to the editor when it reaches text outside the table.
         this.extendSelectionOutsideTable = options.extendSelectionOutsideTable || null;
@@ -4305,6 +4306,7 @@ export class TableManager {
     _moveCursorBeforeWrapper(wrapper, placeAtStart = false) {
         const selection = window.getSelection();
         if (!selection) return;
+        if (this.enterReadOnlyBlockBeside?.(wrapper, placeAtStart ? 'up' : 'left')) return;
         if (placeAtStart && this.moveVerticallyFromTable?.(wrapper, selection, 'up')) return;
         const prev = this._getPrevNavigableSiblingNode(wrapper);
         const range = document.createRange();
@@ -4350,6 +4352,7 @@ export class TableManager {
     _moveCursorAfterWrapper(wrapper, direction = 'right') {
         const selection = window.getSelection();
         if (!selection) return;
+        if (this.enterReadOnlyBlockBeside?.(wrapper, direction)) return;
         if (direction === 'down' && this.moveVerticallyFromTable?.(wrapper, selection, 'down')) return;
         const next = this._getNextNavigableSiblingNode(wrapper);
         const range = document.createRange();
