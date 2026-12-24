@@ -11,8 +11,10 @@ const KEYS = {
     ArrowRight: { virtualKey: 39, command: 'moveRight' },
 };
 const MODIFIERS = { Alt: 1, Control: 2, Meta: 4, Shift: 8 };
-// What macOS makes of a shortcut. The browser does not know these by itself.
+// What macOS makes of a shortcut. The browser does not know these by itself,
+// except for those with Alt, which it only knows on a Mac.
 const SHORTCUTS = {
+    'Alt+Backspace': 'deleteWordBackward', 'Alt+Delete': 'deleteWordForward',
     'Meta+Backspace': 'deleteToBeginningOfLine', 'Meta+Delete': 'deleteToEndOfLine',
     'Meta+ArrowLeft': 'moveToBeginningOfLine', 'Meta+ArrowRight': 'moveToEndOfLine',
     'Meta+Shift+ArrowLeft': 'moveToBeginningOfLineAndModifySelection',
