@@ -793,6 +793,12 @@ export class CalloutManager {
             : this.moveToBlockBoundary(previous, selection, 'backward');
     }
 
+    /** Composed text cannot be refused, and next to a selected title it is not saved. */
+    prepareComposition(selection = this.selection) {
+        const title = this.getSelectedTypeLabel(selection);
+        return title ? this.moveToBody(title.parentElement, selection) : this.normalizeCaret(selection);
+    }
+
     handleTypeNavigation(selection, direction) {
         if (this.isComposing() || this.typePicker || !selection) return false;
         const backwards = direction === 'up' || direction === 'backward' || direction === 'left';
@@ -1223,6 +1229,11 @@ export class CalloutManager {
 
     handleInput(event = {}) {
         if (this.isComposing() || event.isComposing || event.inputType === 'insertCompositionText') return false;
+        // Deleting a selection from the first text of a callout to a list below
+        // removes the content, and would leave the title behind as text.
+        for (const wrapper of this.editor.querySelectorAll('[data-mdw-callout="true"]')) {
+            if (!wrapper.querySelector('.mdw-callout-content')) wrapper.remove();
+        }
         // Only a newly completed closing delimiter triggers the container shortcut.
         if (event.inputType === 'insertText' && (event.data === ':' || event.data === '}')) return this.convertContainer();
         return false;

@@ -210,12 +210,12 @@ test('session-trusted opaque sources, footnotes, and callouts survive delete-syn
     }
 });
 
-test('nested blockquote quote-source preserves paragraph separator when outer quote is edited', () => {
+test('nested blockquote quote-source stays a quote of its own when the outer quote is edited', () => {
     const source = '> outer\n> > inner\n\nAfter\n';
     const document = { getText: () => source, eol: 1, uri: createUri('/workspace/quote.md') };
     const html = new MarkdownDocument(document).toHtml();
     const out = new MarkdownEditorProvider({}).htmlToMarkdown(html.replace('outer', 'EDITED'), document);
-    assert.equal(out, '> EDITED\n> \n> > inner\n\nAfter\n');
+    assert.equal(out, '> EDITED\n> > inner\n\nAfter\n');
 });
 
 test('non-ASCII link target spelling survives delete-sync-undo in the same document session', () => {

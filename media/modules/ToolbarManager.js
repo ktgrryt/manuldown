@@ -50,6 +50,8 @@ export class ToolbarManager {
         this.onExportPdf = options.onExportPdf || null;
         this.onFormatSelectedCells = options.onFormatSelectedCells || null;
         this.onToggleStrikethrough = options.onToggleStrikethrough || null;
+        this.onInsertAtCaret = options.onInsertAtCaret || null;
+        this.blockFormatting = options.blockFormatting || null;
         this.getSelectedCellFormatState = options.getSelectedCellFormatState || (() => null);
         this.toolbarItemVisibility = options.toolbarItems || {};
         this.commandButtons = new Map();
@@ -124,9 +126,7 @@ export class ToolbarManager {
                 const command = button.getAttribute('data-command');
                 this.executeCommand(command, e);
                 // ダイアログを開くコマンドはダイアログ側でフォーカスを管理するため、ここではスキップ
-                if (shouldRefocusEditor(command)) {
-                    setTimeout(() => this.editor.focus(), 0);
-                }
+                if (shouldRefocusEditor(command)) this.refocusEditor();
             });
         });
 
@@ -437,9 +437,17 @@ export class ToolbarManager {
                 this.closeOverflowMenu({ restoreSelection: true });
             }
             this.executeCommand(command, event);
-            if (shouldRefocusEditor(command)) setTimeout(() => this.editor.focus(), 0);
+            if (shouldRefocusEditor(command)) this.refocusEditor();
         });
         return item;
+    }
+
+    refocusEditor() {
+        setTimeout(() => {
+            // A new code block may have opened the field for its language by now.
+            const active = this.editor.ownerDocument.activeElement;
+            if (active === this.editor || !this.editor.contains(active)) this.editor.focus();
+        }, 0);
     }
 
     getToolbarItemPlacement(command) {
@@ -819,6 +827,10 @@ export class ToolbarManager {
 
         this.editor.focus();
 
+        if (['footnote', 'math', 'inlinecode', 'bold', 'italic', 'strikethrough', 'link', 'image'].includes(command)) {
+            this.onInsertAtCaret?.();
+        }
+
         if (command === 'footnote') {
             if (this.canInsertFootnote() && this.onInsertFootnote) this.onInsertFootnote();
             this.updateToolbarState();
@@ -887,6 +899,11 @@ export class ToolbarManager {
             return;
         }
 
+        if (this._formatSelectedBlocks(command)) {
+            this.updateToolbarState();
+            return;
+        }
+
         if (command === 'checkbox' && this.onInsertCheckbox) {
             this.onInsertCheckbox();
             return;
@@ -899,6 +916,12 @@ export class ToolbarManager {
 
         if (command === 'image' && this.onInsertImage) {
             this.onInsertImage();
+            return;
+        }
+
+        // Formatting cannot start inside inline code that has no text yet.
+        if (['bold', 'italic', 'strikethrough'].includes(command) && this._isCaretInEmptyInlineCode()) {
+            this.updateToolbarState();
             return;
         }
 
@@ -920,6 +943,7 @@ export class ToolbarManager {
                 break;
             case 'strikethrough':
                 this.onToggleStrikethrough?.();
+                this.blockFormatting?.prepareStrikethrough();
                 execEditorCommand('strikeThrough', null);
                 break;
             case 'h1':
@@ -941,6 +965,26 @@ export class ToolbarManager {
         this.updateToolbarState();
     }
 
+    /** Headings and lists where the browser's commands would change the text. */
+    _formatSelectedBlocks(command) {
+        const isHeading = this.headingLevelCommands.has(command);
+        if (!this.blockFormatting || (!isHeading && !['ul', 'ol', 'checkbox'].includes(command))) return false;
+        const getRange = () => command === 'checkbox' ? this.blockFormatting.getRangeAcrossBlocks()
+            : this.blockFormatting.getRange() || (isHeading ? null : this.blockFormatting.getRangeInItemBody());
+        if (!getRange()) return false;
+
+        this.stateManager.saveState();
+        this._clearTransientInlineCodeAnchorsBeforeExecCommand();
+        const range = getRange();
+        if (isHeading) {
+            this.blockFormatting.setTag(range, this.getActiveHeadingCommand() === command ? 'p' : command);
+        } else if (!this.blockFormatting.toggleList(range, command)) {
+            return false;
+        }
+        this._dispatchEditorInputEvent();
+        return true;
+    }
+
     _executeListCommand(command) {
         if (this.isSelectionInHeadingContext()) {
             this.formatBlock('p');
@@ -949,10 +993,41 @@ export class ToolbarManager {
             const marker = this._placeCollapsedCaretMarker();
             execEditorCommand(command === 'ol' ? 'insertOrderedList' : 'insertUnorderedList', null);
             this._restoreCollapsedCaretMarker(marker);
-            if (this._unwrapListsFromParagraphs()) {
+            const didUnwrap = this._unwrapListsFromParagraphs();
+            if (this._wrapBareLineAtCaret() || didUnwrap) {
                 this._dispatchEditorInputEvent();
             }
         }
+    }
+
+    /** Leaving a list, the browser can put the text of an empty item outside of any block. */
+    _wrapBareLineAtCaret() {
+        const doc = this.editor.ownerDocument;
+        const selection = doc?.defaultView?.getSelection?.();
+        const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+        if (!range?.collapsed || !this.editor.contains(range.startContainer)) return false;
+        const isContainer = (node) => node === this.editor || node?.nodeName === 'BLOCKQUOTE' ||
+            !!node?.matches?.('.mdw-callout-content, .mdw-footnote-content');
+        const isInline = (node) => node && (node.nodeType === 3 || /^(?:A|B|BR|CODE|DEL|EM|I|IMG|S|SPAN|STRIKE|STRONG|SUP)$/.test(node.nodeName));
+        let node = range.startContainer;
+        if (isContainer(node)) node = node.childNodes[range.startOffset] || node.lastChild;
+        while (node && !isContainer(node.parentNode)) node = node.parentNode;
+        if (!isInline(node) || node.nodeName === 'BR') return false;
+        while (isInline(node.previousSibling) && node.previousSibling.nodeName !== 'BR') node = node.previousSibling;
+        const line = [];
+        for (let next = node; isInline(next) && line[line.length - 1]?.nodeName !== 'BR'; next = next.nextSibling) line.push(next);
+        const text = line.map(item => item.textContent).join('');
+        if (text.trim() === '' && !text.includes('\u00a0')) return false;
+        const { startContainer, startOffset } = range;
+        const paragraph = doc.createElement('p');
+        node.before(paragraph);
+        paragraph.append(...line);
+        if (paragraph.lastChild.nodeName === 'BR') paragraph.lastChild.remove();
+        const isEmpty = text.trim() === '' && !paragraph.querySelector('img, span, sup, code');
+        if (isEmpty) paragraph.replaceChildren(doc.createElement('br'));
+        if (!isEmpty && paragraph.contains(startContainer)) selection.collapse(startContainer, startOffset);
+        else selection.collapse(paragraph, isEmpty ? 0 : paragraph.childNodes.length);
+        return true;
     }
 
     /**
@@ -1441,6 +1516,13 @@ export class ToolbarManager {
         return code && !code.closest('pre') && this.editor.contains(code) ? code : null;
     }
 
+    _isCaretInEmptyInlineCode() {
+        const selection = window.getSelection();
+        const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+        const code = range?.collapsed ? this._getInlineCode(range.startContainer) : null;
+        return !!code && code.textContent.replace(/[\u200B\u2060\uFEFF]/g, '') === '';
+    }
+
     _getSelectedTextNodes(range) {
         const root = range.commonAncestorContainer || this.editor;
         const nodes = [];
@@ -1451,9 +1533,12 @@ export class ToolbarManager {
             let node;
             while ((node = walker.nextNode())) nodes.push(node);
         }
+        // Line feeds between blocks are not text of the document.
+        const isBetweenBlocks = (node) => node.data.trim() === '' && [node.previousSibling, node.nextSibling].some((sibling) =>
+            /^(?:P|DIV|UL|OL|LI|H[1-6]|BLOCKQUOTE|PRE|TABLE|HR|T[RDH]|TBODY|THEAD)$/.test(sibling?.nodeName));
         return nodes.filter((node) => {
             if (node.parentElement.closest('[contenteditable="false"], [data-exclude-from-markdown="true"]') ||
-                !range.intersectsNode(node)) {
+                !range.intersectsNode(node) || isBetweenBlocks(node)) {
                 return false;
             }
             const start = node === range.startContainer ? range.startOffset : 0;
@@ -1648,14 +1733,25 @@ export class ToolbarManager {
                 // the bookmarks along so the original selection stays intact.
                 // Include a neighboring prefix so applying code next to an
                 // existing span also merges that pair, without scanning the document.
-                Array.from(codes).forEach((code) => {
+                // A selected HTML tag becomes text of the code. Its own element only
+                // saves the tag, so it cannot take in more text.
+                const isTag = (node) => node.getAttribute('contenteditable') === 'false';
+                const isSelected = (node) => !!(start.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+                    !!(end.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING);
+                codes.forEach((code) => {
                     let previous = code.previousSibling;
                     while (previous && (previous === start || previous === end ||
                         (previous.nodeType === Node.TEXT_NODE && previous.length === 0))) {
                         previous = previous.previousSibling;
                     }
-                    if (previous?.nodeType === Node.ELEMENT_NODE && previous.tagName === 'CODE') {
+                    if (previous?.nodeType !== Node.ELEMENT_NODE || previous.tagName !== 'CODE') return;
+                    if (!isTag(previous)) {
                         codes.add(previous);
+                    } else if (isSelected(previous)) {
+                        const text = document.createElement('code');
+                        text.append(...previous.childNodes);
+                        previous.replaceWith(text);
+                        codes.add(text);
                     }
                 });
                 codes.forEach((code) => {
@@ -1668,7 +1764,8 @@ export class ToolbarManager {
                             between.push(candidate);
                             candidate = candidate.nextSibling;
                         }
-                        if (candidate?.nodeType !== Node.ELEMENT_NODE || candidate.tagName !== 'CODE') break;
+                        if (candidate?.nodeType !== Node.ELEMENT_NODE || candidate.tagName !== 'CODE' ||
+                            (isTag(candidate) && !isSelected(candidate))) break;
                         between.forEach((node) => code.appendChild(node));
                         while (candidate.firstChild) code.appendChild(candidate.firstChild);
                         candidate.remove();
@@ -2185,6 +2282,9 @@ export class ToolbarManager {
         if (!selection || selection.rangeCount === 0) {
             return null;
         }
+
+        const rangeAcrossBlocks = this.blockFormatting?.getRangeAcrossBlocks();
+        if (rangeAcrossBlocks) return this.blockFormatting.getHeading(rangeAcrossBlocks);
 
         for (let i = 0; i < selection.rangeCount; i++) {
             const range = selection.getRangeAt(i);

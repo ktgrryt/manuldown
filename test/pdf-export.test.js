@@ -380,6 +380,19 @@ test('PDF export preserves exact blank lines after callouts and TOC without extr
     assert.match(page, /\.export-keep-after\s*\{\s*break-after:\s*avoid-page;\s*\}/);
 });
 
+test('PDF export keeps the spacing of tasks separated by blank lines and draws a table that starts a list item', async () => {
+    const render = async source => createWindow(`<main>${(await prepare(source)).html}</main>`).document;
+    const loose = await render('- [ ] one\n\n- [x] two\n\n  more\n\n1. | a | b |\n   | --- | --- |\n   | c | d |\n');
+    assert.deepEqual(Array.from(loose.querySelectorAll('ul > li'), item => item.hasAttribute('data-mdw-loose')), [true, true]);
+    assert.equal(loose.querySelectorAll('ol > li table td').length, 2);
+    const tight = await render('- [ ] one\n- [x] two\n');
+    assert.equal(tight.querySelectorAll('li').length, 2);
+    assert.equal(tight.querySelectorAll('[data-mdw-loose]').length, 0);
+
+    const styles = fs.readFileSync(path.join(__dirname, '..', 'media', 'export.css'), 'utf8');
+    assert.match(styles, /li\[data-mdw-loose\]\s*\{\s*margin-bottom:/);
+});
+
 test('PDF export embeds variant callout icons and strips editor-only callout title ARIA attributes', async () => {
     const source = [
         '> [!NOTE]',

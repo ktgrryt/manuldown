@@ -206,6 +206,7 @@ function clipboardPasteFixture({ editor, document, window, range, copy, calloutM
         },
         tableManager: {
             handleEdgePaste: () => false, handlePaste: () => false, wrapTables() {},
+            deleteTextAcrossCells: () => false,
             _insertNodeAsBlock(_range, fragment) {
                 editor.innerHTML = '';
                 editor.appendChild(fragment);
@@ -222,6 +223,9 @@ function clipboardPasteFixture({ editor, document, window, range, copy, calloutM
         captureRangeDeleteListContext: () => null,
         pruneEmptyListItemsAfterRangeDelete: () => false,
         restoreEmptyLineAtRangeDeleteAnchor: () => false,
+        deleteSelectionAcrossBlocks: () => false, moveCaretPastCheckbox: () => {}, handleFrontMatterRangeDelete: () => false,
+        moveCaretOutOfTableFrame() {},
+        execEditorCommand: (command, value) => document.execCommand(command, false, value),
         notifyChange() { flushDataImages(); }, notifyChangeImmediate() { flushDataImages(); },
         finalizePendingPastedPathLinks() {}, removeEmptyLinePlaceholderAtRange() {},
         isImageOnlyBlockElement: () => false, setCaretToImageRightEdge: () => true,
@@ -262,9 +266,10 @@ function clipboardPasteFixture({ editor, document, window, range, copy, calloutM
         'createClipboardPayloadFromRange', 'createClipboardPayloadFromSelection', 'insertPlainTextAtSelection',
         'createMarkdownImageSyntaxFromElement',
         'isEditorRange', 'prunePendingImageInsertionRanges', 'beginImageInsertionRequest',
-        'takePendingImageInsertion', 'discardPendingImageInsertion', 'markPastedDataImage',
+        'getNodeElement', 'takePendingImageInsertion', 'discardPendingImageInsertion', 'markPastedDataImage',
         'importPastedDataImages', 'prepareEditorForNotify', 'rangesHaveSameBoundaries',
         'createCollapsedRangeAtElementBoundary', 'setCaretAfterNode', 'placeCollapsedCaretAfter',
+        'deleteSelectedRange',
     ].map(extractEditorFunction).join('\n');
     const declarations = [
         'const pendingImageInsertionRanges = new Map(); const pendingPastedDataImages = new Set();',

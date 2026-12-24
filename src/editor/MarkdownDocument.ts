@@ -4,12 +4,13 @@ import { getNonce } from '../utils/getNonce';
 import { sanitizeSvgDataUrl } from '../utils/svgSanitizer';
 import { closingBracket } from '../utils/markdownImagePaths';
 import { MAX_EDITABLE_FOOTNOTE_DEPTH, numberFootnotes, parseFootnoteDefinition } from './Footnotes';
-import { MarkdownSourceBlock } from './MarkdownSource';
+import type { MarkdownSourceBlock, RenderedFragments } from './MarkdownSource';
 import { emptyMarkdownTocHtml, markdownTocRanges, parseMarkdownTocBlock, renderMarkdownTocs } from './MarkdownToc';
 import { calloutRanges, parseCallout, renderCallout, unsupportedCalloutSource } from './Callouts';
 import { boundedBlockquote, markdownNesting, MAX_CALLOUT_DEPTH, MAX_QUOTE_DEPTH, withMarkdownNesting } from './MarkdownNesting';
 import { matchTableHeaderCommentPrefix, renderConfiguredTableHtml, TableHeaderConfig } from './TableHeaders';
-import { detectListIndentSize as detectSharedListIndentSize, getVisualIndentWidth as getSharedVisualIndentWidth } from './MarkdownListIndent';
+import { detectListIndentSize as detectSharedListIndentSize } from './MarkdownListIndent';
+import { getFencedCodeLines, getVisualIndentWidth, stripBlockquotePrefix } from './FencedCode';
 
 function escapeOpaqueSourceForHtml(value: string): string {
     return value
@@ -469,10 +470,14 @@ export class MarkdownDocument {
         'wbr'
     ]);
 
+    private fragmentContext?: { depth: number; links: Links; listIndent: number | null };
+
     constructor(
         private readonly document: vscode.TextDocument,
         private readonly webview?: vscode.Webview,
-        private readonly footnoteContext: { depth: number; links: Links; calloutDepth?: number } | undefined = undefined
+        private readonly footnoteContext: {
+            depth: number; links: Links; calloutDepth?: number; listIndent?: number | null;
+        } | undefined = undefined
     ) { }
 
     public toHtml(): string {
@@ -507,62 +512,84 @@ export class MarkdownDocument {
             const escapedPlaceholderMarkdown = this.escapePlaceholderAngleBrackets(
                 codeTabProtection.markdown
             );
-            const blockquoteBlankPreservedMarkdown = this.preserveEmptyBlockquoteLines(
-                escapedPlaceholderMarkdown,
-                blockquoteEmptyLineMarker
-            );
-            const preprocessedMarkdown = this.preserveExtraBlankLines(
-                blockquoteBlankPreservedMarkdown,
-                blanklineMarker
-            );
-            const sourceIndentAnnotatedMarkdown = this.annotateListItemSourceIndents(
-                preprocessedMarkdown,
-                listIndentWrapperMarker,
-                listIndentMarkerPrefix
-            );
             const listBlockMarker = new RegExp(
                 `^(?:\\[([ xX])\\][ \\t]+)?(${listIndentMarkerPrefix}\\d+M[0-9a-f]{2}END )` +
                 '(?= {0,3}(?:>|#{1,6}(?:[ \\t]|$)|`{3,}|~{3,}|<!--\\s*manuldown:table\\b|' +
                 '(?:[*+-]|\\d+[.)])(?:[ \\t]|$)|(?:[*_-][ \\t]*){3,}(?:\\n|$)))'
             );
-            const lexer = new marked.Lexer({
-                ...marked.defaults,
-                extensions: {
-                    ...marked.defaults.extensions!,
-                    block: [
-                        (source: string) => {
-                            const match = source.match(listBlockMarker);
-                            if (!match) {
-                                return undefined;
-                            }
-                            if (match[1] !== undefined) {
-                                return {
-                                    type: 'listSourceIndent',
-                                    raw: match[0],
-                                    marker: match[2],
-                                    checked: match[1] !== ' ',
-                                };
-                            }
-                            return { type: 'listSourceIndent', raw: match[0] };
-                        },
-                        ...(marked.defaults.extensions?.block ?? []),
-                    ],
-                },
-            });
-            if (this.footnoteContext) {
-                Object.assign(lexer.tokens.links, this.footnoteContext.links);
-            }
-            const tokens = lexer.lex(sourceIndentAnnotatedMarkdown);
-            this.referenceLinks = tokens.links;
-            markSingleLineBreaks(tokens);
-            let html = marked.parser(tokens);
-            html = codeTabProtection.restore(html);
-            html = codeInfoProtection.restore(html);
-            html = opaqueBlockProtection.restore(html);
-            html = html.replace(
-                new RegExp(`<p>\\s*${blanklineMarker}\\s*<\\/p>`, 'gi'),
-                MarkdownDocument.blanklineMarkerHtml
+            // A row and the line of dashes below it. The text of a task cannot be a table,
+            // and dashes left of the item's text do not belong to it.
+            const listTableMarker = new RegExp(
+                `^${listIndentMarkerPrefix}\\d+M[0-9a-f]{2}END ` +
+                '(?=[^\\n]*\\n {0,3}(?=[^\\n]*[|:])\\|?[ \\t]*:?-+:?[ \\t]*(?:\\|[ \\t]*:?-+:?[ \\t]*)*\\|?[ \\t]*(?:\\n|$))'
             );
+            const parse = (keepInListItems: boolean): string => {
+                const blockquoteBlankPreservedMarkdown = this.preserveEmptyBlockquoteLines(
+                    escapedPlaceholderMarkdown,
+                    blockquoteEmptyLineMarker,
+                    keepInListItems
+                );
+                const preprocessedMarkdown = this.preserveExtraBlankLines(
+                    blockquoteBlankPreservedMarkdown,
+                    blanklineMarker,
+                    keepInListItems
+                );
+                const itemsWithSecondLine = new Set<string>();
+                const sourceIndentAnnotatedMarkdown = this.annotateListItemSourceIndents(
+                    preprocessedMarkdown,
+                    listIndentWrapperMarker,
+                    listIndentMarkerPrefix,
+                    itemsWithSecondLine
+                );
+                const lexer = new marked.Lexer({
+                    ...marked.defaults,
+                    extensions: {
+                        ...marked.defaults.extensions!,
+                        block: [
+                            (source: string) => {
+                                // As text, it could only be followed by a list that begins with 1.
+                                if (source.startsWith(`${listIndentWrapperMarker}\n`)) {
+                                    return { type: 'listSourceIndent', raw: `${listIndentWrapperMarker}\n` };
+                                }
+                                const match = source.match(listBlockMarker) ||
+                                    (itemsWithSecondLine.has(source.split('\n', 1)[0].trimEnd()) ? source.match(listTableMarker) : null);
+                                if (!match) {
+                                    return undefined;
+                                }
+                                if (match[1] !== undefined) {
+                                    return {
+                                        type: 'listSourceIndent',
+                                        raw: match[0],
+                                        marker: match[2],
+                                        checked: match[1] !== ' ',
+                                    };
+                                }
+                                return { type: 'listSourceIndent', raw: match[0] };
+                            },
+                            ...(marked.defaults.extensions?.block ?? []),
+                        ],
+                    },
+                });
+                if (this.footnoteContext) {
+                    Object.assign(lexer.tokens.links, this.footnoteContext.links);
+                }
+                const tokens = lexer.lex(sourceIndentAnnotatedMarkdown);
+                this.referenceLinks = tokens.links;
+                markSingleLineBreaks(tokens);
+                let html = marked.parser(tokens);
+                html = codeTabProtection.restore(html);
+                html = codeInfoProtection.restore(html);
+                html = opaqueBlockProtection.restore(html);
+                return html
+                    .replace(new RegExp(`<p>\\s*${blanklineMarker}\\s*<\\/p>`, 'gi'), MarkdownDocument.blanklineMarkerHtml)
+                    // Restore explicit empty quote lines that were preserved with a marker.
+                    .replace(new RegExp(`<p>\\s*${blockquoteEmptyLineMarker}\\s*<\\/p>`, 'gi'), '<p><br></p>');
+            };
+            let html = parse(true);
+            if (html.includes(blanklineMarker) || html.includes(blockquoteEmptyLineMarker)) {
+                // Marked reads the list differently, so that a marker is not a paragraph.
+                html = parse(false);
+            }
             html = this.applyListItemSourceIndentMarkers(
                 html,
                 listIndentWrapperMarker,
@@ -579,16 +606,6 @@ export class MarkdownDocument {
             // Fix empty paragraphs: Ensure they have height by adding <br>
             // Pattern: <p></p> or <p>\s*</p>
             html = html.replace(/<p>\s*<\/p>/gi, '<p><br></p>');
-
-            // Restore explicit empty quote lines that were preserved with a marker.
-            const blockquoteEmptyLineMarkerPattern = new RegExp(
-                `<p>\\s*${blockquoteEmptyLineMarker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*<\\/p>`,
-                'gi'
-            );
-            html = html.replace(
-                blockquoteEmptyLineMarkerPattern,
-                '<p><br></p>'
-            );
 
             // Treat "image + hard break + text" as separate paragraphs so caret
             // navigation behaves like a blank line exists between them.
@@ -663,6 +680,13 @@ export class MarkdownDocument {
             html = html.replace(/<input\s+checked=""\s+disabled=""\s+type="checkbox"/gi, '<input checked="" type="checkbox"');
             html = html.replace(/<input\s+disabled=""\s+type="checkbox"/gi, '<input type="checkbox"');
 
+            // Empty lines between items put the text of a task in a paragraph. The
+            // editor expects it right after the checkbox, as in other task lists.
+            html = html.replace(
+                /<li\b([^>]*)>\s*<p>(<input\b[^>]*\btype="checkbox"[^>]*>)([\s\S]*?)<\/p>\s*/gi,
+                '<li$1 data-mdw-loose="true">$2$3'
+            );
+
 
             // Keep fenced-code content byte-for-byte. Only truly empty fenced blocks
             // need a newline so Chromium has an editable text position.
@@ -684,7 +708,27 @@ export class MarkdownDocument {
         }
     }
 
-    public getSourceBlocks(): MarkdownSourceBlock[] {
+    /** Render a part of this document with the reference links and list indentation of the whole. */
+    public renderFragment(text: string): string {
+        this.fragmentContext ??= this.createFragmentContext(
+            this.protectNonRenderedMarkdown(this.document.getText().replace(/\r\n?/g, '\n')).markdown);
+        const fragmentDocument = { getText: () => text, uri: this.document.uri } as vscode.TextDocument;
+        return new MarkdownDocument(fragmentDocument, undefined, this.fragmentContext).toHtml();
+    }
+
+    private createFragmentContext(protectedMarkdown: string): { depth: number; links: Links; listIndent: number | null } {
+        return {
+            depth: this.footnoteContext?.depth ?? 0,
+            links: marked.lexer(protectedMarkdown).links,
+            listIndent: this.detectListIndentSize(protectedMarkdown),
+        };
+    }
+
+    /**
+     * `rendered` keeps the HTML of each block between two calls, so that an
+     * edit in one block does not render all the others again.
+     */
+    public getSourceBlocks(rendered: RenderedFragments = { context: '', html: new Map() }): MarkdownSourceBlock[] {
         const source = this.document.getText().replace(/\r\n?/g, '\n');
         const protection = this.protectNonRenderedMarkdown(source);
         const tokens = marked.lexer(source);
@@ -729,14 +773,17 @@ export class MarkdownDocument {
         if (merged.length && source.slice(0, merged[0].start).trim() === '') {
             merged[0].start = 0;
         }
-        const links = marked.lexer(protection.markdown).links;
+        this.fragmentContext ??= this.createFragmentContext(protection.markdown);
+        const context = JSON.stringify([this.document.uri?.toString(), this.fragmentContext]);
+        const known = rendered.context === context ? rendered.html : new Map<string, string>();
+        rendered.context = context;
+        rendered.html = new Map();
         const blocks: MarkdownSourceBlock[] = merged.map((range, index) => {
             const end = merged[index + 1]?.start ?? source.length;
             const raw = source.slice(range.start, end);
-            const fragmentDocument = { getText: () => raw, uri: this.document.uri } as vscode.TextDocument;
-            const fragment = new MarkdownDocument(fragmentDocument, undefined,
-                { depth: this.footnoteContext?.depth ?? 0, links });
-            return { source: raw, start: range.start, end, html: fragment.toHtml() };
+            const html = rendered.html.get(raw) ?? known.get(raw) ?? this.renderFragment(raw);
+            rendered.html.set(raw, html);
+            return { source: raw, start: range.start, end, html };
         });
         marked.walkTokens(tokens, token => {
             if (['codespan', 'em', 'strong', 'link', 'image', 'del', 'footnoteReference', 'mathSource'].includes(token.type)) {
@@ -780,12 +827,8 @@ export class MarkdownDocument {
         return root.innerHTML;
     }
 
-    private getVisualIndentWidth(value: string): number {
-        return getSharedVisualIndentWidth(value);
-    }
-
     private detectListIndentSize(markdown: string): number | null {
-        const fencedLines = this.getFencedCodeLines(markdown);
+        const fencedLines = getFencedCodeLines(markdown);
         const fencedMask = fencedLines.map((entry) => Boolean(entry && entry.kind !== 'open'));
         return detectSharedListIndentSize(markdown, fencedMask);
     }
@@ -793,7 +836,8 @@ export class MarkdownDocument {
     private annotateListItemSourceIndents(
         markdown: string,
         indentWrapperMarker: string,
-        sourceIndentMarkerPrefix: string
+        sourceIndentMarkerPrefix: string,
+        itemsWithSecondLine: Set<string>
     ): string {
         const segments = markdown.match(/[^\n]*\n|[^\n]+$/g);
         if (!segments || segments.length === 0) {
@@ -801,16 +845,61 @@ export class MarkdownDocument {
         }
 
         const output: string[] = [];
-        const fencedLines = this.getFencedCodeLines(markdown);
-        const activeListStacks = new Map<string, Array<{
+        const fencedLines = getFencedCodeLines(markdown);
+        type ListLevel = {
             sourceIndent: number;
             depth: number;
             // Column where the item's content starts, in the source and in the
             // re-indented Markdown that is given to Marked.
             sourceContentColumn: number;
             parserContentColumn: number;
-        }>>();
-        const parserNestedIndent = this.detectListIndentSize(markdown) ?? 2;
+        };
+        const activeListStacks = new Map<string, ListLevel[]>();
+        // The innermost item that the line belongs to. Its other lines move with
+        // it, or code in the item would end at its first line.
+        let currentItem: { level: ListLevel; quoteDepth: number } | null = null;
+        const indentWithItem = (line: string): string => {
+            if (!currentItem || currentItem.level.sourceContentColumn === currentItem.level.parserContentColumn) {
+                return line;
+            }
+            const { level, quoteDepth } = currentItem;
+            const start = new RegExp(`^(?:[ \\t]*>[ \\t]?){${quoteDepth}}`).exec(line)?.[0].length ?? -1;
+            if (start < 0 || line.slice(start).trim() === '') {
+                return line;
+            }
+            let end = start;
+            let width = 0;
+            while (width < level.sourceContentColumn && /[ \t]/.test(line[end])) {
+                width += line[end++] === '\t' ? 4 : 1;
+            }
+            return width < level.sourceContentColumn ? line
+                : line.slice(0, start) + ' '.repeat(level.parserContentColumn + width - level.sourceContentColumn) + line.slice(end);
+        };
+        // An image, a quotation, or another indented block continues its list
+        // item. Forgetting that parent made a following child list reopen
+        // inside a separate, empty indent wrapper.
+        const keepContinuedItems = (line: string): void => {
+            currentItem = null;
+            for (const [quotePrefix, stack] of Array.from(activeListStacks)) {
+                const quoteDepth = quotePrefix.match(/>/g)?.length ?? 0;
+                const content = new RegExp(`^(?:[ \\t]*>[ \\t]?){${quoteDepth}}([ \\t]*)`).exec(line);
+                if (content && line.length === content[0].length) {
+                    continue; // A blank line of the quotation.
+                }
+                const contentIndent = content ? getVisualIndentWidth(content[1]) : -1;
+                const continued = stack.filter(item => contentIndent >= item.sourceContentColumn);
+                if (continued.length > 0) {
+                    activeListStacks.set(quotePrefix, continued);
+                    if (!currentItem || currentItem.quoteDepth <= quoteDepth) {
+                        currentItem = { level: continued[continued.length - 1], quoteDepth };
+                    }
+                } else {
+                    activeListStacks.delete(quotePrefix);
+                }
+            }
+        };
+        const parserNestedIndent = (this.footnoteContext?.listIndent !== undefined
+            ? this.footnoteContext.listIndent : this.detectListIndentSize(markdown)) ?? 2;
         let mathBlockEnd = -1;
         let leadingIndentedCode: { quoteDepth: number; minIndent: number } | null = null;
 
@@ -824,13 +913,13 @@ export class MarkdownDocument {
                 : segment;
 
             if (leadingIndentedCode) {
-                const quoted = this.stripBlockquotePrefix(lineWithoutEnding, leadingIndentedCode.quoteDepth);
+                const quoted = stripBlockquotePrefix(lineWithoutEnding, leadingIndentedCode.quoteDepth);
                 const indent = quoted.content.match(/^[ \t]*/)?.[0] ?? '';
                 if (quoted.depth === leadingIndentedCode.quoteDepth &&
-                    (quoted.content.trim() === '' || this.getVisualIndentWidth(indent) >= leadingIndentedCode.minIndent)) {
+                    (quoted.content.trim() === '' || getVisualIndentWidth(indent) >= leadingIndentedCode.minIndent)) {
                     // List-looking lines inside this code block are literal
                     // code; inserting more item markers would split the block.
-                    output.push(segment);
+                    output.push(indentWithItem(segment));
                     continue;
                 }
                 leadingIndentedCode = null;
@@ -838,12 +927,12 @@ export class MarkdownDocument {
 
             // TeX lines such as "+ c" or "- x" in a "$$" block are not items.
             if (index <= mathBlockEnd) {
-                output.push(segment);
+                output.push(indentWithItem(segment));
                 continue;
             }
 
             if (fencedLines[index] && fencedLines[index]!.kind !== 'open') {
-                output.push(segment);
+                output.push(indentWithItem(segment));
                 continue;
             }
 
@@ -851,32 +940,19 @@ export class MarkdownDocument {
 
             const trimmed = lineWithoutEnding.trim();
             if (/^([*-])(?:\s*\1){2,}\s*$/.test(trimmed)) {
-                activeListStacks.clear();
-                output.push(segment);
+                keepContinuedItems(lineWithoutEnding);
+                output.push(indentWithItem(segment));
                 continue;
             }
 
             const listMatch = lineWithoutEnding.match(/^((?:[ \t]*>[ \t]?)*)([ \t]*)([*+-]|\d+[.)])([ \t]+|$)((?:\[[ xX]\](?:[ \t]+|$))?)/);
             if (!listMatch) {
                 if (trimmed !== '' && !/^<p\b[^>]*\bdata-mdw-blankline=/i.test(trimmed)) {
-                    // An image or another indented block continues its list
-                    // item. Forgetting that parent made a following child list
-                    // reopen inside a separate, empty indent wrapper.
-                    const continuation = lineWithoutEnding.match(/^((?:[ \t]*>[ \t]?)*)([ \t]*)/)!;
-                    const stackKey = continuation[1];
-                    const stack = activeListStacks.get(stackKey) ?? [];
-                    const continuationIndent = this.getVisualIndentWidth(continuation[2]);
-                    let parentIndex = stack.length - 1;
-                    while (parentIndex >= 0 && continuationIndent < stack[parentIndex].sourceContentColumn) {
-                        parentIndex--;
-                    }
-                    if (parentIndex < 0) {
-                        activeListStacks.clear();
-                    } else {
-                        activeListStacks.set(stackKey, stack.slice(0, parentIndex + 1));
-                    }
+                    keepContinuedItems(lineWithoutEnding);
+                    output.push(indentWithItem(segment));
+                } else {
+                    output.push(segment);
                 }
-                output.push(segment);
                 continue;
             }
 
@@ -887,10 +963,10 @@ export class MarkdownDocument {
             }
             // At least five spaces after the bullet start indented code, so a
             // following "[ ]" is literal code rather than a task checkbox.
-            const taskPrefix = this.getVisualIndentWidth(spacing) >= 5 ? '' : possibleTaskPrefix;
+            const taskPrefix = getVisualIndentWidth(spacing) >= 5 ? '' : possibleTaskPrefix;
             const originalMarkerPrefix = `${blockquotePrefix}${indent}${marker}${spacing}${taskPrefix}`;
             const rest = lineWithoutEnding.slice(originalMarkerPrefix.length);
-            const sourceIndent = this.getVisualIndentWidth(indent);
+            const sourceIndent = getVisualIndentWidth(indent);
             const stackKey = blockquotePrefix;
             let stack = activeListStacks.get(stackKey) ?? [];
 
@@ -926,18 +1002,21 @@ export class MarkdownDocument {
                     sourceDepth = stack[parentIndex].depth + depthDelta;
                     stack = stack.slice(0, parentIndex + 1);
                 } else {
-                    sourceDepth = sourceIndent >= parserNestedIndent
-                        ? Math.max(1, Math.round(sourceIndent / parserNestedIndent))
-                        : 0;
+                    // Up to three spaces are not even an indented list in Markdown.
+                    sourceDepth = sourceIndent < parserNestedIndent ? 0
+                        : sourceIndent < 4 ? 1 : Math.max(1, Math.round(sourceIndent / parserNestedIndent));
                     stack = [];
                 }
             }
 
-            const parentDepth = stack.length > 0 ? stack[stack.length - 1].depth : -1;
+            const parentEntry = stack.length > 0 ? stack[stack.length - 1] : null;
+            const parentDepth = parentEntry?.depth ?? -1;
+            let wrapperContentColumn = parentEntry?.parserContentColumn ?? 0;
             for (let depth = parentDepth + 1; depth < sourceDepth; depth++) {
-                const wrapperIndentText = ' '.repeat(depth * parserNestedIndent);
-                const wrapperPrefix = `${blockquotePrefix}${wrapperIndentText}${marker}${spacing}`;
-                output.push(`${wrapperPrefix}${indentWrapperMarker}${lineEnding}`);
+                // Each level starts at the content of the one around it at least.
+                const wrapperIndent = Math.max(depth * parserNestedIndent, wrapperContentColumn);
+                output.push(`${blockquotePrefix}${' '.repeat(wrapperIndent)}${marker} ${indentWrapperMarker}${lineEnding}`);
+                wrapperContentColumn = wrapperIndent + marker.length + 1;
             }
 
             let parserIndent = sourceDepth > 0
@@ -946,9 +1025,14 @@ export class MarkdownDocument {
             // Marked nests an item only when it starts at or after its parent's
             // content column, which is wider than the indent unit for markers
             // such as "1. ".
-            const parentEntry = stack.length > 0 ? stack[stack.length - 1] : null;
-            if (parentEntry && parentEntry.depth === sourceDepth - 1) {
-                parserIndent = Math.max(parserIndent, parentEntry.parserContentColumn);
+            if (sourceDepth > parentDepth + 1) {
+                parserIndent = Math.max(parserIndent, wrapperContentColumn);
+            } else if (parentEntry && parentEntry.depth === sourceDepth - 1) {
+                // An item that Marked nests as it stands keeps its column, because
+                // the other content of the item is not indented again.
+                const isNested = parentEntry.parserContentColumn === parentEntry.sourceContentColumn &&
+                    sourceIndent >= parentEntry.sourceContentColumn && sourceIndent < parentEntry.sourceContentColumn + 4;
+                parserIndent = isNested ? sourceIndent : Math.max(parserIndent, parentEntry.parserContentColumn);
             }
             const parserIndentText = ' '.repeat(Math.max(0, parserIndent));
             // An empty task may end right after its brackets: editors and formatters
@@ -959,23 +1043,37 @@ export class MarkdownDocument {
             // inline delimiters parse: "**(note)**" or "_text_" directly after
             // an alphanumeric marker would no longer open emphasis.
             const markerStyle = Buffer.from(marker.slice(-1)).toString('hex');
-            output.push(`${markerPrefix}${sourceIndentMarkerPrefix}${sourceIndent}M${markerStyle}END ${rest || '&nbsp;'}${lineEnding}`);
+            const itemText = `${sourceIndentMarkerPrefix}${sourceIndent}M${markerStyle}END ${rest || '&nbsp;'}`;
+            output.push(markerPrefix + itemText + lineEnding);
+            // Below that placeholder, "---" would underline a heading.
+            const rule = rest === '' ? segments[index + 1]?.match(/^((?:[ \t]*>[ \t]?)*[ \t]*)(-(?:[ \t]*-){2,})([ \t]*(?:\r?\n)?)$/) : null;
+            if (rule) {
+                segments[index + 1] = rule[1] + rule[2].replace(/-/g, '_') + rule[3];
+            }
             // Five or more spaces after the marker make the content an indented
             // code block that starts one space after the marker.
-            const spacingWidth = this.getVisualIndentWidth(spacing);
-            const contentOffset = marker.length + (spacingWidth >= 5 ? 1 : spacingWidth);
+            const spacingWidth = getVisualIndentWidth(spacing);
+            const contentOffset = marker.length + (spacingWidth >= 5 ? 1 : Math.max(1, spacingWidth));
+            // So does the content of an item whose first line is empty.
+            const sourceContentOffset = rest.trim() === '' && !taskPrefix ? marker.length + 1 : contentOffset;
+            const nextLine = stripBlockquotePrefix(segments[index + 1] ?? '', (blockquotePrefix.match(/>/g) ?? []).length);
+            if (getVisualIndentWidth(nextLine.content.match(/^[ \t]*/)![0]) >= sourceIndent + sourceContentOffset) {
+                itemsWithSecondLine.add(itemText.trimEnd());
+            }
             if (spacingWidth >= 5) {
                 leadingIndentedCode = {
                     quoteDepth: (blockquotePrefix.match(/>/g) ?? []).length,
                     minIndent: sourceIndent + contentOffset + 4,
                 };
             }
-            stack.push({
+            const level: ListLevel = {
                 sourceIndent,
                 depth: sourceDepth,
-                sourceContentColumn: sourceIndent + contentOffset,
+                sourceContentColumn: sourceIndent + sourceContentOffset,
                 parserContentColumn: parserIndent + contentOffset,
-            });
+            };
+            stack.push(level);
+            currentItem = { level, quoteDepth: blockquotePrefix.match(/>/g)?.length ?? 0 };
             activeListStacks.set(stackKey, stack);
         }
 
@@ -1011,6 +1109,9 @@ export class MarkdownDocument {
         indentWrapperMarker: string,
         sourceIndentMarkerPrefix: string
     ): string {
+        if (!/<li\b|<!--MDW-|data-mdw-(?:indent-wrapper|list-indent)-marker/i.test(html) && !html.includes(indentWrapperMarker) && !html.includes(sourceIndentMarkerPrefix)) {
+            return html;
+        }
         const escapedWrapperMarker = indentWrapperMarker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const escapedIndentMarkerPrefix = sourceIndentMarkerPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         // Metadata can lead a loose paragraph or an indented code block. Move
@@ -1216,7 +1317,7 @@ export class MarkdownDocument {
         // containers before lexing so the original bytes stay together.
         const rawHtmlSegments = protectedMarkdown.match(/[^\n]*\n|[^\n]+$/g) ?? [];
         const rawHtmlOutput: string[] = [];
-        const rawHtmlFencedLines = this.getFencedCodeLines(protectedMarkdown);
+        const rawHtmlFencedLines = getFencedCodeLines(protectedMarkdown);
         const rawHtmlClosingLines = this.findRawHtmlClosingLines(rawHtmlSegments, rawHtmlFencedLines);
         const voidHtmlTags = new Set([
             'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
@@ -1327,7 +1428,15 @@ export class MarkdownDocument {
         const isBlankSegment = (segment: string): boolean => segment.replace(/\r?\n$/, '').trim() === '';
         const footnoteSegments = protectedMarkdown.match(/[^\n]*\n|[^\n]+$/g) ?? [];
         const footnoteOutput: string[] = [];
-        const footnoteFencedLines = this.getFencedCodeLines(protectedMarkdown);
+        const footnoteFencedLines = getFencedCodeLines(protectedMarkdown);
+        // Reference definitions are no paragraph, so a footnote may follow them directly.
+        const isAfterReferenceDefinitions = (index: number): boolean => {
+            let first = index;
+            while (first > 0 && /^ {0,3}\[(?!\^)[^\]\r\n]+\]:[ \t]*\S/.test(footnoteSegments[first - 1])) {
+                first--;
+            }
+            return first < index && (first === 0 || isBlankSegment(footnoteSegments[first - 1]));
+        };
         for (let index = 0; index < footnoteSegments.length; index++) {
             const segment = footnoteSegments[index];
             const line = segment.replace(/\r?\n$/, '');
@@ -1336,10 +1445,13 @@ export class MarkdownDocument {
             if (
                 footnoteFencedLines[index] ||
                 !footnoteDefinitionPattern.test(line) ||
-                !endsWithBlankLine(footnoteOutput[footnoteOutput.length - 1])
+                !(endsWithBlankLine(footnoteOutput[footnoteOutput.length - 1]) || isAfterReferenceDefinitions(index))
             ) {
                 footnoteOutput.push(segment);
                 continue;
+            }
+            if (!endsWithBlankLine(footnoteOutput[footnoteOutput.length - 1])) {
+                footnoteOutput.push(segment.endsWith('\r\n') ? '\r\n' : '\n');
             }
 
             let endIndex = index;
@@ -1387,7 +1499,7 @@ export class MarkdownDocument {
         const segments = protectedMarkdown.match(/[^\n]*\n|[^\n]+$/g) ?? [];
         const output: string[] = [];
         const pendingReferenceDefinitions: string[] = [];
-        const referenceFencedLines = this.getFencedCodeLines(protectedMarkdown);
+        const referenceFencedLines = getFencedCodeLines(protectedMarkdown);
         const flushReferenceDefinitions = (): void => {
             if (pendingReferenceDefinitions.length === 0) {
                 return;
@@ -1551,113 +1663,6 @@ export class MarkdownDocument {
         }).toHtml();
     }
 
-    private stripBlockquotePrefix(line: string, limit = Number.POSITIVE_INFINITY): {
-        content: string; offset: number; depth: number;
-    } {
-        let offset = 0;
-        let depth = 0;
-        while (depth < limit) {
-            const prefix = line.slice(offset).match(/^ {0,3}>[ \t]?/);
-            if (!prefix) {
-                break;
-            }
-            offset += prefix[0].length;
-            depth++;
-        }
-        return { content: line.slice(offset), offset, depth };
-    }
-
-    /** Locate fences without treating list/quote prefixes as code content. */
-    private getFencedCodeLines(markdown: string): Array<{ kind: 'open' | 'body' | 'close'; offset: number; quoteDepth: number } | null> {
-        type Container = { kind: 'quote' } | { kind: 'list'; width: number };
-        let fence: { marker: '`' | '~'; length: number; containers: Container[]; quoteDepth: number } | null = null;
-        let inDollarMath = false;
-        let activeContainers: Container[] = [];
-        const consumeContainers = (line: string, containers: Container[]) => {
-            let offset = 0;
-            const matched: Container[] = [];
-            for (const container of containers) {
-                if (container.kind === 'quote') {
-                    const quote = this.stripBlockquotePrefix(line.slice(offset), 1);
-                    if (!quote.depth) {
-                        break;
-                    }
-                    offset += quote.offset;
-                } else {
-                    const indent = line.slice(offset).match(/^[ \t]*/)?.[0] ?? '';
-                    let consumed = 0;
-                    let width = 0;
-                    while (width < container.width && consumed < indent.length) {
-                        width += indent[consumed++] === '\t' ? 4 : 1;
-                    }
-                    if (width < container.width && line.slice(offset).trim() !== '') {
-                        break;
-                    }
-                    offset += consumed;
-                }
-                matched.push(container);
-            }
-            return { offset, matched };
-        };
-        return (markdown.match(/[^\n]*\n|[^\n]+$/g) ?? []).map(segment => {
-            const line = segment.replace(/\r?\n$/, '');
-            if (fence) {
-                const { offset, matched } = consumeContainers(line, fence.containers);
-                if (matched.length === fence.containers.length) {
-                    activeContainers = matched;
-                    const quoteDepth = fence.quoteDepth;
-                    if (this.isFenceClosingLine(line.slice(offset), fence.marker, fence.length)) {
-                        fence = null;
-                        return { kind: 'close', offset, quoteDepth };
-                    }
-                    return { kind: 'body', offset, quoteDepth };
-                }
-                fence = null;
-            }
-            // A child item may start more than three columns from the left
-            // edge. Remove its enclosing item's continuation indentation
-            // before looking for new quote/list prefixes and a fence.
-            const continued = consumeContainers(line, activeContainers);
-            let offset = continued.offset;
-            const containers = continued.matched;
-            while (offset < line.length) {
-                const quote = this.stripBlockquotePrefix(line.slice(offset), 1);
-                if (quote.depth) {
-                    containers.push({ kind: 'quote' });
-                    offset += quote.offset;
-                    continue;
-                }
-                const list = line.slice(offset).match(/^( {0,3}(?:[*+-]|\d{1,9}[.)]))([ \t]+)(?:\[[ xX]\][ \t]+)?/);
-                if (!list) {
-                    break;
-                }
-                const indentedCode = this.getVisualIndentWidth(list[2]) >= 5;
-                const prefix = indentedCode ? list[1] + list[2][0] : list[1] + list[2];
-                containers.push({ kind: 'list', width: this.getVisualIndentWidth(prefix) });
-                offset += indentedCode ? prefix.length : list[0].length;
-            }
-            activeContainers = containers;
-            const contentLine = line.slice(offset);
-            if (inDollarMath) {
-                if (/^ {0,3}\$\$[ \t]*$/.test(contentLine) || contentLine.trim() === '') {
-                    inDollarMath = false;
-                }
-                return null;
-            }
-            if (/^ {0,3}\$\$[ \t]*$/.test(contentLine)) {
-                inDollarMath = true;
-                return null;
-            }
-            const opening = this.parseFenceOpeningLine(contentLine);
-            if (!opening) {
-                return null;
-            }
-            const quoteDepth = containers.filter(container => container.kind === 'quote').length;
-            fence = { ...opening, containers, quoteDepth };
-            return { kind: 'open', offset, quoteDepth };
-        });
-    }
-
     /**
      * Marked expands tabs to spaces, so tab-indented code (Makefiles, Go)
      * would be rewritten with spaces on save. Hide content tabs inside fenced
@@ -1672,7 +1677,7 @@ export class MarkdownDocument {
             return { markdown, restore: (html) => html };
         }
         const segments = markdown.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-        const fencedLines = this.getFencedCodeLines(markdown);
+        const fencedLines = getFencedCodeLines(markdown);
         const tabMarker = this.createPlaceholderMarker(markdown, 'CODE_TAB');
         let protectedAny = false;
         const output = segments.map((segment, index) => {
@@ -1708,7 +1713,7 @@ export class MarkdownDocument {
         restore: (html: string) => string;
     } {
         const segments = markdown.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-        const fencedLines = this.getFencedCodeLines(markdown);
+        const fencedLines = getFencedCodeLines(markdown);
         const infoMarker = this.createPlaceholderMarker(markdown, 'CODE_INFO');
         const infoStrings: string[] = [];
         const output = segments.map((segment, index) => {
@@ -1749,7 +1754,7 @@ export class MarkdownDocument {
         }
 
         const output: string[] = [];
-        const fencedLines = this.getFencedCodeLines(markdown);
+        const fencedLines = getFencedCodeLines(markdown);
 
         for (const [index, segment] of segments.entries()) {
             const lineEnding = segment.endsWith('\r\n')
@@ -1772,7 +1777,56 @@ export class MarkdownDocument {
         return output.join('');
     }
 
-    private preserveExtraBlankLines(markdown: string, blanklineMarker: string): string {
+    /**
+     * Follows the lines of a document to tell which list item a later line is
+     * in. `columnFor` gives the column where the content of that item starts.
+     */
+    private createListItemTracker(): { read(line: string): void; columnFor(line: string): number } {
+        let columns: number[] = [];
+        let isAfterBlank = true;
+        let isInParagraph = false;
+        const indentOf = (line: string): number => getVisualIndentWidth(line.match(/^[ \t]*/)![0]);
+        const containing = (indent: number): number[] => columns.filter(column => column <= indent);
+        return {
+            read: line => {
+                if (line.trim() === '') {
+                    isAfterBlank = true;
+                    isInParagraph = false;
+                    return;
+                }
+                let rest = line;
+                let start = 0;
+                while (!/^[ \t]*([*-])(?:[ \t]*\1){2,}[ \t]*$/.test(rest)) {
+                    const marker = /^([ \t]*)([*+-]|\d{1,9}[.)])([ \t]+|$)/.exec(rest);
+                    const indent = start + getVisualIndentWidth(marker?.[1] ?? '');
+                    if (!marker || indent - (containing(indent).pop() ?? 0) >= 4) {
+                        break;
+                    }
+                    // Only some items can interrupt a paragraph of the same container.
+                    if (isInParagraph && containing(indent).length === columns.length &&
+                        (/^\d/.test(marker[2]) && Number.parseInt(marker[2], 10) !== 1 ||
+                            rest.length === marker[0].length)) {
+                        break;
+                    }
+                    const spacing = getVisualIndentWidth(marker[3]);
+                    start = indent + marker[2].length + (spacing >= 5 || spacing === 0 ? 1 : spacing);
+                    columns = [...containing(indent), start];
+                    rest = spacing >= 5 ? '' : rest.slice(marker[0].length);
+                    isAfterBlank = false;
+                    isInParagraph = false;
+                }
+                // Without a blank line, less indented text continues the paragraph.
+                if (isAfterBlank) {
+                    columns = containing(indentOf(line));
+                }
+                isAfterBlank = false;
+                isInParagraph = !/^[ \t]*(?:$|#{1,6}(?:[ \t]|$)|`{3}|~{3}|([*_-])(?:[ \t]*\1){2,}[ \t]*$)/.test(rest);
+            },
+            columnFor: line => containing(indentOf(line)).pop() ?? 0,
+        };
+    }
+
+    private preserveExtraBlankLines(markdown: string, blanklineMarker: string, keepInListItems: boolean): string {
         // Keep original content when there is nothing to transform.
         const segments = markdown.match(/[^\n]*\n|[^\n]+$/g);
         if (!segments || segments.length === 0) {
@@ -1781,7 +1835,7 @@ export class MarkdownDocument {
 
         const output: string[] = [];
         const pendingBlankSegments: string[] = [];
-        const fencedLines = this.getFencedCodeLines(markdown);
+        const fencedLines = getFencedCodeLines(markdown);
 
         const isBlankSegment = (segment: string): boolean => {
             if (!segment.endsWith('\n')) {
@@ -1791,7 +1845,8 @@ export class MarkdownDocument {
             return line.trim() === '';
         };
 
-        const flushPendingBlankSegments = (): void => {
+        const listItems = this.createListItemTracker();
+        const flushPendingBlankSegments = (nextLine = ''): void => {
             if (pendingBlankSegments.length === 0) {
                 return;
             }
@@ -1799,9 +1854,11 @@ export class MarkdownDocument {
             // Keep the first blank line as-is for normal Markdown block separation.
             output.push(pendingBlankSegments[0]);
 
-            // Convert additional blank lines into explicit blank line markers.
+            // Convert additional blank lines into explicit blank line markers,
+            // in the list item that the next line is in.
+            const indent = ' '.repeat(keepInListItems ? listItems.columnFor(nextLine) : 0);
             for (let i = 1; i < pendingBlankSegments.length; i++) {
-                output.push(`${blanklineMarker}\n`);
+                output.push(`${indent}${blanklineMarker}\n`);
                 output.push('\n');
             }
 
@@ -1809,33 +1866,35 @@ export class MarkdownDocument {
         };
 
         for (const [index, segment] of segments.entries()) {
-            if (fencedLines[index]) {
-                flushPendingBlankSegments();
-                output.push(segment);
-                continue;
-            }
-
-            if (isBlankSegment(segment)) {
+            if (!fencedLines[index] && isBlankSegment(segment)) {
                 pendingBlankSegments.push(segment);
+                listItems.read('');
                 continue;
             }
 
-            flushPendingBlankSegments();
+            flushPendingBlankSegments(segment);
             output.push(segment);
+            if (!fencedLines[index] || fencedLines[index]!.kind === 'open') {
+                listItems.read(segment);
+            }
         }
 
         flushPendingBlankSegments();
         return output.join('');
     }
 
-    private preserveEmptyBlockquoteLines(markdown: string, blockquoteEmptyLineMarker: string): string {
+    private preserveEmptyBlockquoteLines(
+        markdown: string,
+        blockquoteEmptyLineMarker: string,
+        keepInListItems: boolean
+    ): string {
         const segments = markdown.match(/[^\n]*\n|[^\n]+$/g);
         if (!segments || segments.length === 0) {
             return markdown;
         }
 
         const output: string[] = [];
-        const fencedLines = this.getFencedCodeLines(markdown);
+        const fencedLines = getFencedCodeLines(markdown);
         const getSegmentLineInfo = (segment: string): { line: string; lineEnding: string } => {
             const lineEnding = segment.endsWith('\r\n')
                 ? '\r\n'
@@ -1848,10 +1907,19 @@ export class MarkdownDocument {
                 lineEnding,
             };
         };
-        const emitEmptyBlockquoteMarker = (quotePrefix: string, lineEnding: string): void => {
+        let listItems = this.createListItemTracker();
+        const readLine = (line: string): void => {
+            const quoted = this.parseBlockquoteLine(line, { allowListPrefix: true });
+            if (quoted) {
+                listItems.read(quoted.content);
+            } else {
+                listItems = this.createListItemTracker();
+            }
+        };
+        const emitEmptyBlockquoteMarker = (quotePrefix: string, indent: string, lineEnding: string): void => {
             const normalizedLineEnding = lineEnding || '\n';
             output.push(`${quotePrefix}${normalizedLineEnding}`);
-            output.push(`${quotePrefix} ${blockquoteEmptyLineMarker}${normalizedLineEnding}`);
+            output.push(`${quotePrefix} ${indent}${blockquoteEmptyLineMarker}${normalizedLineEnding}`);
             output.push(`${quotePrefix}${normalizedLineEnding}`);
         };
 
@@ -1860,6 +1928,9 @@ export class MarkdownDocument {
             const { line } = getSegmentLineInfo(segment);
             if (fencedLines[i]) {
                 output.push(segment);
+                if (fencedLines[i]!.kind === 'open') {
+                    readLine(line);
+                }
                 continue;
             }
 
@@ -1868,6 +1939,7 @@ export class MarkdownDocument {
                 parsedQuoteLine.content.trim() !== '' ||
                 (parsedQuoteLine.prefixTrimmed.match(/>/g)?.length ?? 0) > MAX_QUOTE_DEPTH) {
                 output.push(segment);
+                readLine(line);
                 continue;
             }
 
@@ -1898,13 +1970,13 @@ export class MarkdownDocument {
                 : null;
             const hasPrevContent = !!(
                 prevParsedLine &&
-                prevParsedLine.quoteDepth === parsedQuoteLine.quoteDepth &&
+                prevParsedLine.quoteDepth >= parsedQuoteLine.quoteDepth &&
                 prevParsedLine.indentWidth === parsedQuoteLine.indentWidth &&
                 prevParsedLine.content.trim() !== ''
             );
             const hasNextContent = !!(
                 nextParsedLine &&
-                nextParsedLine.quoteDepth === parsedQuoteLine.quoteDepth &&
+                nextParsedLine.quoteDepth >= parsedQuoteLine.quoteDepth &&
                 nextParsedLine.indentWidth === parsedQuoteLine.indentWidth &&
                 nextParsedLine.content.trim() !== ''
             );
@@ -1925,11 +1997,13 @@ export class MarkdownDocument {
                 const markerLineEnding = run.length > 0
                     ? (run[run.length - 1].lineEnding || '\n')
                     : '\n';
+                const indent = ' '.repeat(keepInListItems && hasNextContent ? listItems.columnFor(nextParsedLine!.content) : 0);
                 for (let k = 0; k < emptyLineCount; k++) {
-                    emitEmptyBlockquoteMarker(parsedQuoteLine.prefixTrimmed, markerLineEnding);
+                    emitEmptyBlockquoteMarker(parsedQuoteLine.prefixTrimmed, indent, markerLineEnding);
                 }
             }
 
+            listItems.read('');
             i = j - 1;
         }
 
@@ -1990,7 +2064,7 @@ export class MarkdownDocument {
         }
 
         const output: string[] = [];
-        const fencedLines = this.getFencedCodeLines(markdown);
+        const fencedLines = getFencedCodeLines(markdown);
 
         for (const [index, segment] of segments.entries()) {
             const lineEnding = segment.endsWith('\r\n')
@@ -2063,46 +2137,6 @@ export class MarkdownDocument {
 
     private isHtmlTagLikeAngleToken(token: string): boolean {
         return /^<\/?[A-Za-z][\w:-]*(?:\s[^<>]*)?\/?>$/.test(token);
-    }
-
-    private parseFenceOpeningLine(line: string): { marker: '`' | '~'; length: number } | null {
-        const match = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-        if (!match) {
-            return null;
-        }
-
-        const markerRun = match[1];
-        const marker = markerRun[0] as '`' | '~';
-        // Backticks in the info string make a backtick fence invalid. Such a
-        // line may instead be a valid multi-backtick inline code span.
-        if (marker === '`' && match[2].includes('`')) {
-            return null;
-        }
-        return { marker, length: markerRun.length };
-    }
-
-    private isFenceClosingLine(line: string, marker: '`' | '~', minLength: number): boolean {
-        const indentMatch = line.match(/^ {0,3}/);
-        const indentLength = indentMatch ? indentMatch[0].length : 0;
-        const content = line.slice(indentLength);
-
-        let markerCount = 0;
-        while (markerCount < content.length && content[markerCount] === marker) {
-            markerCount++;
-        }
-
-        if (markerCount < minLength) {
-            return false;
-        }
-
-        for (let i = markerCount; i < content.length; i++) {
-            const char = content[i];
-            if (char !== ' ' && char !== '\t') {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     private stripTrailingCarriageReturn(line: string): string {

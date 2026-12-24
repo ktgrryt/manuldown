@@ -929,7 +929,10 @@ test('initial document state is seeded before delayed normalization', () => {
     assert.ok(imageNormalizationIndex >= 0 && imageNormalizationIndex < seedIndex);
     assert.ok(seedIndex < updatingEndsIndex);
     assert.ok(seedIndex < timeoutIndex);
-    assert.equal(initHandlerSource.lastIndexOf('stateManager.seedState();'), seedIndex);
+    // The normalized DOM replaces that state only if nothing has been edited since.
+    assert.match(initHandlerSource.slice(timeoutIndex),
+        /if \(localUpdateRevision === loadedRevision && !isComposing\) \{[^}]*stateManager\.seedState\(\);\s*\}/);
+    assert.equal(initHandlerSource.split('stateManager.seedState();').length, 3);
 });
 
 test('history shortcuts force the restored change location into view', () => {

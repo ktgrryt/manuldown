@@ -9,6 +9,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 ### Fixed
 - Keep the caret on the same text, and at the same height on screen, when the file changes outside the editor (format on save, Git, another editor or tool). It used to move to a different line, list item, or table cell when content was added or removed above it, and to the start of the document after choosing "Reload External Changes".
 - Fix Japanese and other IME input at the start of a block directly below a code block merging that block into the code and moving the caret there.
+- Fix Japanese and other IME input at the start of a block directly below an HTML block. The text appeared inside the HTML block and was never saved, and the first letter stayed behind.
 - Fix the first letter staying in the text ("kか") when Japanese or other IME input starts right after inline math.
 - Keep strikethrough when typing after deleting part of its text, or when pasting plain text into it. The formatting used to be removed from the whole strikethrough, and typed text went in front of it. Deleting all of its text still ends the formatting.
 - Fix Japanese and other IME input being struck through right after all text of a strikethrough was deleted, and strikethrough turned on elsewhere after such a deletion not applying to the typed text.
@@ -20,8 +21,41 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - Save the spaces typed in the editor as ordinary spaces. Many edits, such as Enter next to a space or deleting a word, used to write an invisible no-break space (U+00A0) to the file, which broke searches and showed up in diffs. No-break spaces the file already has are kept, and so is an indent of two or more spaces typed at the start of a line, which Markdown cannot store as ordinary spaces.
 - Make a task when `[ ] ` or `[x] ` is typed at the start of a list item, so typing `- [ ] task` works. It used to be saved as the text `\[ \]`.
 - Fix ArrowDown and ArrowUp skipping footnotes that are written between other blocks, and stopping at a footnote's number instead of its text.
-- Keep the space between an image and the text after it when typing at the start of that text.
+- Keep the spaces between an image and the text beside it when that text is edited.
 - Fix the callout type and format menus closing right after they opened when a late resize or scroll event arrived.
+- Stop deleting more than intended with Backspace and Delete (also with Option, Command, or Ctrl):
+  - Backspace at the start of the text below a table deleted that whole paragraph, and Delete at the end of the line above a table deleted the table when the key was held.
+  - Backspace, Delete, or Ctrl+K at the checkbox of a nested task also deleted the task it belongs to, and sometimes the whole document. The tasks below it are kept now, too.
+  - Joining two lines deleted the formulas in the second line, and an image at its start. Delete before a footnote definition moved the note's text into the paragraph and deleted the note.
+  - Deleting the only letter of a list item also deleted a rule, an empty table, or an empty quotation below it, or an image next to the letter.
+  - Deleting a word or a selection next to an image, a formula, or a footnote took that object, or the next block, along.
+- Keep raw HTML tags that stand next to each other, such as `<kbd>A</kbd><kbd>B</kbd>`, when another place of the file is edited. Every save after an edit used to drop some of them.
+- Change only what was edited in the file. Editing one letter used to rewrite the whole block, and to add blank lines elsewhere in files with task lists, quotations, or tables.
+- Fix edits no longer being saved, and Undo no longer working, after Japanese or other IME input at the edge of a table.
+- Fix edits not being saved while a list item that starts with a code block is followed by an empty line, and code in lists being changed when the list was edited, for example `* * *` becoming two lines.
+- Keep a rule (`---`), a table, or code in a list item that has no text of its own. They were not saved, or were saved in a form that other Markdown viewers show outside of the list.
+- Keep line breaks in list items. One Backspace anywhere in a list used to remove them from all of its items.
+- Fix an empty formula block (`$$`) followed by another one being saved with mixed-up delimiters.
+- Fix Enter and Backspace in lists with blank lines between the items, in tables and inline code inside of lists, next to images and formulas, and in an emptied task, where Enter checked the box instead of ending the list.
+- Fix Delete in an empty line above a task, which broke the task into the text "[ ]", or did nothing the first time in a list. In an empty list item it also took the item below apart when that had several paragraphs, a quotation, or code.
+- Fix Delete at the end of a task, or in an empty one, that has nested items. It could save the joined text in front of the bullet of the next item (`text- item`), or delete the nested items. Fix Delete doing nothing above an empty item that has nested items, the caret going to the wrong place after an empty callout in a list was deleted, and Backspace in an empty line below an image in a list deleting the image or the list.
+- Fix Backspace in the first line of a paragraph in a quotation, which moved the line above the whole quotation when a list, code, a heading, or a table was in front of it.
+- Fix Delete in front of an image leaving a line break, Backspace behind an image only deleting the space between them, and Backspace doing nothing between an image and bold text. In front of a formula or footnote behind inline code, Delete moved it or deleted the next object.
+- Fix typing, IME input, Enter, and paste over a selection that spans several blocks or ends next to an image or a formula. They could lose or repeat text, drop table rows, or remove the list or heading formatting.
+- Fix a stray backslash saved when a heading, a list, or code is pasted next to a line break.
+- Fix typing after a triple click joining the next paragraph to the replaced one.
+- Fix the checkbox, list, quotation, heading, code, and formula buttons when several blocks are selected or the block has formulas, footnotes, or images. They could delete or reorder text.
+- Fix ArrowUp and ArrowDown jumping back, staying in place, or skipping a line near images, tables, formulas, and nested lists.
+- Fix the caret jumping in list items that have more content below a nested list. ArrowLeft at the start of a nested item went down to the paragraph below the list, ArrowRight skipped that paragraph, and deleting its last letter sent the caret to the first line of the item. Fix the arrow keys getting stuck at the language label of code in a list, and skipping the empty line of a task.
+- Keep the order of the content of a list item with Tab, Shift+Tab, and Enter. Paragraphs, images, tables, and code below a nested list moved above it, or into another item. Enter in the text of an item now takes everything below the caret along to the new item, and the caret stays in the new item.
+- Fix Backspace and Delete at an empty line of a task that has more content below it. They did nothing, or left the caret in front of the checkbox.
+- Stop changing the file when the caret only moves. The arrow keys added an empty paragraph next to a quotation at the end of a list item, and next to a rule at the edge of a list item, a quotation, or a callout, instead of going on to the next line.
+- Stop at rules and images in lists with ArrowDown and ArrowUp, as outside of lists.
+- Fix the language field of a new code block sometimes closing right after it opened.
+- Put the caret where the edit was after Undo and Redo, and fix Undo stopping right after a code block was inserted. Undo in the search, formula, and code language fields no longer changes the document behind the history.
+- Show numbered lists that are indented by two or three spaces, and a table that starts a list item, as such. They used to appear as plain text. Content of a "10." item below a nested list is no longer shown as code. Paragraphs, quotations, and code now stay in a nested item that is indented by an unusual number of spaces, such as three. A footnote may directly follow the definition of a link.
+- Keep typed text that looks like Markdown as text after the file is opened again, such as `#`, `1.`, `~~~`, or a heading that ends in ` #`, and keep typed URLs with `_`, `~`, or `$` working.
+- Fix bold, italic, and strikethrough next to letters when the formatted text starts or ends with punctuation, code, or a link.
 
 ## [2.6.15] - 2026-12-22
 

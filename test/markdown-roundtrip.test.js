@@ -1658,7 +1658,7 @@ test('editing footnote prose keeps multiline raw HTML and comments as their orig
             const root = require('@mixmark-io/domino').createWindow(`<div id="root">${convert(source).html}</div>`).document;
             root.querySelector('.mdw-footnote-content p').textContent = 'Edited.';
             const edited = new MarkdownEditorProvider({}).htmlToMarkdown(root.getElementById('root').innerHTML, createTextDocument(source));
-            assert.equal(edited, source.replace('Original.', 'Edited.').replace(/\t/g, '    '));
+            assert.equal(edited, source.replace('Original.', 'Edited.'));
             assert.doesNotMatch(edited, /```/);
             assert.equal(convert(edited).markdown, edited);
         }
@@ -2016,7 +2016,7 @@ test('what the editor writes for empty tasks and line breaks opens the same way'
     ]) {
         assert.equal((open(source).match(/<input /g) || []).length, checkboxes, source);
     }
-    assert.equal(save('<ul><li><input type="checkbox"> a</li><li><input type="checkbox"> </li></ul>'), '- [ ]  a\n- [ ]\n');
+    assert.equal(save('<ul><li><input type="checkbox"> a</li><li><input type="checkbox"> </li></ul>'), '- [ ] a\n- [ ]\n');
 
     // "<br>" is the only line break a table cell or a heading can have.
     assert.equal(save('<h2>a<br>b</h2>'), '## a<br>b\n');

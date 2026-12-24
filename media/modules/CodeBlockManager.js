@@ -2318,6 +2318,7 @@ export class CodeBlockManager {
 
                 editingInput = null;
                 delete langLabel.__handleCursorMove;
+                delete langLabel.__handleHistory;
                 langLabel.classList.remove('editing');
                 hideSuggestions();
                 langLabel.textContent = newLang;
@@ -2351,6 +2352,15 @@ export class CodeBlockManager {
                     ? Math.min(valueLength, (start !== end ? end : end + 1))
                     : Math.max(0, (start !== end ? start : start - 1));
                 editingInput.setSelectionRange(next, next);
+            };
+
+            // Undo restores a changed language, and otherwise goes to the document.
+            langLabel.__handleHistory = (direction) => {
+                const isChanged = editingInput.value !== currentLang;
+                if (!isChanged || direction === 'undo') {
+                    finishEditing(false, isChanged);
+                }
+                return isChanged;
             };
 
             langLabel.__handleCursorMove = (direction) => {

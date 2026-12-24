@@ -91,9 +91,9 @@ async function createFixture(html) {
     };
     const names = [
         'handleBackspace', 'handleBackspaceAfterMathBlock', 'placeCollapsedCaret',
-        'hasDirectTextContent', 'getDirectTextContent', 'isRangeAtListItemStart',
+        'hasDirectTextContent', 'getDirectTextContent', 'isRangeAtListItemStart', 'isAfterObject',
         'hasCheckboxAtStart', 'hasCheckbox', 'getCheckboxInListItemDirectContent',
-        'listItemHasDirectImage', 'hasNestedListChild', 'getFirstDirectTextNode',
+        'listItemHasDirectObject', 'hasNestedListChild', 'getFirstDirectTextNode',
         'unwrapListItemContent', 'isIgnorableEditorTextValue', 'isEditorEffectivelyEmpty',
         'isRenderableEditorNode', 'isEffectivelyEmptyBlock', 'getClosestBlockElement',
         'isAtBlockStartForRange', 'performEditorHistoryCommand',
@@ -122,6 +122,9 @@ async function createFixture(html) {
             pendingForwardMergeListItem: null,
         };
         const execEditorCommand = (command, value = null) => document.execCommand(command, false, value);
+        const joinLineBlocks = () => false;
+        const joinTextIntoCodeBlock = () => false;
+        const tableManager = { keepBlockAbove: () => false };
         ${editorSource.slice(deferredStart, deferredEnd)}
         ${editorSource.slice(keyFlushStart, keyFlushEnd)}
         ${names.map(extractFunction).join('\n')}

@@ -9,6 +9,13 @@ export function isExecCommandAvailable(targetDocument = typeof document !== 'und
     return Boolean(targetDocument && typeof targetDocument.execCommand === 'function');
 }
 
+let editingGuard = null;
+
+/** `prepare` and `finish` run around every command that edits the document. */
+export function guardEditingCommands(guard) {
+    editingGuard = guard;
+}
+
 export function execEditorCommand(
     command,
     value = null,
@@ -17,8 +24,13 @@ export function execEditorCommand(
     if (!isExecCommandAvailable(targetDocument)) {
         return false;
     }
-    if (arguments.length < 2) {
-        return targetDocument.execCommand(command);
+    const guard = /^(?:copy|undo|redo)$/.test(command) ? null : editingGuard;
+    guard?.prepare(command);
+    try {
+        return arguments.length < 2
+            ? targetDocument.execCommand(command)
+            : targetDocument.execCommand(command, false, value);
+    } finally {
+        guard?.finish(command);
     }
-    return targetDocument.execCommand(command, false, value);
 }

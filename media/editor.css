@@ -598,6 +598,10 @@ body[data-toc-visible="true"] {
     position: relative;
 }
 
+#editor li[data-mdw-loose="true"] {
+    margin: 0.5em 0;
+}
+
 /* Give an image-only item its own first line. With only block-level content,
    Chromium can align its marker with the first line of a nested list instead. */
 #editor li.image-only-list-item>img:first-child,

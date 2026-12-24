@@ -1029,6 +1029,13 @@ export function createLinkPopoverController(deps) {
 
     const dismissLinkPopoverForHistoryRestore = () => hideLinkPopover(true);
 
+    const fieldStartValues = new WeakMap();
+    document.addEventListener?.('focusin', event => {
+        if (/^(?:INPUT|TEXTAREA)$/.test(event.target?.tagName)) {
+            fieldStartValues.set(event.target, event.target.value);
+        }
+    });
+
     const performAuxiliaryHistoryCommand = (direction) => {
         if (performLinkInputHistory(direction)) {
             return true;
@@ -1038,6 +1045,10 @@ export function createLinkPopoverController(deps) {
         if (!activeElement) return false;
         if (searchManager.shouldPreferEditorHistory(activeElement)) {
             return false;
+        }
+        const languageLabel = activeElement.closest?.('.code-block-language');
+        if (languageLabel?.__handleHistory) {
+            return languageLabel.__handleHistory(direction);
         }
         const tagName = String(activeElement.tagName || '').toUpperCase();
         const inputType = tagName === 'INPUT'
@@ -1055,8 +1066,14 @@ export function createLinkPopoverController(deps) {
             activeElement.isContentEditable === true;
         if (!isTextInput && !isTextArea && !isStandaloneContentEditable) return false;
 
+        // The browser keeps one history for the whole page. When nothing is left
+        // to undo in the field, it would change the document behind our history.
+        const value = activeElement.value;
+        if (direction === 'undo' && !isStandaloneContentEditable && value === fieldStartValues.get(activeElement)) {
+            return false;
+        }
         execEditorCommand(direction === 'redo' ? 'redo' : 'undo');
-        return true;
+        return isStandaloneContentEditable || direction === 'undo' || activeElement.value !== value;
     };
 
     // Sync snapshots call this in commit-only mode. If it changes the DOM,

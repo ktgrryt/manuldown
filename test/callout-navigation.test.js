@@ -392,6 +392,9 @@ for (const body of ['<p>First</p><p>Last</p>', '<p><br></p>']) {
                 const helpers = editorFunctions(f, ['deleteCodeBlock'], {
                     getNextElementSibling: node => node.nextElementSibling,
                     getPreviousElementSibling: node => node.previousElementSibling,
+                    isRenderableEditorNode: node => node.nodeType === 1 || node.data.trim() !== '',
+                    isInlineObject: () => false,
+                    isInlineFormatting: () => false,
                 });
                 helpers.deleteCodeBlock(f.editor.querySelector('pre'), f.selection);
                 const range = f.selection.getRangeAt(0);

@@ -19,7 +19,7 @@ main > :first-child { margin-top: 0; }
 p, ul, ol, blockquote, pre, table, .mdw-callout { margin: 0 0 .9em; }
 p[data-mdw-blankline] { margin: 0; }
 p, li, pre { widows: 3; orphans: 3; }
-ul, ol { padding-left: 1.8em; } li > p { margin-bottom: .35em; } li > ul, li > ol { margin-bottom: .25em; }
+ul, ol { padding-left: 1.8em; } li > p, li[data-mdw-loose] { margin-bottom: .35em; } li[data-mdw-loose] > p { margin-top: .35em; } li > ul, li > ol { margin-bottom: .25em; }
 li[data-export-block], li:has(+ li[data-export-block]) { position: relative; }
 li > p:has(+ ul), li > p:has(+ ol) { break-after: avoid-page; }
 li > ul:first-of-type, li > ol:first-of-type { break-before: avoid-page; }

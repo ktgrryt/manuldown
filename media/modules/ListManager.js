@@ -78,16 +78,19 @@ export class ListManager {
         return { wrapper, sublist };
     }
 
-    // Items appended here must come after everything already nested in
-    // listItem, so only its last nested list can take them. Joining an earlier
-    // list of the same type put them above the children of the other type.
+    _isBlankText(node) {
+        return node.nodeType === Node.TEXT_NODE && /^[ \t\r\n]*$/.test(node.data);
+    }
+
+    // Items appended here must come after everything already in listItem, so
+    // only a list at its end can take them. Joining an earlier list put them
+    // above the paragraphs, or the children of the other type, that follow it.
     _ensureDirectSublist(listItem, tagName) {
         if (!listItem || listItem.tagName !== 'LI') {
             return null;
         }
         const normalizedTagName = tagName === 'OL' ? 'OL' : 'UL';
-        const nestedLists = this._getDirectNestedLists(listItem);
-        let sublist = nestedLists[nestedLists.length - 1];
+        let sublist = Array.from(listItem.childNodes).filter((node) => !this._isBlankText(node)).pop();
         if (!sublist || sublist.tagName !== normalizedTagName) {
             sublist = document.createElement(normalizedTagName);
             listItem.appendChild(sublist);
@@ -95,10 +98,36 @@ export class ListManager {
         return sublist;
     }
 
-    _detachDirectNestedLists(listItem) {
-        const nestedLists = this._getDirectNestedLists(listItem);
-        nestedLists.forEach((nestedList) => nestedList.remove());
-        return nestedLists;
+    /** The node and everything after it in its parent. */
+    _getContentFrom(node) {
+        const nodes = [];
+        for (; node; node = node.nextSibling) {
+            if (!this._isBlankText(node)) nodes.push(node);
+        }
+        return nodes;
+    }
+
+    /** The same for a list: text after it becomes a paragraph, so it joins no other text. */
+    _getBlocksFrom(node) {
+        const isBlock = (content) => this._isListElement(content) || content.tagName === 'TABLE' || content.tagName === 'HR' ||
+            (content.nodeType === Node.ELEMENT_NODE && this.domUtils.isBlockElement(content));
+        const blocks = [];
+        let paragraph = null;
+        this._getContentFrom(node).forEach((content) => {
+            if (isBlock(content)) {
+                paragraph = null;
+                blocks.push(content);
+                return;
+            }
+            if (!paragraph) {
+                if (content.tagName === 'BR') return;
+                paragraph = document.createElement('p');
+                content.before(paragraph);
+                blocks.push(paragraph);
+            }
+            paragraph.appendChild(content);
+        });
+        return blocks;
     }
 
     _collectFollowingListItems(listItem) {
@@ -161,7 +190,8 @@ export class ListManager {
                 listItem.insertBefore(targetTextNode, firstSublist);
             }
 
-            if (cursorNode && listItem.contains(cursorNode)) {
+            // The caret may be in content that has moved to another item.
+            if (cursorNode && cursorNode !== this.editor && this.editor.contains(cursorNode)) {
                 try {
                     const range = document.createRange();
                     const safeOffset = Math.max(0, Math.min(
@@ -231,21 +261,24 @@ export class ListManager {
             sublist = wrapperInfo.sublist;
         }
 
-        const detachedNestedLists = this._detachDirectNestedLists(listItem);
+        // Children, and the content below them, stay at their depth: a list of the
+        // same type joins the sublist after the item, the rest follows it in order.
+        const stayingContent = this._getBlocksFrom(this._getDirectNestedLists(listItem)[0]);
         sublist.appendChild(listItem);
-
-        // Children stay at their depth: a list of the same type joins the
-        // sublist after the item, others follow it in order.
-        let lastPlacedList = sublist;
-        detachedNestedLists.forEach((nestedList) => {
-            if (lastPlacedList === sublist && nestedList.tagName === sublist.tagName) {
-                while (nestedList.firstElementChild) {
-                    sublist.appendChild(nestedList.firstElementChild);
+        const isWrapper = targetParentItem.getAttribute('data-mdw-indent-wrapper') === 'true';
+        let lastPlaced = sublist;
+        stayingContent.forEach((node) => {
+            if (lastPlaced === sublist && node.tagName === sublist.tagName) {
+                while (node.firstElementChild) {
+                    sublist.appendChild(node.firstElementChild);
                 }
-                nestedList.remove();
-            } else if (targetParentItem) {
-                targetParentItem.insertBefore(nestedList, lastPlacedList.nextSibling);
-                lastPlacedList = nestedList;
+                node.remove();
+            } else if (isWrapper && !this._isListElement(node)) {
+                // A wrapper with content of its own would show up as an empty item.
+                lastPlaced.lastElementChild.appendChild(node);
+            } else {
+                targetParentItem.insertBefore(node, lastPlaced.nextSibling);
+                lastPlaced = node;
             }
         });
 
@@ -280,48 +313,43 @@ export class ListManager {
         const cursorNode = currentRange ? currentRange.startContainer : null;
         const cursorOffset = currentRange ? currentRange.startOffset : 0;
 
-        const detachedNestedLists = this._detachDirectNestedLists(listItem);
         const followingSiblings = this._collectFollowingListItems(listItem);
-        // Lists after parentList in the parent item (of another list type)
-        // also come after listItem, so they move with the following siblings.
-        const followingLists = [];
-        for (let node = parentList.nextSibling; node; node = node.nextSibling) {
-            if (this._isListElement(node)) {
-                followingLists.push(node);
-            }
-        }
-        const insertBeforeNode = grandParentItem.nextSibling;
+        // What comes after parentList in the parent item (paragraphs, images, lists
+        // of another type) also comes after listItem, so it moves with the siblings.
+        const followingContent = this._getBlocksFrom(parentList.nextSibling);
 
-        grandParentList.insertBefore(listItem, insertBeforeNode);
+        grandParentList.insertBefore(listItem, grandParentItem.nextSibling);
 
+        // Children stay at their depth, and in their place among the other content.
         let continuationSublist = null;
-        const ensureContinuationSublist = () => {
-            if (!continuationSublist || !continuationSublist.isConnected) {
-                continuationSublist = this._ensureDirectSublist(listItem, parentList.tagName);
+        this._getContentFrom(listItem.firstChild).forEach((node) => {
+            if (!this._isListElement(node)) {
+                continuationSublist = null;
+                return;
             }
-            return continuationSublist;
-        };
-
-        detachedNestedLists.forEach((nestedList) => {
+            if (!continuationSublist) {
+                continuationSublist = document.createElement(parentList.tagName);
+                listItem.insertBefore(continuationSublist, node);
+            }
             const wrapper = document.createElement('li');
             this._markIndentWrapper(wrapper);
-            wrapper.appendChild(nestedList);
-            ensureContinuationSublist().appendChild(wrapper);
+            wrapper.appendChild(node);
+            continuationSublist.appendChild(wrapper);
         });
 
         followingSiblings.forEach((sibling) => {
-            ensureContinuationSublist().appendChild(sibling);
+            this._ensureDirectSublist(listItem, parentList.tagName).appendChild(sibling);
         });
 
-        followingLists.forEach((followingList) => {
-            const lastList = this._getDirectNestedLists(listItem).pop();
-            if (lastList && lastList.tagName === followingList.tagName) {
-                while (followingList.firstElementChild) {
-                    lastList.appendChild(followingList.firstElementChild);
+        followingContent.forEach((node) => {
+            const last = this._getContentFrom(listItem.firstChild).pop();
+            if (this._isListElement(node) && last?.tagName === node.tagName) {
+                while (node.firstElementChild) {
+                    last.appendChild(node.firstElementChild);
                 }
-                followingList.remove();
+                node.remove();
             } else {
-                listItem.appendChild(followingList);
+                listItem.appendChild(node);
             }
         });
 

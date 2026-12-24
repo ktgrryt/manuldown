@@ -373,6 +373,26 @@ export class DOMUtils {
     }
 
     /**
+     * In a list with empty lines between its items, the text of an item is in a
+     * paragraph. A task has its text right after the checkbox instead.
+     */
+    unwrapItemText(listItem) {
+        const paragraph = listItem.firstElementChild;
+        if (paragraph?.tagName !== 'P') return;
+        const selection = window.getSelection();
+        const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+        const { startContainer, startOffset, endContainer, endOffset } = range || {};
+        listItem.setAttribute('data-mdw-loose', 'true');
+        const start = Array.prototype.indexOf.call(listItem.childNodes, paragraph);
+        paragraph.replaceWith(...paragraph.childNodes);
+        if (!range || (!listItem.contains(startContainer) && startContainer !== paragraph)) return;
+        // Moving the nodes drops the selection inside them.
+        selection.setBaseAndExtent(
+            ...(startContainer === paragraph ? [listItem, start + startOffset] : [startContainer, startOffset]),
+            ...(endContainer === paragraph ? [listItem, start + endOffset] : [endContainer, endOffset]));
+    }
+
+    /**
      * 要素がブロック要素かどうかを判定
      * @param {Element} element - チェックする要素
      * @returns {boolean} ブロック要素の場合true
@@ -854,6 +874,17 @@ export class DOMUtils {
         return Array.from(node.childNodes || [], child => this.getTextWithoutCaretAnchors(child)).join('');
     }
 
+    /** Remove the anchors themselves, and keep every other node and the caret. */
+    deleteCaretAnchors(node) {
+        if (node.nodeType === 3) {
+            const offset = this.getCaretAnchorOffset(node);
+            if (offset >= 0) node.deleteData(offset, 1);
+            delete node.mdwCaretAnchor;
+        } else {
+            Array.from(node.childNodes || []).forEach(child => this.deleteCaretAnchors(child));
+        }
+    }
+
     /** Remove editor UI while preserving document text in the outgoing HTML. */
     getCleanedHTML(options = {}) {
         const historyComparable = options.historyComparable === true;
@@ -950,12 +981,7 @@ export class DOMUtils {
         // them in the history fingerprint makes a cursor move look like an edit,
         // which can add a no-op Undo step and clear Redo.
         const removeTransientClass = (selector, className) => {
-            clone.querySelectorAll(selector).forEach(element => {
-                element.classList.remove(className);
-                if (element.getAttribute('class') === '') {
-                    element.removeAttribute('class');
-                }
-            });
+            clone.querySelectorAll(selector).forEach(element => element.classList.remove(className));
         };
         removeTransientClass('.md-table-cell-selected', 'md-table-cell-selected');
         removeTransientClass('.md-table-structure-selected-cell', 'md-table-structure-selected-cell');
@@ -971,6 +997,8 @@ export class DOMUtils {
         removeTransientClass('.md-opaque-selected', 'md-opaque-selected');
         removeTransientClass('.mdw-callout-title.nav-selected', 'nav-selected');
         clone.querySelectorAll('.mdw-callout-title').forEach(title => title.setAttribute('aria-expanded', 'false'));
+        // Taking such a class off, here or in the editor, leaves an empty attribute.
+        clone.querySelectorAll('[class=""]').forEach(element => element.removeAttribute('class'));
 
         if (historyComparable) {
             // A TOC's presence is editable; its generated links are derived from
@@ -1052,8 +1080,13 @@ export class DOMUtils {
                 const raw = textNode.textContent || '';
                 if (raw === '') return false;
                 if (/[\r\n\t\f\v]/.test(raw)) return false;
-                return hasMeaningfulInlineSibling(textNode.previousSibling) &&
-                    hasMeaningfulInlineSibling(textNode.nextSibling);
+                // Splitting text around the caret can leave empty text nodes behind.
+                const skipEmpty = (node, side) => {
+                    while (node?.nodeType === Node.TEXT_NODE && node.textContent === '') node = node[side];
+                    return node;
+                };
+                return hasMeaningfulInlineSibling(skipEmpty(textNode.previousSibling, 'previousSibling')) &&
+                    hasMeaningfulInlineSibling(skipEmpty(textNode.nextSibling, 'nextSibling'));
             };
 
             // まず、空白のみのテキストノードとBRタグを削除
@@ -1248,7 +1281,12 @@ export class DOMUtils {
                 // 先頭ZWSPがあると折り返し位置になり、1行目が空白になることがある。
                 const desired = normalized;
                 if (rawText !== desired) {
-                    code.textContent = desired;
+                    if (code.firstElementChild) {
+                        // Keep the line breaks of code in a table cell.
+                        this.deleteCaretAnchors(code);
+                    } else {
+                        code.textContent = desired;
+                    }
                 }
             }
         });
@@ -1257,6 +1295,7 @@ export class DOMUtils {
             activeCode &&
             activeOffset !== null &&
             selection &&
+            !activeCode.firstElementChild &&
             activeCode.isConnected &&
             this.editor.contains(activeCode)
         ) {
@@ -1338,6 +1377,14 @@ export class DOMUtils {
             cleaned = true;
         });
 
+        // Moving a node out of its element drops a selection inside it. Chromium
+        // leaves the caret in such a SPAN after deleting across blocks.
+        const selection = typeof window !== 'undefined' ? window.getSelection?.() : null;
+        const ends = selection?.rangeCount
+            ? [[selection.anchorNode, selection.anchorOffset], [selection.focusNode, selection.focusOffset]]
+            : [];
+        let movedSelection = false;
+
         this.editor.querySelectorAll('font, span').forEach(element => {
             if (isSyntaxHighlightToken(element) ||
                 isTableStructureHandle(element) ||
@@ -1353,12 +1400,27 @@ export class DOMUtils {
             const parent = element.parentNode;
             if (!parent) return;
 
+            const index = Array.prototype.indexOf.call(parent.childNodes, element);
+            for (const end of ends) {
+                if (end[0] === element) {
+                    end[0] = parent;
+                    end[1] += index;
+                    movedSelection = true;
+                } else if (end[0] === parent && end[1] > index) {
+                    end[1] += element.childNodes.length - 1;
+                } else if (end[0] && element.contains(end[0])) {
+                    movedSelection = true;
+                }
+            }
             while (element.firstChild) {
                 parent.insertBefore(element.firstChild, element);
             }
             element.remove();
             cleaned = true;
         });
+        if (movedSelection) {
+            selection.setBaseAndExtent(...ends[0], ...ends[1]);
+        }
 
         // 連続するテキストノードを結合（正規化）
         if (cleaned) {

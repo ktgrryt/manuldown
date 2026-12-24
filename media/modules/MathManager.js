@@ -5,6 +5,9 @@
  * cloned selections and saved HTML never contain KaTeX markup.
  */
 const FORMULA_SELECTOR = 'span[data-mdw-math]';
+const KEPT_SOURCE_ATTRIBUTE = 'data-mdw-math-kept-source';
+// A private character, which no document or caret anchor uses.
+const JOIN_ANCHOR = '\uf8e7';
 
 const KATEX_OPTIONS = {
     throwOnError: false,
@@ -84,6 +87,8 @@ export class MathManager {
         this.session = null;
         this.selectedFormula = null;
         this.pointerDown = null;
+        this.joinAnchor = null;
+        this.joinsTasks = true;
     }
 
     get document() {
@@ -267,6 +272,168 @@ export class MathManager {
      * Load, history restores, paste and Markdown shortcuts all add formulas as
      * plain DOM. Render whatever appears or changes, wherever it came from.
      */
+    /**
+     * Joining two blocks makes Chromium copy what it moves, without text that is
+     * not drawn. That is the source of a formula, so keep it in an attribute. It
+     * also deletes a formula or image that starts the second block or follows the
+     * selection there, unless text is in front of it. A selected line that ends
+     * with an object is deleted with its paragraph, unless text is behind it.
+     * `replacesSelection`: the edit deletes what is selected.
+     */
+    prepareNativeEdit(deleteDirection = null, replacesSelection = true) {
+        this.finishNativeEdit();
+        for (const formula of this.editor.querySelectorAll(FORMULA_SELECTOR)) {
+            formula.setAttribute(KEPT_SOURCE_ATTRIBUTE, formula.textContent || '');
+        }
+        const range = this.getRange();
+        if (!range || !this.editor.contains(range.commonAncestorContainer)) return;
+        const isSelection = !range.collapsed;
+        const object = isSelection ? this.getObjectAfterSelection(range) : this.getFormulaAtJoin(range, deleteDirection);
+        const lastObject = isSelection && !object ? this.getObjectEndingSelectedLine(range) : null;
+        if (!object && !lastObject) {
+            if (isSelection && replacesSelection && this.isFirstBlockKept(range)) this.anchorSelectionStart(range);
+            return;
+        }
+        this.joinAnchor = this.document.createTextNode(JOIN_ANCHOR);
+        if (object) object.before(this.joinAnchor);
+        else lastObject.after(this.joinAnchor);
+        const selection = this.window.getSelection();
+        if (isSelection) selection.setBaseAndExtent(range.startContainer, range.startOffset, this.joinAnchor, 0);
+        else if (deleteDirection === 'backward') selection.collapse(this.joinAnchor, 0);
+    }
+
+    finishNativeEdit() {
+        for (const formula of this.editor.querySelectorAll(`[${KEPT_SOURCE_ATTRIBUTE}]`)) {
+            const tex = formula.getAttribute(KEPT_SOURCE_ATTRIBUTE);
+            formula.removeAttribute(KEPT_SOURCE_ATTRIBUTE);
+            if (formula.textContent !== tex) formula.textContent = tex;
+        }
+        if (!this.joinAnchor) return;
+        // The browser may have copied it to the block before.
+        const caret = this.window.getSelection()?.anchorNode;
+        const blocks = [this.joinAnchor, caret].map(node =>
+            (node?.nodeType === 1 ? node : node?.parentElement)?.closest('p, li, h1, h2, h3, h4, h5, h6'));
+        this.joinAnchor = null;
+        for (const block of new Set(blocks)) {
+            const walker = block ? this.document.createTreeWalker(block, 4) : null;
+            while (walker?.nextNode()) {
+                const offset = walker.currentNode.data.indexOf(JOIN_ANCHOR);
+                if (offset >= 0) walker.currentNode.deleteData(offset, 1);
+            }
+            if (block && !block.firstElementChild && block.textContent === '') {
+                block.appendChild(this.document.createElement('br'));
+            }
+        }
+        // Between a text and a formula, the next letter would go after the formula.
+        const selection = this.window.getSelection();
+        const text = selection?.isCollapsed && selection.anchorNode?.nodeType === 1
+            ? selection.anchorNode.childNodes[selection.anchorOffset - 1] : null;
+        if (text?.nodeType === 3 && text.nextSibling?.nodeType === 1 && this.editor.contains(text)) {
+            selection.collapse(text, text.data.length);
+        }
+    }
+
+    /**
+     * Chromium removes a block that is selected from its start, and leaves an
+     * empty task or line break in its place. With text in front of the
+     * selection, it adds what follows the selection to that block.
+     */
+    anchorSelectionStart(range) {
+        const { startContainer, startOffset, endContainer, endOffset } = range;
+        this.joinAnchor = this.document.createTextNode(JOIN_ANCHOR);
+        const isText = startContainer.nodeType === 3;
+        if (isText && startOffset > 0) startContainer.splitText(startOffset).before(this.joinAnchor);
+        else if (isText) startContainer.before(this.joinAnchor);
+        else startContainer.insertBefore(this.joinAnchor, startContainer.childNodes[startOffset] || null);
+        const end = this.window.getSelection();
+        end.setBaseAndExtent(this.joinAnchor, 1, endContainer, endOffset);
+    }
+
+    /** Whether a selection from the start of a task or into a table leaves its first block in place. */
+    isFirstBlockKept(range) {
+        const elementOf = node => node.nodeType === 1 ? node : node.parentElement;
+        const blocks = 'p, li, h1, h2, h3, h4, h5, h6';
+        const start = elementOf(range.startContainer);
+        const end = elementOf(range.endContainer);
+        const block = start.closest(blocks);
+        const task = start.closest('li')?.querySelector(':scope > input[type="checkbox"]')?.parentElement;
+        if (!block || start.closest('td, th, pre') || !(end.closest('td, th') ||
+            (this.joinsTasks && task && end.closest('li') && end.closest('li') !== task))) return false;
+        const before = this.document.createRange();
+        before.setStart(block, 0);
+        before.setEnd(range.startContainer, range.startOffset);
+        return isZeroWidthText(before.toString().trim()) &&
+            !before.cloneContents().querySelector('img, br, [contenteditable="false"]');
+    }
+
+    /** The object at the end of the block, if the selection has everything in front of it on its line. */
+    getObjectEndingSelectedLine(range) {
+        const blocks = 'p, li, h1, h2, h3, h4, h5, h6';
+        const { startContainer, endContainer } = range;
+        const startBlock = (startContainer.nodeType === 1 ? startContainer : startContainer.parentElement)?.closest(blocks);
+        const endBlock = (endContainer.nodeType === 1 ? endContainer : endContainer.parentElement)?.closest(blocks);
+        if (!startBlock || !endBlock) return null;
+        const rest = this.document.createRange();
+        const isBlank = () => isZeroWidthText(rest.toString().replace(/\s/g, '')) &&
+            !rest.cloneContents().querySelector('img, input, br, [contenteditable="false"]');
+        rest.setStart(startBlock, 0);
+        rest.setEnd(startContainer, range.startOffset);
+        if (!isBlank()) return null;
+        const list = Array.from(endBlock.children).find(child => /^(?:UL|OL)$/.test(child.nodeName));
+        rest.selectNodeContents(endBlock);
+        if (list) rest.setEndBefore(list);
+        if (rest.comparePoint(endContainer, range.endOffset) > 0) return null;
+        rest.setStart(endContainer, range.endOffset);
+        if (!isBlank()) return null;
+        const walker = this.document.createTreeWalker(endBlock, 5);
+        let object = null;
+        for (let node = walker.nextNode(); node && range.comparePoint(node, 0) <= 0; node = walker.nextNode()) {
+            if (node.parentElement.closest('[contenteditable="false"]')) continue;
+            if (node.nodeType === 1 && node.getAttribute('contenteditable') === 'false') object = node;
+            else if (node.nodeType === 3 && !isZeroWidthText(node.data.trim())) object = null;
+        }
+        return object;
+    }
+
+    getObjectAfterSelection({ endContainer, endOffset }) {
+        const isText = endContainer.nodeType === 3;
+        if (isText && !isZeroWidthText(endContainer.data)) return null;
+        let node = isText ? endContainer : endContainer.childNodes[endOffset];
+        while (node && (node.nodeType === 3 ? isZeroWidthText(node.data) : /^(?:STRONG|B|EM|I|DEL|S|STRIKE|A)$/.test(node.nodeName))) {
+            node = node.firstChild || node.nextSibling;
+        }
+        return node?.nodeType === 1 && node.matches(`${FORMULA_SELECTOR}, img`) ? node : null;
+    }
+
+    /** The formula at the start of the block that a delete at the caret joins to another. */
+    getFormulaAtJoin(range, direction) {
+        if (!direction) return null;
+        const { startContainer: container, startOffset: offset } = range;
+        let formula = this.getAdjacentFormula(range, 'forward');
+        if (direction === 'forward') {
+            if (formula || (container.nodeType === 3 && !isZeroWidthText(container.data.slice(offset)))) return null;
+            const isShown = node => node.nodeType === 3 ? !/^[\s\u200b\u2060\ufeff]*$/.test(node.data)
+                : node.matches(`${FORMULA_SELECTOR}, img, br, hr, input, [contenteditable="false"]`);
+            const following = this.document.createRange();
+            following.setStart(container, offset);
+            following.setEnd(this.editor, this.editor.childNodes.length);
+            const walker = this.document.createTreeWalker(this.editor, 5);
+            walker.currentNode = container;
+            let node = container.nodeType === 1 && container.childNodes[offset] || null;
+            if (node) walker.currentNode = node;
+            else node = walker.nextNode();
+            while (node && (following.comparePoint(node, 0) < 0 || !isShown(node))) node = walker.nextNode();
+            formula = node?.nodeType === 1 && node.matches(FORMULA_SELECTOR) ? node : null;
+        }
+        const block = formula?.closest('p, li, h1, h2, h3, h4, h5, h6');
+        if (!block) return null;
+        const before = this.document.createRange();
+        before.setStart(block, 0);
+        before.setEndBefore(formula);
+        return isZeroWidthText(before.toString()) &&
+            !before.cloneContents().querySelector('br, img, input, [contenteditable="false"]') ? formula : null;
+    }
+
     observe() {
         if (this.observer || typeof MutationObserver === 'undefined') return;
         this.observer = new MutationObserver(mutations => {

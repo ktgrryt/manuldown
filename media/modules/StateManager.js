@@ -16,6 +16,71 @@ function createInlineDataUrlTokenNonce() {
     return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 }
 
+const isText = node => node?.nodeType === 3;
+const textLength = node => String(node.data ?? node.textContent ?? '').length;
+
+/**
+ * A snapshot is read back from HTML, which joins adjacent text nodes and drops
+ * empty ones. Positions count the children the way they are in the snapshot.
+ */
+function* snapshotChildren(parent) {
+    let index = -1;
+    let previousIsText = false;
+    for (const [liveIndex, node] of Array.from(parent.childNodes || []).entries()) {
+        const isEmpty = isText(node) && textLength(node) === 0;
+        if (!isEmpty) {
+            if (!(isText(node) && previousIsText)) index++;
+            previousIsText = isText(node);
+        }
+        yield { node, liveIndex, index, isEmpty };
+    }
+}
+
+function snapshotIndex(node) {
+    for (const child of snapshotChildren(node.parentNode)) {
+        if (child.node === node) return child.index;
+    }
+    return -1;
+}
+
+function textLengthBefore(node) {
+    let length = 0;
+    for (let previous = node.previousSibling; isText(previous); previous = previous.previousSibling) {
+        length += textLength(previous);
+    }
+    return length;
+}
+
+function snapshotPath(editor, node) {
+    const path = [];
+    for (let current = node; current !== editor; current = current.parentNode) {
+        if (!current?.parentNode) return null;
+        const index = snapshotIndex(current);
+        if (index < 0) return null;
+        path.unshift(index);
+    }
+    return path;
+}
+
+function snapshotPosition(editor, container, offset) {
+    if (!isText(container)) {
+        let before = null;
+        for (const child of snapshotChildren(container)) {
+            if (child.liveIndex >= offset) break;
+            if (!child.isEmpty) before = child;
+        }
+        const next = Array.from(container.childNodes || []).slice(offset).find(node => !isText(node) || textLength(node) > 0);
+        if (!isText(before?.node) || !isText(next)) {
+            return { path: snapshotPath(editor, container), offset: container.childNodes ? (before ? before.index + 1 : 0) : offset };
+        }
+        container = before.node;
+        offset = textLength(before.node);
+    } else if (textLength(container) === 0 && container.parentNode) {
+        return snapshotPosition(editor, container.parentNode, Array.from(container.parentNode.childNodes).indexOf(container));
+    }
+    return { path: snapshotPath(editor, container), offset: offset + textLengthBefore(container) };
+}
+
 export class StateManager {
     constructor(editor, vscodeApi, options = {}) {
         this.editor = editor;
@@ -45,6 +110,23 @@ export class StateManager {
         this.pendingHistoryRestore = null;
         this.pendingSaveSelection = null;
         this.pendingChangeSelection = null;
+        this.changedSelection = null;
+        this.changedSelectionTimeout = null;
+        this.checkpointHold = null;
+    }
+
+    /**
+     * An edit that first deletes the selection and then inserts something is
+     * one step. Ignore checkpoints until the inserted part has been made.
+     */
+    holdCheckpoints() {
+        this.releaseCheckpoints();
+        this.checkpointHold = setTimeout(() => this.releaseCheckpoints(), 200);
+    }
+
+    releaseCheckpoints() {
+        clearTimeout(this.checkpointHold);
+        this.checkpointHold = null;
     }
 
     internInlineDataUrls(html) {
@@ -112,14 +194,15 @@ export class StateManager {
 
     captureCaretAnchors() {
         const anchors = [];
-        const visit = (node, path) => {
+        const visit = node => {
             const anchor = node.mdwCaretAnchor;
             if (anchor && node.nodeType === 3 && node.textContent[anchor.offset] === anchor.character) {
-                anchors.push({ path, character: anchor.character, offset: anchor.offset });
+                const { path, offset } = snapshotPosition(this.editor, node, anchor.offset);
+                anchors.push({ path, character: anchor.character, offset });
             }
-            Array.from(node.childNodes || []).forEach((child, index) => visit(child, [...path, index]));
+            Array.from(node.childNodes || []).forEach(visit);
         };
-        visit(this.editor, []);
+        visit(this.editor);
         return anchors.length ? anchors : null;
     }
 
@@ -174,13 +257,18 @@ export class StateManager {
         state.comparableHtml = comparableHtml === state.html ? null : comparableHtml;
         state.byteSize = (String(state.html || '').length * 2) +
             (typeof state.comparableHtml === 'string' ? state.comparableHtml.length * 2 : 0) +
-            this.estimateSelectionBytes(state.selection) + this.estimateSelectionBytes(state.caretAnchors);
+            this.estimateSelectionBytes(state.selection) + this.estimateSelectionBytes(state.selectionBefore) +
+            this.estimateSelectionBytes(state.caretAnchors);
         this.undoHistoryBytes += state.byteSize - previousByteSize;
         this.trimHistory();
         return true;
     }
 
-    createState(selection = this.saveSelection()) {
+    /**
+     * `selection` belongs to this state. `selectionBefore` is where the change
+     * that led to it began, in the DOM of the state before: Undo returns there.
+     */
+    createState(selection = this.saveSelection(), selectionBefore = null) {
         // getCleanedHTML can synchronize live checkbox attributes, so read the
         // restorable DOM only after producing the UI-independent comparison HTML.
         const comparableHtml = this.getCurrentComparableHtml();
@@ -191,10 +279,12 @@ export class StateManager {
             html,
             comparableHtml: storedComparableHtml,
             selection,
+            selectionBefore,
             caretAnchors,
             byteSize: (html.length * 2) +
                 (storedComparableHtml ? storedComparableHtml.length * 2 : 0) +
-                this.estimateSelectionBytes(selection) + this.estimateSelectionBytes(caretAnchors)
+                this.estimateSelectionBytes(selection) + this.estimateSelectionBytes(selectionBefore) +
+                this.estimateSelectionBytes(caretAnchors)
         };
     }
 
@@ -205,7 +295,8 @@ export class StateManager {
         }
         return (String(state.html || '').length * 2) +
             (typeof state.comparableHtml === 'string' ? state.comparableHtml.length * 2 : 0) +
-            this.estimateSelectionBytes(state.selection) + this.estimateSelectionBytes(state.caretAnchors);
+            this.estimateSelectionBytes(state.selection) + this.estimateSelectionBytes(state.selectionBefore) +
+            this.estimateSelectionBytes(state.caretAnchors);
     }
 
     resolvePastedImage(requestId, markdownPath, src) {
@@ -236,7 +327,8 @@ export class StateManager {
                 state.comparableHtml = comparable === state.html ? null : comparable;
                 state.byteSize = state.html.length * 2 +
                     (typeof state.comparableHtml === 'string' ? state.comparableHtml.length * 2 : 0) +
-                    this.estimateSelectionBytes(state.selection) + this.estimateSelectionBytes(state.caretAnchors);
+                    this.estimateSelectionBytes(state.selection) + this.estimateSelectionBytes(state.selectionBefore) +
+                    this.estimateSelectionBytes(state.caretAnchors);
                 this[byteCounter] += state.byteSize - previousBytes;
             }
         }
@@ -278,7 +370,8 @@ export class StateManager {
                 }
                 state.byteSize = state.html.length * 2 +
                     (typeof state.comparableHtml === 'string' ? state.comparableHtml.length * 2 : 0) +
-                    this.estimateSelectionBytes(state.selection) + this.estimateSelectionBytes(state.caretAnchors);
+                    this.estimateSelectionBytes(state.selection) + this.estimateSelectionBytes(state.selectionBefore) +
+                    this.estimateSelectionBytes(state.caretAnchors);
                 this[byteCounter] += state.byteSize - previousBytes;
             }
         }
@@ -380,37 +473,22 @@ export class StateManager {
             return null;
         }
         
-        /**
-         * ノードのパスを取得（エディタからの相対位置）
-         */
-        const getNodePath = (node) => {
-            const path = [];
-            let current = node;
-            
-            while (current && current !== this.editor) {
-                const parent = current.parentNode;
-                if (!parent) return null;
-                
-                const index = Array.from(parent.childNodes).indexOf(current);
-                if (index < 0) return null;
-                path.unshift(index);
-                current = parent;
-            }
-            
-            return current === this.editor ? path : null;
-        };
-
-        const startPath = getNodePath(range.startContainer);
-        const endPath = getNodePath(range.endContainer);
-        if (!startPath || !endPath) return null;
+        const start = snapshotPosition(this.editor, range.startContainer, range.startOffset);
+        const end = range.collapsed ? start : snapshotPosition(this.editor, range.endContainer, range.endOffset);
+        if (!start.path || !end.path) return null;
 
         return {
-            startPath,
-            startOffset: range.startOffset,
-            endPath,
-            endOffset: range.endOffset,
+            startPath: start.path,
+            startOffset: start.offset,
+            endPath: end.path,
+            endOffset: end.offset,
             collapsed: range.collapsed
         };
+    }
+
+    isInCalloutFrame(savedSelection) {
+        const node = savedSelection?.startPath?.reduce((parent, index) => parent?.childNodes?.[index], this.editor);
+        return !!node?.classList?.contains('mdw-callout');
     }
 
     /**
@@ -441,8 +519,14 @@ export class StateManager {
             const normalizedOffset = Number.isSafeInteger(savedOffset) && savedOffset >= 0
                 ? savedOffset
                 : 0;
+            const childAt = (parent, index) => {
+                for (const child of snapshotChildren(parent)) {
+                    if (child.index === index && !child.isEmpty) return child.node;
+                }
+                return null;
+            };
             let node = this.editor;
-            
+
             for (const index of path) {
                 if (!Number.isSafeInteger(index) || index < 0) {
                     return null;
@@ -456,19 +540,26 @@ export class StateManager {
                     };
                 }
                 if (!node.childNodes) return null;
-                if (!node.childNodes[index]) {
-                    return {
-                        node,
-                        offset: Math.min(index, node.childNodes.length)
-                    };
+                const child = childAt(node, index);
+                if (!child) {
+                    return { node, offset: Math.min(index, node.childNodes.length) };
                 }
-                node = node.childNodes[index];
+                node = child;
             }
-            
-            return {
-                node,
-                offset: Math.min(normalizedOffset, getMaxOffset(node))
-            };
+
+            if (!isCharacterDataNode(node)) {
+                const next = childAt(node, normalizedOffset);
+                return {
+                    node,
+                    offset: next ? Array.prototype.indexOf.call(node.childNodes, next) : getMaxOffset(node)
+                };
+            }
+            let offset = normalizedOffset;
+            while (isText(node) && offset > textLength(node) && isText(node.nextSibling)) {
+                offset -= textLength(node);
+                node = node.nextSibling;
+            }
+            return { node, offset: Math.min(offset, getMaxOffset(node)) };
         };
 
         try {
@@ -599,9 +690,34 @@ export class StateManager {
             clearTimeout(this.saveStateTimeout);
             this.saveStateTimeout = null;
         }
-        const selection = this.pendingSaveSelection;
+        const selection = this.getChangedSelection() || this.pendingSaveSelection;
         this.pendingSaveSelection = null;
+        this.clearChangedSelection();
         return selection;
+    }
+
+    /**
+     * Call this after an edit made by the editor itself. Redo returns to where
+     * that edit left the caret, wherever it is by the time the edit is recorded.
+     */
+    trackCaretAfterChange() {
+        if (this.isRestoringState) return;
+        this.clearChangedSelection();
+        // Some edits place the caret in the next frame.
+        this.changedSelectionTimeout = setTimeout(() => {
+            this.changedSelectionTimeout = null;
+            this.changedSelection = this.saveSelection();
+        }, 50);
+    }
+
+    getChangedSelection() {
+        return this.changedSelectionTimeout === null ? this.changedSelection : this.saveSelection();
+    }
+
+    clearChangedSelection() {
+        clearTimeout(this.changedSelectionTimeout);
+        this.changedSelectionTimeout = null;
+        this.changedSelection = null;
     }
 
     captureCurrentStateForHistory() {
@@ -620,7 +736,7 @@ export class StateManager {
             this.getStateComparableHtml(latestState) !== currentComparableHtml
         ) {
             const changeSelection = pendingSelection || this.pendingChangeSelection || liveSelection;
-            this.pushUndoState(this.createState(changeSelection));
+            this.pushUndoState(this.createState(changeSelection, this.pendingChangeSelection));
         }
 
         this.pendingChangeSelection = null;
@@ -639,14 +755,15 @@ export class StateManager {
      * @param {Object|null} changeSelection
      */
     beginChangeAtSelection(changeSelection) {
-        if (this.isRestoringState) {
+        if (this.isRestoringState || this.checkpointHold !== null) {
             return;
         }
 
         const liveSelection = this.saveSelection();
         const pendingSelection = this.takePendingSaveSelection();
         this.pushUndoState(this.createState(
-            pendingSelection || this.pendingChangeSelection || liveSelection
+            pendingSelection || this.pendingChangeSelection || liveSelection,
+            this.pendingChangeSelection
         ));
         // saveState() is the pre-change API used by toolbar, table and keyboard
         // operations. First it commits any preceding programmatic change above;
@@ -663,6 +780,7 @@ export class StateManager {
     commitStateAfterChange({ preferLiveSelection = false, changeSelection = null } = {}) {
         if (this.isRestoringState) return;
 
+        this.releaseCheckpoints();
         const liveSelection = this.saveSelection();
         const pendingSelection = this.takePendingSaveSelection();
         const resolvedChangeSelection = changeSelection || (
@@ -670,7 +788,7 @@ export class StateManager {
                 ? liveSelection
                 : (pendingSelection || this.pendingChangeSelection || liveSelection)
         );
-        this.pushUndoState(this.createState(resolvedChangeSelection));
+        this.pushUndoState(this.createState(resolvedChangeSelection, changeSelection || this.pendingChangeSelection));
         this.pendingChangeSelection = null;
     }
 
@@ -697,7 +815,7 @@ export class StateManager {
     flushDebouncedState() {
         if (!this.saveStateTimeout || this.isRestoringState) return false;
         const pendingSelection = this.takePendingSaveSelection();
-        const pushed = this.pushUndoState(this.createState(pendingSelection));
+        const pushed = this.pushUndoState(this.createState(pendingSelection, this.pendingChangeSelection));
         if (pushed) {
             this.pendingChangeSelection = null;
         }
@@ -707,18 +825,18 @@ export class StateManager {
     saveStateDebounced() {
         if (this.isRestoringState) return;
 
+        this.releaseCheckpoints();
         // Capture the caret at input time. Waiting 500ms must not let a later click
         // replace the edit anchor with an unrelated location.
         this.pendingSaveSelection = this.saveSelection();
+        this.clearChangedSelection();
         if (this.saveStateTimeout) {
             clearTimeout(this.saveStateTimeout);
         }
         
         this.saveStateTimeout = setTimeout(() => {
-            this.saveStateTimeout = null;
-            const pendingSelection = this.pendingSaveSelection;
-            this.pendingSaveSelection = null;
-            const pushed = this.pushUndoState(this.createState(pendingSelection));
+            const pendingSelection = this.takePendingSaveSelection();
+            const pushed = this.pushUndoState(this.createState(pendingSelection, this.pendingChangeSelection));
             if (pushed) {
                 this.pendingChangeSelection = null;
             }
@@ -751,9 +869,12 @@ export class StateManager {
             
             // Undoスタックから前の状態を復元
             const state = this.undoStack[this.undoStack.length - 1];
-            const changeSelection = currentState.selection;
             const fallbackSelection = state.selection || liveSelection;
             this.editor.innerHTML = this.expandInlineDataUrls(state.html);
+            // With a callout's title selected, the caret is outside its text.
+            const changeSelection = this.isInCalloutFrame(currentState.selectionBefore)
+                ? currentState.selection
+                : currentState.selectionBefore || currentState.selection;
             this.restoreCaretAnchors(state.caretAnchors);
             // Some normalization steps inspect the active caret, so restore once before
             // the callback. Save that mapped target-DOM position for all later restores.
@@ -906,6 +1027,7 @@ export class StateManager {
         this.pendingHistoryRestore = null;
         this.pendingSaveSelection = null;
         this.pendingChangeSelection = null;
+        this.clearChangedSelection();
         this.undoStack = [];
         this.redoStack = [];
         this.undoHistoryBytes = 0;

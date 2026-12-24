@@ -360,6 +360,19 @@ test('activating an overflow command restores the editor selection captured when
     assert.equal(f.manager.overflowMenu.hidden, true);
 });
 
+test('a command keeps the focus in a field that it opened in the editor', async (t) => {
+    const f = await fixture(t, 400);
+    const editor = f.manager.editor;
+    const field = editor.ownerDocument.createElement('input');
+    editor.appendChild(field);
+    for (const [opened, expected] of [[field, field], [f.manager.commandButtons.get('h1'), editor]]) {
+        f.manager.executeCommand = () => f.focus(opened);
+        f.event('click', f.manager.commandButtons.get('h1'));
+        await new Promise(resolve => setTimeout(resolve, 5));
+        assert.ok(f.focused === expected);
+    }
+});
+
 test('keyboard navigation skips disabled items and Escape returns focus to the toggle', async (t) => {
     const f = await fixture(t, 80);
     f.manager.isSelectionInHeadingContext = () => true;

@@ -7,6 +7,8 @@ export class FootnoteManager {
         this.onChange = onChange;
         this.lastReferences = new Map();
         this.referencesBeforeDelete = null;
+        /** Whether the last key moves the caret, which can go to the number of a reference. */
+        this.isNavigating = true;
     }
 
     decodeLabel(key) {
@@ -611,6 +613,15 @@ export class FootnoteManager {
         const node = range.startContainer;
         const element = node.nodeType === 1 ? node : node.parentElement;
         const reference = element.closest('sup[data-mdw-footnote-ref]');
+        if (reference && !this.isNavigating) {
+            // The first text of a new or joined line can be the number. Stay in the text.
+            const caret = this.editor.ownerDocument.createRange();
+            caret.setStartBefore(reference);
+            const selection = this.editor.ownerDocument.defaultView.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(caret);
+            return true;
+        }
         if (reference) {
             this.focusNumber(reference);
             return true;

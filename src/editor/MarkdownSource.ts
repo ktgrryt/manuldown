@@ -1,7 +1,10 @@
 import { getNonce } from '../utils/getNonce';
 import { marked } from 'marked';
+import { moveFormattingOfAtoms } from './InlineStructure';
 
 const { createWindow } = require('@mixmark-io/domino');
+
+export type RenderedFragments = { context: string; html: Map<string, string> };
 
 export type MarkdownSourceBlock = { source: string; start: number; end: number; html: string; inline?: boolean; literal?: boolean };
 
@@ -31,6 +34,11 @@ function fingerprint(node: any): string {
                 blockChild.test(previous.nodeName) && blockChild.test(next.nodeName)) {
                 return '';
             }
+        }
+        if (node.previousSibling?.nodeName === 'INPUT') {
+            // The editor removes the space that separates a checkbox from its text.
+            const text = node.nodeValue.replace(/^ +/, '');
+            return text === '' ? '' : JSON.stringify(text);
         }
         return JSON.stringify(node.nodeValue);
     }
@@ -70,7 +78,7 @@ function fingerprint(node: any): string {
         'data-mdw-callout', 'data-mdw-callout-format',
         'data-mdw-callout-type', 'data-mdw-callout-header', 'data-mdw-callout-footer',
         'data-mdw-toc', 'data-mdw-toc-max-level',
-        'data-mdw-header-row', 'data-mdw-header-col'];
+        'data-mdw-header-row', 'data-mdw-header-col', 'data-mdw-indent-wrapper'];
     const values = attributes.map(name => {
         let value = node.getAttribute(name);
         if (name === 'src') {
@@ -81,11 +89,15 @@ function fingerprint(node: any): string {
             if (Buffer.from(decoded, 'utf8').toString('base64') === value) {
                 // Top-level CRLF rendering preserves raw CRLF in data-mdw-opaque-source,
                 // while getSourceBlocks() normalizes line endings to LF.
-                value = decoded.replace(/\r\n?/g, '\n');
+                // The line breaks after a block belong to the layout around it.
+                value = decoded.replace(/\r\n?/g, '\n').replace(/\n+$/, '');
             }
         }
         return value === null ? '' : `${name}=${JSON.stringify(value)}`;
     }).join(';') + (/^(TH|TD)$/.test(tag) ? `;align=${node.style.textAlign || node.getAttribute('align') || ''}` : '');
+    if (tag === 'PRE' && node.hasAttribute('data-mdw-opaque-source')) {
+        return `${tag}(${values})`;
+    }
     if (tag === 'CODE') {
         const language = (node.getAttribute('class') || '').match(/(?:^|\s)language-(\S+)/)?.[1] || '';
         const decode = (name: string): string => {
@@ -105,6 +117,58 @@ function root(html: string): any {
 
 export function markdownContentMatches(firstHtml: string, secondHtml: string): boolean {
     return fingerprint(root(firstHtml)) === fingerprint(root(secondHtml));
+}
+
+/** Compare what is displayed: a run of spaces is one space, and none at the edge of a line. */
+export function markdownDisplayMatches(firstHtml: string, secondHtml: string): boolean {
+    return firstHtml === secondHtml || displayFingerprint(firstHtml) === displayFingerprint(secondHtml);
+}
+
+function displayFingerprint(html: string): string {
+    const content = root(html);
+    for (const span of Array.from<any>(content.querySelectorAll('span')).reverse()) {
+        if (!span.hasAttribute('data-mdw-math')) {
+            span.replaceWith(...Array.from<any>(span.childNodes));
+        }
+    }
+    content.normalize();
+    const block = /^(P|DIV|UL|OL|LI|BLOCKQUOTE|TABLE|THEAD|TBODY|TR|TD|TH|H[1-6]|PRE|HR|BR|SECTION)$/;
+    const atEdge = (node: any, key: 'previousSibling' | 'nextSibling'): boolean => {
+        for (let current = node; current && current !== content; current = current.parentNode) {
+            if (current[key]) {
+                return block.test(current[key].nodeName);
+            }
+            if (block.test(current.parentNode?.nodeName)) {
+                return true;
+            }
+        }
+        return true;
+    };
+    const visit = (node: any): void => {
+        for (const child of Array.from<any>(node.childNodes)) {
+            if (child.nodeType === 3) {
+                if (/^(DIV|UL|OL|BLOCKQUOTE|TABLE|THEAD|TBODY|TR)$/.test(node.nodeName) && child.nodeValue.trim() === '') {
+                    continue;
+                }
+                let text = child.nodeValue.replace(/[ \t\r\n]+/g, ' ');
+                if (text.startsWith(' ') && atEdge(child, 'previousSibling')) {
+                    text = text.slice(1);
+                }
+                if (text.endsWith(' ') && atEdge(child, 'nextSibling')) {
+                    text = text.slice(0, -1);
+                }
+                if (text === '') {
+                    child.remove();
+                } else {
+                    child.nodeValue = text;
+                }
+            } else if (child.nodeType === 1 && !/^(PRE|CODE)$/.test(child.nodeName)) {
+                visit(child);
+            }
+        }
+    };
+    visit(content);
+    return fingerprint(content);
 }
 
 function inlineNeighbor(node: any, backwards: boolean): string {
@@ -131,24 +195,19 @@ function inlineNeighbor(node: any, backwards: boolean): string {
     return '';
 }
 
-function hasConflictingInlineSibling(node: any): boolean {
-    const groupFor = (tag: string): string | null => {
-        if (tag === 'EM' || tag === 'I') { return 'em'; }
-        if (tag === 'STRONG' || tag === 'B') { return 'strong'; }
-        if (tag === 'DEL' || tag === 'S' || tag === 'STRIKE') { return 'del'; }
-        if (tag === 'CODE') { return 'code'; }
-        return null;
-    };
-    const group = groupFor(node.nodeName);
-    if (!group) {
-        return false;
-    }
+/**
+ * Code next to code, and formatting that touches other formatting, share a run
+ * of delimiters. The serializer has to write both to keep that run readable.
+ */
+function sharesDelimiters(node: any): boolean {
+    const isFormatting = (other: any): boolean => /^(EM|I|STRONG|B|DEL|S|STRIKE)$/.test(other?.nodeName);
     for (const key of ['previousSibling', 'nextSibling'] as const) {
         let sibling = node[key];
         while (sibling && sibling.nodeType === 3 && (sibling.textContent || '') === '') {
             sibling = sibling[key];
         }
-        if (sibling && sibling.nodeType === 1 && groupFor(sibling.nodeName) === group) {
+        if (node.nodeName === 'CODE' ? sibling?.nodeName === 'CODE'
+            : isFormatting(node) && isFormatting(sibling || node.parentNode)) {
             return true;
         }
     }
@@ -159,12 +218,16 @@ function canReuseInlineSource(node: any, block: MarkdownSourceBlock): boolean {
     if (/^(EM|I|STRONG|B)$/.test(node.nodeName) && node.parentElement?.closest('em, i, strong, b')) {
         return false;
     }
-    if (hasConflictingInlineSibling(node)) {
+    if (sharesDelimiters(node)) {
         return false;
     }
     // Marked has already unescaped table pipes in inline token.raw. Let the
     // table serializer escape them, including content copied from prose.
     if (node.closest('td,th') && /[|\r\n]/.test(block.source)) {
+        return false;
+    }
+    // Marked has removed the indentation or ">" of the lines inside these.
+    if (node.closest('li,blockquote') && /[\r\n]/.test(block.source)) {
         return false;
     }
     // ATX headings cannot contain newlines; never substitute a multiline code span.
@@ -176,6 +239,8 @@ function canReuseInlineSource(node: any, block: MarkdownSourceBlock): boolean {
     // Leave these nodes visible to the serializer's boundary protection. Their
     // old spelling can acquire new syntax when neighboring text is edited.
     if ((node.nodeName === 'A' && before === '!') ||
+        // A URL without brackets continues up to the next space.
+        (node.nodeName === 'A' && !/^[\[<]/.test(block.source) && /[^\s]/.test(after)) ||
         (/^(DEL|S|STRIKE)$/.test(node.nodeName) && (before === '~' || after === '~')) ||
         (node.hasAttribute('data-mdw-math') && /^[0-9]$/.test(after))) {
         return false;
@@ -199,9 +264,23 @@ function canReuseInlineSource(node: any, block: MarkdownSourceBlock): boolean {
     return fingerprint(rendered) === fingerprint(expected);
 }
 
+/** A line of spaces also separates blocks. */
+function endsWithBlankLine(text: string): boolean {
+    if (!text.endsWith('\n')) {
+        return false;
+    }
+    let position = text.length - 2;
+    while (position >= 0 && (text[position] === ' ' || text[position] === '\t')) {
+        position--;
+    }
+    return text[position] === '\n';
+}
+
 export function preserveMarkdownSource(html: string, source: string, originalHtml: string,
     blocks: () => MarkdownSourceBlock[]): { html: string; restore: (markdown: string) => string } {
     const submitted = root(html);
+    // Unchanged code and links are taken out below, with any formatting in them.
+    moveFormattingOfAtoms(submitted);
     const baseline = root(originalHtml);
     if (fingerprint(submitted) === fingerprint(baseline)) {
         return { html: '', restore: () => source };
@@ -341,7 +420,7 @@ export function preserveMarkdownSource(html: string, source: string, originalHtm
                     }
                     return;
                 }
-                if (output !== '' && !output.endsWith('\n\n')) {
+                if (output !== '' && !endsWithBlankLine(output)) {
                     output += output.endsWith('\n') ? '\n' : '\n\n';
                 }
                 output += (output === '' && hasInsertedLeadingBlank) ? text : text.replace(/^\n+/, '');
@@ -350,7 +429,7 @@ export function preserveMarkdownSource(html: string, source: string, originalHtm
             for (const match of markdown.matchAll(pattern)) {
                 appendGenerated(markdown.slice(cursor, match.index), false);
                 const entry = entries[Number(match[1])];
-                if (output !== '' && !/^\n+$/.test(output) && previous?.end !== entry.start && !output.endsWith('\n\n')) {
+                if (output !== '' && !/^\n+$/.test(output) && previous?.end !== entry.start && !endsWithBlankLine(output)) {
                     output += output.endsWith('\n') ? '\n' : '\n\n';
                 }
                 output += entry.source;

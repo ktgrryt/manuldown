@@ -1,7 +1,9 @@
-import { Lexer } from 'marked';
+import { Lexer, Token } from 'marked';
+
+type EmphasisDelimiter = '*' | '**' | '~~';
 
 interface EmphasisWrap {
-    delimiter: '*' | '**';
+    delimiter: EmphasisDelimiter;
     openingMarker: string;
     closingMarker: string;
 }
@@ -30,7 +32,7 @@ export class EmphasisBoundarySerializer {
 
     constructor(private readonly namespace: string) { }
 
-    wrap(content: string, delimiter: '*' | '**'): string {
+    wrap(content: string, delimiter: EmphasisDelimiter): string {
         const prefix = `${this.namespace}EMPHASIS${this.wraps.length}`;
         const wrap = { delimiter, openingMarker: `${prefix}OPENEND`, closingMarker: `${prefix}CLOSEEND` };
         this.wraps.push(wrap);
@@ -45,7 +47,7 @@ export class EmphasisBoundarySerializer {
         // Constant-size marker pattern avoids super-linear V8 RegExp slowdowns
         // when restoring thousands of emphasis wrappers.
         const pattern = new RegExp(`${escapeRegExp(this.namespace)}EMPHASIS(\\d+)(OPENEND|CLOSEEND)`, 'g');
-        let pieces: Piece[] = [];
+        const pieces: Piece[] = [];
         const appendText = (text: string): void => {
             for (const value of text) {
                 pieces.push({ value });
@@ -149,24 +151,35 @@ export class EmphasisBoundarySerializer {
             const before = pieces[start - 1]?.value;
             const after = pieces[end]?.value;
             const inside = opening ? after : before;
-            const outside = opening ? before : after;
+            let outside = opening ? before : after;
+            if (runChar !== '~') {
+                // Marked reads through strikethrough delimiters next to emphasis.
+                if (inside?.[0] === '~') {
+                    return false;
+                }
+                while (!opening && pieces[end]?.wrap && pieces[end].value[0] === '~') {
+                    end++;
+                    outside = pieces[end]?.value;
+                }
+            }
             if (runChar === '_' && isOrdinaryOutside(outside, opening)) {
                 return true;
             }
             return inside !== undefined && (whitespace.test(inside) ||
                 (punctuation.test(inside) && isOrdinaryOutside(outside, opening)));
         };
+        const remove = (piece: Piece): void => {
+            const index = indexOfPiece(piece);
+            if (index < 0) {
+                return;
+            }
+            pieces.splice(index, 1);
+            this.joinCodeSpans(pieces, index);
+            invalidatePieceIndex();
+        };
         const unwrap = (pair: Pair): void => {
-            const closingIdx = indexOfPiece(pair.closing);
-            if (closingIdx >= 0) {
-                pieces.splice(closingIdx, 1);
-                invalidatePieceIndex();
-            }
-            const openingIdx = indexOfPiece(pair.opening);
-            if (openingIdx >= 0) {
-                pieces.splice(openingIdx, 1);
-                invalidatePieceIndex();
-            }
+            remove(pair.closing);
+            remove(pair.opening);
             pair.active = false;
         };
 
@@ -186,6 +199,7 @@ export class EmphasisBoundarySerializer {
             const right = openingPairByPiece.get(pieces[i + 1]);
             if (left && right && left.active && right.active && left.opening.value === right.opening.value) {
                 pieces.splice(i, 2);
+                this.joinCodeSpans(pieces, i);
                 invalidatePieceIndex();
                 left.closing = right.closing;
                 closingPairByPiece.set(left.closing, left);
@@ -269,6 +283,46 @@ export class EmphasisBoundarySerializer {
             }
         }
 
+        // Strikethrough around emphasis cannot touch a letter, but strikethrough
+        // inside emphasis can: write "~~a **b**~~c" as "~~a~~ **~~b~~**c".
+        const moveStrikethroughInside = (pair: Pair, content: Piece[]): boolean => {
+            const outer = (invalid(pair.closing, false) && closingPairByPiece.get(content[content.length - 1])) ||
+                (invalid(pair.opening, true) && openingPairByPiece.get(content[0]));
+            if (!outer || !outer.active || outer.opening.value === '~~') {
+                return false;
+            }
+            let inner = outer;
+            for (let next: Pair | undefined = outer; next?.active && next.opening.value !== '~~';) {
+                inner = next;
+                next = openingPairByPiece.get(pieces[pieces.indexOf(inner.opening) + 1]);
+                if (next?.closing !== pieces[pieces.indexOf(inner.closing) - 1]) {
+                    break;
+                }
+            }
+            const wrap = pair.opening.wrap!;
+            const innerPair: Pair = {
+                opening: { value: '~~', wrap, opening: true }, closing: { value: '~~', wrap, opening: false }, active: true,
+            };
+            orderedPairs.push(innerPair);
+            openingPairByPiece.set(innerPair.opening, innerPair);
+            closingPairByPiece.set(innerPair.closing, innerPair);
+            pieces.splice(pieces.indexOf(inner.opening) + 1, 0, innerPair.opening);
+            pieces.splice(pieces.indexOf(inner.closing), 0, innerPair.closing);
+            invalidatePieceIndex();
+
+            const atStart = outer.opening === content[0];
+            const atEnd = outer.closing === content[content.length - 1];
+            if (atStart && atEnd) {
+                unwrap(pair);
+                return true;
+            }
+            const moved = atEnd ? pair.closing : pair.opening;
+            pieces.splice(pieces.indexOf(moved), 1);
+            pieces.splice(pieces.indexOf(atEnd ? outer.opening : outer.closing) + (atEnd ? 0 : 1), 0, moved);
+            invalidatePieceIndex();
+            return true;
+        };
+
         // Children are registered before their parents. Moving their literal
         // brackets out first often also makes a nested parent easy to repair.
         // A later sibling can change a shared star run, so recheck until stable.
@@ -282,33 +336,141 @@ export class EmphasisBoundarySerializer {
                 const start = indexOfPiece(pair.opening);
                 const end = indexOfPiece(pair.closing);
                 const content = pieces.slice(start + 1, end);
-                const { prefix, suffix } = this.literalEdges(content);
+                if (pair.opening.value === '~~' && moveStrikethroughInside(pair, content)) {
+                    changed = true;
+                    continue;
+                }
+                const literal = this.literalEdges(content);
+                let { prefix, suffix } = literal;
+                if (prefix + suffix === 0) {
+                    // Code and links end in punctuation that cannot be moved.
+                    // Leave such an edge unformatted, and format the rest.
+                    prefix = invalid(pair.opening, true) ? literal.first : 0;
+                    suffix = invalid(pair.closing, false) ? literal.last : 0;
+                }
                 if (prefix + suffix >= content.length || prefix + suffix === 0) {
                     unwrap(pair);
                 } else {
-                    pieces = pieces.slice(0, start).concat(
-                        content.slice(0, prefix), [pair.opening],
-                        content.slice(prefix, content.length - suffix), [pair.closing],
-                        content.slice(content.length - suffix), pieces.slice(end + 1));
-                    invalidatePieceIndex();
-                    // Links, code and other structural Markdown cannot have
-                    // their punctuation moved safely. Keep them intact and
-                    // omit only the wrapper that still cannot be represented.
-                    if (invalid(pair.opening, true) || invalid(pair.closing, false)) {
-                        unwrap(pair);
+                    if (suffix > 0) {
+                        remove(pair.closing);
+                        pieces.splice(pieces.indexOf(content[content.length - suffix - 1]) + 1, 0, pair.closing);
                     }
+                    if (prefix > 0) {
+                        remove(pair.opening);
+                        pieces.splice(pieces.indexOf(content[prefix]), 0, pair.opening);
+                    }
+                    invalidatePieceIndex();
                 }
                 changed = true;
             }
         } while (changed);
+        this.dropUnreadablePairs(pieces, orderedPairs.filter(pair => pair.active));
         return pieces.map(piece => piece.value).join('');
     }
 
-    private literalEdges(content: Piece[]): { prefix: number; suffix: number } {
+    /** Makes two code spans one where a delimiter no longer keeps them apart. */
+    private joinCodeSpans(pieces: Piece[], index: number): void {
+        let left = 0;
+        while (pieces[index - 1 - left]?.value === '`') {
+            left++;
+        }
+        let right = 0;
+        while (pieces[index + right]?.value === '`') {
+            right++;
+        }
+        if (left > 0 && left === right && pieces[index - 1 - left]?.value !== '\\') {
+            pieces.splice(index - left, left + right);
+        }
+    }
+
+    private withoutPieces(pieces: Piece[], omitted: Set<Piece>): Piece[] {
+        const result: Piece[] = [];
+        const seams: number[] = [];
+        for (const piece of pieces) {
+            if (!omitted.has(piece)) {
+                result.push(piece);
+            } else if (seams[seams.length - 1] !== result.length) {
+                seams.push(result.length);
+            }
+        }
+        for (const seam of seams.reverse()) {
+            this.joinCodeSpans(result, seam);
+        }
+        return result;
+    }
+
+    /**
+     * Some combinations of delimiters are valid one by one and still read
+     * differently together. Formatting may get lost, but never show as text.
+     */
+    private dropUnreadablePairs(pieces: Piece[], pairs: Pair[]): void {
+        const visible = (tokens: Token[]): string => tokens.map(token => token.type === 'image' ? `\0${token.text}`
+            : 'tokens' in token && token.tokens ? visible(token.tokens) : 'text' in token ? token.text : token.raw).join('');
+        const read = (paragraph: Piece[], omitted: Set<Piece>): string => visible(Lexer.lexInline(
+            this.withoutPieces(paragraph, omitted).map(piece => piece.value).join('')));
+        const piecesOf = (list: Pair[]): Set<Piece> => new Set(list.flatMap(pair => [pair.opening, pair.closing]));
+
+        const dropped = new Set<Piece>();
+        const pairByOpening = new Map(pairs.map(pair => [pair.opening, pair]));
+        let start = 0;
+        for (let index = 0; index <= pieces.length; index++) {
+            if (index < pieces.length && !(pieces[index].value === '\n' && pieces[index - 1]?.value === '\n')) {
+                continue;
+            }
+            const paragraph = pieces.slice(start, index);
+            start = index;
+            let kept = paragraph.flatMap(piece => pairByOpening.get(piece) ?? []);
+            if (kept.length < 2) {
+                continue;
+            }
+            const all = kept;
+            const expected = read(paragraph, piecesOf(all));
+            const isReadable = (list: Pair[]): boolean =>
+                read(paragraph, piecesOf(all.filter(pair => !list.includes(pair)))) === expected;
+            const position = new Map(paragraph.map((piece, offset) => [piece, offset]));
+            const lengthOf = (pair: Pair): number => position.get(pair.closing)! - position.get(pair.opening)!;
+            while (kept.length > 0 && !isReadable(kept)) {
+                // Prefer to lose the formatting of the shortest text.
+                const without = [...kept].sort((a, b) => lengthOf(a) - lengthOf(b))
+                    .map(pair => kept.filter(other => other !== pair));
+                kept = without.find(isReadable) ?? without[0];
+            }
+            for (const piece of piecesOf(all.filter(pair => !kept.includes(pair)))) {
+                dropped.add(piece);
+            }
+        }
+        if (dropped.size > 0) {
+            const remaining = this.withoutPieces(pieces, dropped);
+            pieces.length = 0;
+            for (const piece of remaining) {
+                pieces.push(piece);
+            }
+        }
+    }
+
+    /**
+     * How many pieces of literal punctuation and white space are at each edge,
+     * and how many pieces the first and last structural token (a link, code
+     * span, nested emphasis, etc.) at an edge take.
+     */
+    private literalEdges(content: Piece[]): { prefix: number; suffix: number; first: number; last: number } {
         const source = content.map(piece => piece.value).join('');
         const literal = new Set<number>();
+        const tokens = Lexer.lexInline(source);
+        const countPieces = (length: number, fromEnd: boolean): number => {
+            let count = 0;
+            while (length > 0 && count < content.length) {
+                length -= content[fromEnd ? content.length - 1 - count : count].value.length;
+                count++;
+            }
+            return length === 0 ? count : 0;
+        };
+        const edgeToken = (fromEnd: boolean): number => {
+            const token = tokens[fromEnd ? tokens.length - 1 : 0];
+            return !token || token.type === 'text' || token.type === 'escape' ? 0 : countPieces(token.raw.length, fromEnd);
+        };
         let offset = 0;
-        for (const token of Lexer.lexInline(source)) {
+        for (const token of tokens) {
             if (token.type === 'text' || token.type === 'escape') {
                 for (let index = 0; index < token.raw.length; index++) {
                     literal.add(offset + index);
@@ -325,18 +487,19 @@ export class EmphasisBoundarySerializer {
             const next = content[index + 1];
             const escaped = !piece.wrap && piece.value === '\\' && next && !next.wrap && escapable.test(next.value);
             const value = escaped ? next.value : piece.value;
-            const length = piece.value.length + (escaped ? next.value.length : 0);
+            // A character reference such as "&lt;" is one character, too.
+            const reference = piece.value === '&' ? /^&(?:#?[A-Za-z0-9]+);/.exec(source.slice(offset, offset + 40)) : null;
+            const count = reference ? reference[0].length : escaped ? 2 : 1;
+            const length = content.slice(index, index + count).reduce((sum, part) => sum + part.value.length, 0);
             // Marked masks emphasis between even escaped backticks as a code
             // candidate. Such a boundary therefore uses the same conservative
             // fallback as a real code span instead of leaving visible stars.
             const movable = !piece.wrap && value !== '`' &&
                 Array.from({ length }, (_, position) => offset + position).every(position => literal.has(position)) &&
                 (punctuation.test(value) || whitespace.test(value));
-            units.push({ start: index, end: index + (escaped ? 2 : 1), movable });
+            units.push({ start: index, end: index + count, movable });
             offset += length;
-            if (escaped) {
-                index++;
-            }
+            index += count - 1;
         }
         let first = 0;
         while (units[first]?.movable) {
@@ -349,6 +512,8 @@ export class EmphasisBoundarySerializer {
         return {
             prefix: first > 0 ? units[first - 1].end : 0,
             suffix: last < units.length ? content.length - units[last].start : 0,
+            first: edgeToken(false),
+            last: edgeToken(true),
         };
     }
 }

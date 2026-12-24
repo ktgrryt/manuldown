@@ -241,7 +241,8 @@ export class MarkdownConverter {
                     checkbox.checked = true;
                     checkbox.setAttribute('checked', '');
                 }
-                if (directParent === listItem) {
+                this.domUtils.unwrapItemText(listItem);
+                if (replacement.parentNode === listItem) {
                     listItem.insertBefore(checkbox, replacement);
                 } else {
                     listItem.insertBefore(checkbox, listItem.firstChild);

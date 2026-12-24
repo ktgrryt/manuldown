@@ -447,7 +447,7 @@ function loadCheckboxNavigation(fixture, nativeTopLine = true) {
     }
     const names = [
         'getCheckboxInListItemDirectContent', 'hasCheckbox', 'hasCheckboxAtStart',
-        'getDirectTextContent', 'hasDirectTextContent', 'isEmptyCheckboxListItem',
+        'getDirectTextContent', 'hasDirectTextContent', 'getEmptyTaskLine', 'isEmptyCheckboxListItem',
         'isIgnorableEditorTextValue', 'hasMeaningfulContentForSelectionBoundary',
         'isCursorOnCheckbox', 'syncCheckboxCaretIndicatorNow',
         'isCursorAtCheckboxTextStart', 'moveCaretToCheckboxFromTextStart',
@@ -489,6 +489,9 @@ function loadCheckboxNavigation(fixture, nativeTopLine = true) {
         const getSelectedCodeBlockLanguageLabel = () => null;
         const handleCodeBlockArrowLeft = () => null;
         const moveCursorIntoCodeBlockFromBlockStartBelow = () => false;
+        const CHECKBOX_PLACEHOLDER_BREAK_ATTRIBUTE = 'data-mdw-checkbox-placeholder';
+        // It needs line positions; test/browser covers it.
+        const verticalCaretGuard = { start: () => null, finish: () => false };
         ${names.map(extractEditorFunction).join('\n')}
         const listen = (handleKeydown) => {
             const isImeInteractionKeydown = e => e.isComposing || e.keyCode === 229;
@@ -1246,6 +1249,7 @@ test('the full keydown handler deduplicates host-first and keydown-first footnot
                 const names = ['handleKeydown', 'handleEmacsNavKeydown', 'recordCtrlNavHandled', 'shouldSuppressKeydownNav', 'shouldSuppressCommandNav'];
                 const navigation = new Function('footnoteManager', 'cursorManager', `
                     const isMac = true, isComposing = false;
+                    const handleWordDeleteAtLineEdge = () => false;
                     const inlineTocManager = { handleKeyDown: () => false };
                     const calloutManager = { handleKeydown: () => false };
                     const compositionUpdateGate = { composing: false };
@@ -2008,6 +2012,7 @@ test('the block before another one is the last block, not an inline element of i
 function loadQuoteExit(fixture) {
     return loadEditorFunctions(fixture, [
         'exitBlockquoteAfter',
+        'getContentBeside',
         'getPreferredFirstTextNodeForElement',
         'isEffectivelyEmptyBlock',
         ...CODE_BLOCK_NAVIGATION,
@@ -2058,7 +2063,7 @@ test('leaving a quote enters a following code block as leaving a paragraph does'
 });
 
 function loadHRNavigation(fixture) {
-    const { navigateFromHR } = loadEditorFunctions(fixture, ['navigateFromHR', ...CODE_BLOCK_NAVIGATION]);
+    const { navigateFromHR } = loadEditorFunctions(fixture, ['navigateFromHR', 'getContentBeside', ...CODE_BLOCK_NAVIGATION]);
     return (direction) => navigateFromHR(fixture.editor.querySelector('hr'), direction);
 }
 

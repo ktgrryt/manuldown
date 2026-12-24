@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
+import { Lexer, Token } from 'marked';
 import TurndownService from 'turndown';
 import { getNonce } from '../utils/getNonce';
 import { MarkdownDocument } from './MarkdownDocument';
@@ -10,17 +11,18 @@ import {
     parseFootnoteDefinition,
     serializeFootnoteDefinition,
 } from './Footnotes';
-import { MarkdownSourceBlock, markdownContentMatches, preserveMarkdownSource } from './MarkdownSource';
+import { MarkdownSourceBlock, RenderedFragments, markdownContentMatches, markdownDisplayMatches, preserveMarkdownSource } from './MarkdownSource';
 import { EmphasisBoundarySerializer } from './Emphasis';
 import { protectMarkdownTocs } from './MarkdownToc';
+import { normalizeInlineStructure } from './InlineStructure';
+import { keepSourceLayout } from './SourceLayout';
 import { restoreTypedSpaces } from './TypedSpaces';
 import { isCalloutFormatChange, isCalloutTypeChange, parseCallout, serializeCallout } from './Callouts';
 import { formatTableHeaderComment, readTableHeaderConfigFromNode } from './TableHeaders';
+import { getFencedCodeLines, getVisualIndentWidth } from './FencedCode';
 import {
     detectListIndentSize,
     detectUnorderedListMarker,
-    getFencedCodeLineMask,
-    getVisualIndentWidth,
     restorePreservedEmptyListChildIndents,
     UnorderedListMarker,
 } from './MarkdownListIndent';
@@ -119,15 +121,23 @@ export type MarkdownConversionContext = {
     calloutDepth?: number;
     trustedBodySource?: string;
     preserveSource?: boolean;
+    /** Inline Markdown to reuse when the blocks themselves are written again. */
+    inlineSources?: MarkdownSourceBlock[];
     trustedPlaceholders?: readonly string[];
     sessionTrustedSources?: TrustedDocumentSources;
 };
 
-/** Whether only blank text, line breaks, or a nested block follow the node in its paragraph. */
-function isLastInlineContent(node: DominoNodeLike): boolean {
+/**
+ * Whether a backslash cannot make this line break, because the paragraph ends
+ * after it. Two other breaks in a row are saved as a blank line, which ends it.
+ */
+function isBreakBeforeParagraphEnd(node: DominoNodeLike): boolean {
     const inlineParent = /^(?:A|B|DEL|EM|I|S|SPAN|STRIKE|STRONG)$/;
     for (let current: DominoNodeLike | null = node; current; current = current.parentNode) {
         for (let next = current.nextSibling; next; next = next.nextSibling) {
+            if (next.nodeName === 'BR' && (next as DominoElementLike).getAttribute('data-mdw-break-prefix') !== '5c') {
+                return true;
+            }
             if (/^(?:UL|OL|P|DIV|PRE|BLOCKQUOTE|TABLE|H[1-6])$/.test(next.nodeName)) {
                 return true;
             }
@@ -175,6 +185,9 @@ export class MarkdownHtmlConverter {
         literalSpellings?: Array<{ escaped: string; original: string }>;
     } | undefined;
 
+    private readonly convertedRegions = new Map<string, string>();
+    private readonly renderedFragments: RenderedFragments = { context: '', html: new Map() };
+
     private initializeTurndownService(): void {
         // Initialize Turndown service with proper settings for nested lists
         this._turndownService = new TurndownService({
@@ -199,6 +212,9 @@ export class MarkdownHtmlConverter {
                     // As in the listItem rule, a nested empty item keeps "&nbsp;".
                     const isNested = !!(parent && parent.parentNode && parent.parentNode.nodeName === 'LI');
                     return prefix + (isNested ? '&nbsp;' : '') + (node.nextSibling ? '\n' : '');
+                }
+                if (/^(?:UL|OL)$/.test(node.nodeName) && content.trim()) {
+                    return `\n\n${content}\n\n`;
                 }
                 return node.isBlock ? '\n\n' : '';
             }
@@ -251,19 +267,24 @@ export class MarkdownHtmlConverter {
         this.turndownService.addRule('legacyStrikethrough', {
             filter: ['del', 's', 'strike'],
             replacement: function (content: string) {
-                return '~~' + content + '~~';
+                return content.trim()
+                    ? provider.currentEmphasisSerializer?.wrap(content, '~~') ?? `~~${content}~~`
+                    : content;
             }
         });
 
         // Escape literal text, including actual backslashes. Intraword
         // underscores cannot delimit emphasis and need no extra backslash.
+        // A placeholder stands for other syntax, so it is not part of a word.
         const originalEscape = this.turndownService.escape;
         this.turndownService.escape = function (text: string) {
             const escaped = originalEscape.call(this, text);
             return provider.escapeHtmlLikeText(escaped
                 .replace(/\$/g, '\\$')
+                // Turndown has already escaped the first of three at the start.
+                .replace(/^\\(?=~~~)/, '')
                 .replace(/~/g, '\\~')
-                .replace(/(?<=[\p{L}\p{N}])\\_(?=[\p{L}\p{N}])/gu, '_')
+                .replace(/(?<=[\p{L}\p{N}])(?<!MDW[A-Za-z0-9]{32,}END)\\_(?=[\p{L}\p{N}])(?!MDW[A-Za-z0-9]{32})/gu, '_')
                 .replace(/(?<=\s)\\_(?=\s)/gu, '_'));
         };
 
@@ -276,6 +297,9 @@ export class MarkdownHtmlConverter {
                 if (node && typeof node.closest === 'function' && node.closest('td, th')) {
                     return '<br>';
                 }
+                if (node && typeof node.closest === 'function' && node.closest('h1, h2, h3, h4, h5, h6')) {
+                    return '  \n';
+                }
                 const hasEncodedPrefix = !!(
                     node &&
                     typeof node.hasAttribute === 'function' &&
@@ -285,8 +309,8 @@ export class MarkdownHtmlConverter {
                     const encodedPrefix = node.getAttribute('data-mdw-break-prefix');
                     if (typeof encodedPrefix === 'string' && /^(?:[0-9a-f]{2})*$/i.test(encodedPrefix)) {
                         const decodedPrefix = Buffer.from(encodedPrefix, 'hex').toString('utf8');
-                        if (decodedPrefix === '\\' && isLastInlineContent(node)) {
-                            // At the end of a paragraph the backslash is literal text.
+                        if (decodedPrefix === '\\' && isBreakBeforeParagraphEnd(node)) {
+                            // There the backslash would be literal text.
                             return '  \n';
                         }
                         if (/^(?:\\| {2,}|)$/.test(decodedPrefix)) {
@@ -301,6 +325,20 @@ export class MarkdownHtmlConverter {
                 );
                 return isSoftBreak ? '\n' : '  \n';
             }
+        });
+
+        // "- ---" is a rule itself, and "---" below an empty first line can
+        // read as the underline of a heading.
+        this.turndownService.addRule('ruleStartingListItem', {
+            filter: (node: DominoElementLike) => {
+                if (node.nodeName !== 'HR' || node.parentNode?.nodeName !== 'LI') { return false; }
+                for (let before = node.previousSibling; before; before = before.previousSibling) {
+                    if ((before.textContent || '').trim() !== '' || before.nodeName === 'IMG' || before.nodeName === 'INPUT' ||
+                        (before.nodeType === 1 && (before as DominoElementLike).querySelector('img, input, hr, table'))) { return false; }
+                }
+                return true;
+            },
+            replacement: () => '\n\n___\n\n'
         });
 
         this.turndownService.addRule('atxHeading', {
@@ -329,7 +367,9 @@ export class MarkdownHtmlConverter {
                 const prefix = '#'.repeat(Number(node.nodeName.slice(1)));
                 const headingMarker = node.mdwHeadingNumberDotMarker;
                 const headingContent = (headingMarker ? content.split(headingMarker).join('.') : content)
-                    .replace(/[ \t]*\r?\n[ \t]*/g, '<br>');
+                    .replace(/[ \t]*\r?\n[ \t]*/g, '<br>')
+                    // "#" after a space at the end would close the heading.
+                    .replace(/(^|[ \t])(#+[ \t]*)$/, '$1\\$2');
                 return `\n\n${prefix} ${headingContent}\n\n`;
             }
         });
@@ -383,8 +423,23 @@ export class MarkdownHtmlConverter {
         }
         this.turndownService.addRule('escapedCharacter', {
             filter: (node: DominoElementLike) => node.nodeName === 'SPAN' &&
-                node.hasAttribute('data-mdw-escaped-character') && /^[`*_{}\[\]()#+.!|>~-]$/.test(node.textContent || ''),
+                node.hasAttribute('data-mdw-escaped-character') && /^[`*_{}\[\]()#+.!|>~:-]$/.test(node.textContent || ''),
             replacement: (_content: string, node: DominoElementLike) => '\\' + node.textContent
+        });
+        this.turndownService.addRule('bareUrl', {
+            filter: (node: DominoElementLike) => node.nodeName === 'SPAN' && node.hasAttribute('data-mdw-bare-url') &&
+                /^[^\s<>]+$/.test(node.textContent || ''),
+            replacement: (_content: string, node: DominoElementLike) => {
+                const url = node.textContent || '';
+                const escaped = this.turndownService.escape(url);
+                if (node.getAttribute('data-mdw-bare-url') === 'touched') {
+                    return /^www\./i.test(url) ? `[${escaped}](http://${url.replace(/([\\()])/g, '\\$1')})` : `<${url}>`;
+                }
+                const visible = (tokens: Token[]): string => tokens.map(token =>
+                    'tokens' in token && token.tokens ? visible(token.tokens) : 'text' in token ? token.text : token.raw).join('');
+                const literal = this.escapeHtmlLikeText(url);
+                return literal === url && visible(Lexer.lexInline(url)) === url ? url : escaped;
+            }
         });
         // A formula's text is TeX, not prose: write it without Markdown escapes.
         this.turndownService.addRule('math', {
@@ -597,9 +652,12 @@ export class MarkdownHtmlConverter {
                     return null;
                 };
                 const getNestedContentIndent = (nestedContent: string): string => {
+                    // "1. " needs a wider indent for its nested list than "- ".
+                    const ownIndent = ' '.repeat(Math.max(getVisualIndentWidth(provider.currentListIndent),
+                        provider.getListItemPrefix(node, options.bulletListMarker || '*').length));
                     const parentSourceIndent = getSourceIndent(node) ?? inferSourceIndentFromAncestors(node);
                     if (parentSourceIndent === null) {
-                        return provider.currentListIndent;
+                        return ownIndent;
                     }
 
                     const nestedLists = Array.prototype.slice.call(node.children || []).filter((child: DominoElementLike) => {
@@ -620,7 +678,7 @@ export class MarkdownHtmlConverter {
                             }
                         }
                     }
-                    return provider.currentListIndent;
+                    return ownIndent;
                 };
 
                 // Check if this list item contains a checkbox (task list item)
@@ -628,7 +686,9 @@ export class MarkdownHtmlConverter {
 
                 // Check if this is a completely empty list item (no nested lists, just &nbsp; or empty)
                 // Checkbox items are not considered "completely empty" even if they have no text
-                const isCompletelyEmpty = !hasCheckbox && !hasNestedList && !hasDirectImage && (directText.trim() === '' || directText.trim() === '\u00A0');
+                const hasBlockWithoutText = Array.prototype.some.call(node.children, (child: DominoElementLike) =>
+                    child.tagName === 'HR' || child.tagName === 'TABLE');
+                const isCompletelyEmpty = !hasCheckbox && !hasNestedList && !hasDirectImage && !hasBlockWithoutText && (directText.trim() === '' || directText.trim() === '\u00A0');
                 const isNestedListItem = node.parentNode && node.parentNode.parentNode && node.parentNode.parentNode.nodeName === 'LI';
 
                 const replaceTrailingNewlines = (value: string): string => {
@@ -693,11 +753,13 @@ export class MarkdownHtmlConverter {
                     content = replaceTrailingNewlines(content.replace(/^\n+/, ''))
                         // Indent only non-empty lines. An indentation-only line after
                         // a paragraph would be read back as an extra blank line.
-                        .replace(/\n(?=[^\n])/g, `\n${continuationIndent}`);
+                        .replace(/\n(?=[^\n])/g, `\n${continuationIndent}`)
+                        // Spaces of a break on the marker line would count as indentation.
+                        .replace(/^ +(?=\n)/, '');
                 }
 
                 const loose = Array.prototype.some.call(parent?.children || [], (item: DominoElementLike) =>
-                    Array.prototype.some.call(item.children, (child: DominoElementLike) => child.nodeName === 'P'));
+                    item.getAttribute('data-mdw-loose') === 'true' || Array.prototype.some.call(item.children, (child: DominoElementLike) => child.nodeName === 'P'));
                 return prefix + content + (node.nextSibling ? (loose ? '\n\n' : /\n$/.test(content) ? '' : '\n') : '');
             }
         });
@@ -903,7 +965,7 @@ export class MarkdownHtmlConverter {
 
     private restoreDollarMathBlocks(markdown: string, info: string): string {
         const pattern = new RegExp(
-            `^(.*?)(\`{3,}|~{3,})${this.escapeRegExp(info)}\\n(?:([\\s\\S]*?)\\n)?([ \\t>]*)\\2[ \\t]*$`,
+            `^(.*?)(\`{3,}|~{3,})${this.escapeRegExp(info)}\\n(?:([\\s\\S]*?)\\n)??([ \\t>]*)\\2[ \\t]*$`,
             'gm'
         );
         return markdown.replace(pattern, (_match, openingPrefix: string, _fence: string, body: string | undefined, closingPrefix: string) =>
@@ -987,21 +1049,32 @@ export class MarkdownHtmlConverter {
         return lines.map((line) => this.sanitizeTableCellText(line)).join('<br>');
     }
 
+    private readonly listItems = new WeakMap<object, { style: string | undefined; positions: Map<unknown, number> }>();
+
     private getListItemPrefix(node: DominoElementLike, defaultBullet: string): string {
         const parent = node.parentNode;
         const ordered = parent?.nodeName === 'OL';
-        const validStyle = ordered ? /^[.)]$/ : /^[*+-]$/;
-        // Changing a marker can merge otherwise separate adjacent lists. New
-        // items inherit their list's existing style; new lists use the default.
-        const style = Array.from<DominoElementLike>(parent?.children || [])
-            .map(item => item.getAttribute('data-mdw-list-marker') || '')
-            .find(value => validStyle.test(value)) || (ordered ? '.' : defaultBullet);
+        let list = parent && this.listItems.get(parent);
+        if (!list) {
+            const validStyle = ordered ? /^[.)]$/ : /^[*+-]$/;
+            const items = Array.from<DominoElementLike>(parent?.children || []);
+            // Changing a marker can merge otherwise separate adjacent lists. New
+            // items inherit their list's existing style; new lists use the default.
+            list = {
+                style: items.map(item => item.getAttribute('data-mdw-list-marker') || '')
+                    .find(value => validStyle.test(value)),
+                positions: new Map(items.map((item, index) => [item, index])),
+            };
+            if (parent) {
+                this.listItems.set(parent, list);
+            }
+        }
         if (ordered) {
             const start = parent.getAttribute('start');
-            const index = Array.prototype.indexOf.call(parent.children, node);
-            return `${start ? Number(start) + index : index + 1}${style} `;
+            const index = list.positions.get(node) ?? -1;
+            return `${start ? Number(start) + index : index + 1}${list.style || '.'} `;
         }
-        return `${style} `;
+        return `${list.style || defaultBullet} `;
     }
 
     private getDefaultUnorderedListMarker(): UnorderedListMarker {
@@ -1020,33 +1093,41 @@ export class MarkdownHtmlConverter {
 
     private protectFencedMarkdown(markdown: string): {
         markdown: string;
+        contentOf: (token: string | undefined) => string | undefined;
         restore: (value: string) => string;
     } {
         const lines = markdown.split('\n');
-        const fencedLines = getFencedCodeLineMask(lines);
+        const fencedLines = getFencedCodeLines(markdown);
         const protectedBlocks: Array<{ token: string; content: string }> = [];
         const output: string[] = [];
         const tokenPrefix = this.createPlaceholderNamespace(markdown, 'PROTECTED_FENCE');
 
         for (let index = 0; index < lines.length;) {
-            if (!fencedLines[index]) {
+            const opening = fencedLines[index];
+            if (!opening) {
                 output.push(lines[index]);
                 index++;
                 continue;
             }
 
-            const blockLines: string[] = [];
-            while (index < lines.length && fencedLines[index]) {
+            // Code can start on the line of its list marker ("- ```"). The marker
+            // stays visible as list structure; quote marks are part of the block.
+            const prefix = lines[index].slice(0, opening.offset);
+            const visiblePrefix = /[^\s>]/.test(prefix) ? prefix : '';
+            const blockLines = [lines[index].slice(visiblePrefix.length)];
+            index++;
+            while (index < lines.length && fencedLines[index] && fencedLines[index]!.kind !== 'open') {
                 blockLines.push(lines[index]);
                 index++;
             }
             const token = `${tokenPrefix}${protectedBlocks.length}_END`;
             protectedBlocks.push({ token, content: blockLines.join('\n') });
-            output.push(token);
+            output.push(visiblePrefix + token);
         }
 
         return {
             markdown: output.join('\n'),
+            contentOf: token => protectedBlocks.find(block => block.token === token)?.content,
             restore: (value: string): string => {
                 let restored = value;
                 for (const block of protectedBlocks) {
@@ -1115,9 +1196,57 @@ export class MarkdownHtmlConverter {
         return `[${content}](${href}${title ? ` "${title}"` : ''})`;
     }
 
+    /** Leave the layout of an edited block as it is in the file. */
+    private keepSourceLayout(markdown: string, document: vscode.TextDocument, original: MarkdownDocument,
+        editedHtml: string, sessionTrustedSources?: TrustedDocumentSources): string {
+        const cache = this.sourceCache;
+        if (!cache?.blocks || cache.text === markdown) {
+            return markdown;
+        }
+        const render = (text: string): string => new MarkdownDocument({
+            getText: () => text, uri: document.uri,
+        } as vscode.TextDocument).toHtml();
+        // Each part was compared on its own. The whole file decides, and its
+        // HTML is what the next save compares the edited document with.
+        const accept = (text: string, expected: () => string): boolean => {
+            const html = render(text);
+            if (!markdownDisplayMatches(html, expected())) {
+                return false;
+            }
+            this.sourceCache = { text, html };
+            return true;
+        };
+        const inline = cache.blocks.filter(block => block.inline);
+        try {
+            const { merged, unconfirmed } = keepSourceLayout({
+                source: cache.text,
+                generated: markdown,
+                blocks: cache.blocks.filter(block => !block.inline),
+                converted: this.convertedRegions,
+                convert: (html, reusable) => this.getNestedConverter().htmlToMarkdown(
+                    // Callouts and notes with their source would be copied from it.
+                    html.replace(/ data-mdw-(?:callout|footnote)-source="[^"]*"/g, ''), document, {
+                    depth: 0, preserveSource: false, sessionTrustedSources,
+                    inlineSources: inline.filter(block => reusable(block.source)),
+                }),
+                matches: (first, second) => markdownDisplayMatches(
+                    original.renderFragment(first), original.renderFragment(second)),
+            });
+            if (unconfirmed !== undefined && accept(unconfirmed, () => editedHtml)) {
+                return unconfirmed;
+            }
+            // The converter can write a list with another indent unit, which opens at
+            // other levels. The edited document shows the right ones.
+            return merged === markdown || accept(merged, () => render(markdown)) || accept(merged, () => editedHtml)
+                ? merged : markdown;
+        } catch {
+            // The converter's own layout is always a valid result.
+            return markdown;
+        }
+    }
+
     private preserveLiteralSourceSpelling(markdown: string, document: vscode.TextDocument,
-        restore: (value: string) => string): string {
-        const restored = restore(markdown);
+        restore: (value: string) => string, restored: string): string {
         const cache = this.sourceCache;
         if (!markdown.includes('\\') || !cache?.blocks) {
             return restored;
@@ -1242,7 +1371,12 @@ export class MarkdownHtmlConverter {
                 // The closing "$" cannot precede an ASCII digit. An entity
                 // keeps the digit outside the formula without adding a space.
                 if (node.getAttribute('data-mdw-math') !== 'display') {
-                    protect(neighbor(node, false), /^[0-9]/, digit => `&#${digit.charCodeAt(0)};`);
+                    // Formatting that ends between them may not be written.
+                    let edge: DominoNodeLike = node;
+                    while (!edge.nextSibling && /^(?:STRONG|B|EM|I|DEL|S|STRIKE)$/.test(edge.parentNode?.nodeName || '')) {
+                        edge = edge.parentNode!;
+                    }
+                    protect(neighbor(edge, false), /^[0-9]/, digit => `&#${digit.charCodeAt(0)};`);
                 }
             } else {
                 protect(neighbor(node, true), /~+$/, text => text.replace(/~/g, '\\~'));
@@ -1577,6 +1711,8 @@ export class MarkdownHtmlConverter {
                 stripPrivateAttributes(node);
             }
         }
+        // A rejected node is ordinary inline code from here on.
+        this.mergeAdjacentInlineSpansInRoot(root);
 
         const protectedHtml = root.innerHTML;
 
@@ -1972,8 +2108,9 @@ export class MarkdownHtmlConverter {
             const spaceMarkers: string[] = [];
             const spaceNamespace = this.createPlaceholderNamespace(html + documentText, 'SPACES');
             if (footnoteContext.depth === 0 && !footnoteContext.calloutDepth && /\u00a0|&nbsp;/.test(html)) {
-                const mayHaveAuthoredSpaces = /\u00a0|&(?:nbsp|#160|#xa0);/i.test(documentText);
-                html = restoreTypedSpaces(html, mayHaveAuthoredSpaces ? readSource().html : '', count => {
+                // The file, or how an empty line in it is displayed, can have some, too.
+                const loadedHtml = readSource().html;
+                html = restoreTypedSpaces(html, /\u00a0|&(?:nbsp|#160|#xa0);/i.test(loadedHtml) ? loadedHtml : '', count => {
                     const marker = `${spaceNamespace}${count}END`;
                     spaceMarkers.push(marker);
                     return marker;
@@ -1982,11 +2119,14 @@ export class MarkdownHtmlConverter {
             const trustedPlaceholders = [
                 ...(footnoteContext.trustedPlaceholders || []), ...protectedTocs.markers, ...new Set(spaceMarkers),
             ];
+            const editedHtml = html;
             let preservedSource = { html, restore: (value: string) => value };
             if (footnoteContext.depth === 0 && footnoteContext.preserveSource !== false) {
                 const cache = readSource();
                 preservedSource = preserveMarkdownSource(html, cache.text, cache.html, () =>
-                    cache.blocks ??= originalDocument.getSourceBlocks());
+                    cache.blocks ??= originalDocument.getSourceBlocks(this.renderedFragments));
+            } else if (footnoteContext.inlineSources?.length) {
+                preservedSource = preserveMarkdownSource(html, documentText, '', () => footnoteContext.inlineSources!);
             }
             html = preservedSource.html;
             const protectedCallouts = this.protectEditableCallouts(html, document, {
@@ -2063,6 +2203,7 @@ export class MarkdownHtmlConverter {
                         }
                     }
                 }
+                normalizeInlineStructure(preRoot);
                 html = preRoot.innerHTML;
                 if (escapedAttrBrackets) {
                     html = html.split(attrLtMarker).join('&lt;').split(attrGtMarker).join('&gt;');
@@ -2260,6 +2401,9 @@ export class MarkdownHtmlConverter {
             // Clean up any remaining markers (in case there was no previous sibling)
             html = html.replace(/<li([^>]*) data-merge-with-previous="true">/gi, '<li$1>');
 
+            // The space that keeps an empty task visible is not part of its text.
+            html = html.replace(/(<input\b[^>]*\btype="checkbox"[^>]*>)(?:\s|&nbsp;)+(?=<\/(?:p|li)>|<[uo]l\b)/gi, '$1');
+
             // Remove data-preserve-empty attribute AFTER all processing (it's only for processing, not for Turndown)
             html = html.replace(/\s*data-preserve-empty="true"/gi, '');
 
@@ -2301,19 +2445,18 @@ export class MarkdownHtmlConverter {
 
             // Resolve the temporary empty-code marker before protecting fenced
             // blocks from the remaining document-level post-processing.
-            const emptyCodeMarkerPattern = `${this.escapeRegExp(emptyCodeMarkerPrefix)}(\\d+)${this.escapeRegExp(emptyCodeMarkerSuffix)}`;
-            markdown = markdown.replace(
-                new RegExp(`^([ \\t>]*)\`\`\`([^\\n]*)\\n\\1${emptyCodeMarkerPattern}\\n\\1\`\`\``, 'gm'),
-                (_match, prefix: string, info: string, indexStr: string) => {
-                    const fallbackLanguage = emptyCodeLanguages[Number(indexStr)] ?? '';
-                    const fenceInfo = info || fallbackLanguage;
-                    return `${prefix}\`\`\`${fenceInfo}\n${prefix}\n${prefix}\`\`\``;
-                }
-            );
-            markdown = markdown.replace(new RegExp(emptyCodeMarkerPattern, 'g'), (_match, indexStr: string) => {
-                const language = emptyCodeLanguages[Number(indexStr)] ?? '';
-                return '```' + language + '\n\n```';
-            });
+            if (emptyCodeLanguages.length) {
+                const emptyCodeMarkerPattern = `${this.escapeRegExp(emptyCodeMarkerPrefix)}(\\d+)${this.escapeRegExp(emptyCodeMarkerSuffix)}`;
+                markdown = markdown.replace(
+                    new RegExp(`^((?:[ \\t>]*(?:[*+-]|\\d{1,9}[.)])[ \\t]+)*[ \\t>]*\`\`\`)([^\\n]*)\\n([ \\t>]*)${emptyCodeMarkerPattern}\\n\\3\`\`\``, 'gm'),
+                    (_match, opening: string, info: string, prefix: string, indexStr: string) =>
+                        `${opening}${info || (emptyCodeLanguages[Number(indexStr)] ?? '')}\n${prefix}\n${prefix}\`\`\``
+                );
+                markdown = markdown.replace(new RegExp(emptyCodeMarkerPattern, 'g'), (_match, indexStr: string) => {
+                    const language = emptyCodeLanguages[Number(indexStr)] ?? '';
+                    return '```' + language + '\n\n```';
+                });
+            }
 
             // From this point onward, transformations target document structure
             // such as lists and blank paragraphs. Keep every fenced block opaque
@@ -2376,6 +2519,12 @@ export class MarkdownHtmlConverter {
                 }
                 if (start > 0 && isListLeadingQuotedContentLine(linesWithEmptyLineMarkers[start - 1], normalizedPrefix)) {
                     return true;
+                }
+                for (const neighbor of [linesWithEmptyLineMarkers[start - 1], linesWithEmptyLineMarkers[end + 1]]) {
+                    const code = protectedFencedMarkdown.contentOf(neighbor);
+                    if (code !== undefined && isMatchingQuotedLine(code.split('\n', 1)[0], normalizedPrefix)) {
+                        return true;
+                    }
                 }
                 for (let idx = start; idx <= end; idx++) {
                     const candidate = linesWithEmptyLineMarkers[idx];
@@ -2484,8 +2633,14 @@ export class MarkdownHtmlConverter {
             // 4. Handle empty list items (those with just whitespace)
             // Normalize truly empty markers while preserving &nbsp; for empty items
             markdown = markdown.replace(
-                new RegExp(`^(\\s*)${escapedUnorderedListMarker}\\s*$`, 'gm'),
+                new RegExp(`^([ \\t]*)${escapedUnorderedListMarker}[ \\t]*$`, 'gm'),
                 `$1${unorderedListMarker} `
+            );
+            // An item's content may start one line below its marker, not two.
+            markdown = markdown.replace(
+                new RegExp(`^([ \\t]*(?:${escapedUnorderedListMarker}|\\d{1,9}[.)]) \\n)\\n+(?=(.*\\S.*))`, 'gm'),
+                (match, line: string, next: string) =>
+                    (protectedFencedMarkdown.contentOf(next) ?? next).search(/\S/) > line.search(/\S/) ? line : match
             );
 
             // 4. Fix pattern "<marker> <marker> " (empty list item followed by nested list on same line)
@@ -2508,27 +2663,35 @@ export class MarkdownHtmlConverter {
             if (!markdown.endsWith('\n')) {
                 markdown += '\n';
             }
+            const restoreSpaces = (value: string): string => value.replace(
+                new RegExp(`${this.escapeRegExp(spaceNamespace)}(\\d+)END`, 'g'),
+                (_match, count) => ' '.repeat(Number(count)));
             const restore = (value: string): string => {
                 const restoredContent = preservedSource.restore(protectedCallouts.restore(protectedFootnotes.restore(
                     protectedOpaqueSources.restore(this.restoreFrontMatterBlocks(this.restoreDollarMathBlocks(
                         protectedFencedMarkdown.restore(value), mathBlockFenceInfo
                     ), frontMatterFenceInfo))
                 )));
-                return protectedTocs.restore(emphasisSerializer.restore(protectedInlineSyntax.restore(restoredContent.replace(
+                return protectedTocs.restore(emphasisSerializer.restore(protectedInlineSyntax.restore(restoreSpaces(restoredContent.replace(
                     new RegExp(`${this.escapeRegExp(zeroWidthNamespace)}(200b|2060|feff)END`, 'g'),
                     (_match, characterCode) => String.fromCharCode(parseInt(characterCode, 16))
-                ).replace(new RegExp(`${this.escapeRegExp(spaceNamespace)}(\\d+)END`, 'g'),
-                    (_match, count) => ' '.repeat(Number(count))))));
+                )))));
             };
-            const restoredMarkdown = footnoteContext.depth === 0 && footnoteContext.preserveSource !== false
-                ? this.preserveLiteralSourceSpelling(markdown, document, restore)
-                : restore(markdown);
+            const restoredMarkdown = restore(markdown);
             // Nested note conversion can carry a parent conversion's generated
             // TOC placeholder. Only those exact host-created markers may pass
             // through; the outer conversion restores and validates them later.
-            this.assertNoLeakedPlaceholderMarkers(restoredMarkdown,
-                documentText + '\n' + (footnoteContext.trustedPlaceholders || []).join('\n'));
-            return restoredMarkdown;
+            // The caller restores its own markers, which text can follow directly.
+            this.assertNoLeakedPlaceholderMarkers((footnoteContext.trustedPlaceholders || [])
+                .reduce((value, marker) => value.split(marker).join(' '), restoredMarkdown), documentText);
+            if (footnoteContext.depth !== 0 || footnoteContext.preserveSource === false) {
+                return restoredMarkdown;
+            }
+            const merged = this.keepSourceLayout(restoredMarkdown, document, originalDocument,
+                restoreSpaces(editedHtml), sessionTrustedSources);
+            return merged === restoredMarkdown
+                ? this.preserveLiteralSourceSpelling(markdown, document, restore, restoredMarkdown)
+                : merged;
         } catch (error) {
             console.error('Error converting HTML to Markdown:', error);
             throw error;
@@ -2555,8 +2718,11 @@ export class MarkdownHtmlConverter {
         let changed = false;
         const isStrike = (node: DominoNodeLike | null | undefined): node is DominoElementLike =>
             !!node && node.nodeType === 1 && /^(?:DEL|S|STRIKE)$/.test(node.nodeName);
+        // Raw HTML tags are shown in CODE elements of their own. They are saved
+        // from their recorded source, so joining them would drop every tag but one.
         const isInlineCode = (node: DominoNodeLike | null | undefined): node is DominoElementLike =>
-            !!node && node.nodeType === 1 && node.nodeName === 'CODE' && node.parentNode?.nodeName !== 'PRE';
+            !!node && node.nodeType === 1 && node.nodeName === 'CODE' && node.parentNode?.nodeName !== 'PRE' &&
+            !node.hasAttribute?.('data-mdw-opaque-source');
         const decodeHex = (value: string | null | undefined): string =>
             value && /^[0-9a-f]+$/i.test(value) ? Buffer.from(value, 'hex').toString('utf8') : '';
         const readInlineCodeText = (node: DominoElementLike): string => {

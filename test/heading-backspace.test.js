@@ -88,25 +88,27 @@ async function createFixture(html, onNativeDelete = () => {}) {
     };
     const names = [
         'handleBackspace', 'isEffectivelyEmptyBlock', 'placeCollapsedCaret',
-        'hasDirectTextContent', 'getDirectTextContent', 'isRangeAtListItemStart',
+        'hasDirectTextContent', 'getDirectTextContent', 'isRangeAtListItemStart', 'isAfterObject',
         'hasCheckboxAtStart', 'hasCheckbox', 'getCheckboxInListItemDirectContent',
         'getFirstDirectTextNode', 'handleBackspaceAfterMathBlock', 'getClosestBlockElement',
-        'isAtBlockStartForRange', 'listItemHasDirectImage', 'unwrapListItemContent',
+        'isAtBlockStartForRange', 'listItemHasDirectObject', 'unwrapListItemContent',
         'isIgnorableEditorTextValue', 'isEditorEffectivelyEmpty', 'isRenderableEditorNode',
         'getFirstDirectTextNodeAfterCheckbox', 'getCheckboxTextMinOffset',
         'getNestedListContainerForListItem', 'hasNestedListChild',
         'convertEmptyNestedListItemToIndentWrapper', 'handleEmptyNestedListItemDelete',
-        'handleBackspaceRemoveBlankLineBeforeNestedList', 'isRangeInListItemDirectContent',
+        'handleBackspaceRemoveBlankLineBeforeNestedList', 'isRangeInListItemDirectContent', 'isBelowNestedList',
     ];
     const handlers = new Function('window', 'editor', 'domUtils', 'notifyChange', 'deferCaretPlacement',
         'cursorManager', 'codeBlockManager', 'stateManager', 'listManager', 'execEditorCommand', 'pendingDeletionState',
+        'joinLineBlocks', 'joinTextIntoCodeBlock', 'tableManager',
         `${names.map(extractFunction).join('\n')}\nreturn { backspace: handleBackspace, emptyDelete: handleEmptyNestedListItemDelete, blankDelete: handleBackspaceRemoveBlankLineBeforeNestedList };`
     )(window, editor, domUtils, () => changes++, callback => caretPlacements.push(callback),
         { getCodeBlockText: code => code.textContent },
         { _editMathSource: pre => editedMathBlocks.push(pre) },
         { saveState: () => history.push('save'), saveStateDebounced: () => history.push('commit') }, listManager,
         (command, value = null) => document.execCommand(command, false, value),
-        { pendingDeleteListItem: null, pendingStrikeCleanup: false, pendingRangeDeleteListContext: null, pendingForwardMergeListItem: null });
+        { pendingDeleteListItem: null, pendingStrikeCleanup: false, pendingRangeDeleteListContext: null, pendingForwardMergeListItem: null },
+        () => false, () => false, { keepBlockAbove: () => false });
     return {
         editor, selection, backspace: handlers.backspace, history, editedMathBlocks,
         pressListBackspace() {

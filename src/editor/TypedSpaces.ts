@@ -74,7 +74,9 @@ function findAuthoredSpaces(text: string, originals: string[]): Set<number> {
 export function restoreTypedSpaces(html: string, originalHtml: string, markSpaces: (count: number) => string): string {
     const root = parse(html);
     const originals = originalHtml
-        ? readBlocks(parse(originalHtml)).map(block => block.text).filter(text => text.includes(NO_BREAK_SPACE))
+        ? readBlocks(parse(originalHtml)).map(block => block.text)
+            // A no-break space on its own is the placeholder of an empty block.
+            .filter(text => text.includes(NO_BREAK_SPACE) && text.trim() !== '')
         : [];
     const unchanged = new Set(originals);
     let changed = false;
@@ -97,8 +99,9 @@ export function restoreTypedSpaces(html: string, originalHtml: string, markSpace
                     if (before === LINE_BREAK) { return spaces.length > 1 && after !== OBJECT ? spaces : ''; }
                 }
                 const isInsideText = offset > 0 && offset + spaces.length < value.length;
+                // The ordinary space comes first: "1. " at the start of a line has to be escaped.
                 return isInsideText && spaces.length > 1 && !keeps.includes(true)
-                    ? markSpaces(spaces.length - 1) + ' '
+                    ? ' ' + markSpaces(spaces.length - 1)
                     : Array.from(spaces, (space, index) => keeps[index] ? space : ' ').join('');
             });
             if (saved !== value) {

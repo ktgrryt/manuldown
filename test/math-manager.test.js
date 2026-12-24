@@ -196,6 +196,7 @@ test('one Mac Ctrl navigation step selects a formula for both host and DOM deliv
             ];
             const navigation = new Function(...Object.keys(env), `
                 const isMac = true, isComposing = false;
+                const handleWordDeleteAtLineEdge = () => false;
                 const compositionUpdateGate = { composing: false };
                 const settingsState = { useVsCodeCtrlP: false };
                 const shouldRouteHorizontalArrowAfterComposition = () => false;

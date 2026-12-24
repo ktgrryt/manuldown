@@ -1,3 +1,5 @@
+import { getFencedCodeLines, getVisualIndentWidth } from './FencedCode';
+
 export type UnorderedListMarker = '-' | '*' | '+';
 
 export type MarkdownListLineInfo = {
@@ -8,14 +10,6 @@ export type MarkdownListLineInfo = {
     textKey: string;
     isEmpty: boolean;
 };
-
-export function getVisualIndentWidth(value: string): number {
-    let width = 0;
-    for (const char of value) {
-        width += char === '\t' ? 4 : 1;
-    }
-    return width;
-}
 
 export function stripLeadingBlockquotePrefix(line: string): string {
     return line.replace(/^\s*(?:>[ \t]?)+/, '');
@@ -30,53 +24,9 @@ export function getBlockquoteDepth(line: string): number {
     return markers ? markers.length : 0;
 }
 
-export function getFencedCodeLineMask(lines: string[]): boolean[] {
-    const fencedLines = new Array<boolean>(lines.length).fill(false);
-    let activeFenceChar: '`' | '~' | null = null;
-    let activeFenceLength = 0;
-
-    for (let index = 0; index < lines.length; index++) {
-        const rawLine = lines[index].endsWith('\r')
-            ? lines[index].slice(0, -1)
-            : lines[index];
-        const line = stripLeadingBlockquotePrefix(rawLine);
-
-        if (activeFenceChar !== null) {
-            fencedLines[index] = true;
-            const closingMatch = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
-            if (!closingMatch) {
-                continue;
-            }
-
-            const closingToken = closingMatch[1];
-            if (
-                closingToken[0] === activeFenceChar &&
-                closingToken.length >= activeFenceLength
-            ) {
-                activeFenceChar = null;
-                activeFenceLength = 0;
-            }
-            continue;
-        }
-
-        const openingMatch = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-        if (!openingMatch) {
-            continue;
-        }
-
-        const openingToken = openingMatch[1];
-        const openingChar = openingToken[0] as '`' | '~';
-        const infoString = openingMatch[2] || '';
-        if (openingChar === '`' && infoString.includes('`')) {
-            continue;
-        }
-
-        fencedLines[index] = true;
-        activeFenceChar = openingChar;
-        activeFenceLength = openingToken.length;
-    }
-
-    return fencedLines;
+/** Lines that cannot be list items: the inside and the end of fenced code. "- ```" starts an item. */
+function getFencedCodeLineMask(markdown: string): boolean[] {
+    return getFencedCodeLines(markdown).map(line => line !== null && line.kind !== 'open');
 }
 
 export function detectListIndentSize(
@@ -84,7 +34,7 @@ export function detectListIndentSize(
     fencedLineMask?: readonly boolean[]
 ): number | null {
     const lines = markdown.split(/\r?\n/);
-    const fencedLines = fencedLineMask ?? getFencedCodeLineMask(lines);
+    const fencedLines = fencedLineMask ?? getFencedCodeLineMask(markdown);
     const indentDeltaCandidates: number[] = [];
     const positiveIndentSamples: number[] = [];
     const previousIndentByBlockquoteDepth = new Map<number, number>();
@@ -143,7 +93,7 @@ export function detectListIndentSize(
 
 export function detectUnorderedListMarker(markdown: string): UnorderedListMarker | null {
     const lines = markdown.split(/\r?\n/);
-    const fencedLines = getFencedCodeLineMask(lines);
+    const fencedLines = getFencedCodeLineMask(markdown);
 
     for (let index = 0; index < lines.length; index++) {
         if (fencedLines[index]) {
@@ -181,7 +131,7 @@ export function normalizeListLineTextKey(value: string): string {
 
 export function getMarkdownListLineInfos(markdown: string): MarkdownListLineInfo[] {
     const lines = markdown.split(/\r?\n/);
-    const fencedLines = getFencedCodeLineMask(lines);
+    const fencedLines = getFencedCodeLineMask(markdown);
     const items: MarkdownListLineInfo[] = [];
 
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {

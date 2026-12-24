@@ -197,9 +197,11 @@ async function editingFixture(t, html, offset = 0) {
         return true;
     };
     const handleDelete = new Function('domUtils', 'cursorManager', 'stateManager', 'placeCollapsedCaret', 'notifyChangeImmediate',
+        'execEditorCommand',
         `${editorSource.slice(start, end)}\nreturn handleInlineCodeDelete;`
     )(f.domUtils, cursorManager, { saveState: () => checkpoints.push(f.editor.innerHTML) },
-        (_selection, node, offset) => f.placeCaret(node, offset), () => notifications++);
+        (_selection, node, offset) => f.placeCaret(node, offset), () => notifications++,
+        command => document.execCommand(command));
     return { ...f, get range() { return f.range; }, cursorManager, checkpoints, commands,
         handleDelete: direction => handleDelete(window.getSelection(), f.range, direction),
         get notifications() { return notifications; } };

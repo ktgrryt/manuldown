@@ -56,7 +56,7 @@ const exportGlobalAllowedAttrs = new Set<string>([
     'data-mdw-callout', 'data-mdw-callout-variant', 'data-mdw-callout-format', 'data-mdw-callout-type',
     'data-mdw-footnote-ref', 'data-mdw-footnote-definition', 'data-mdw-footnote-backref',
     'data-mdw-opaque-kind', 'data-mdw-blankline', 'data-mdw-toc', 'data-mdw-toc-max-level',
-    'data-mdw-front-matter', 'data-mdw-header-row', 'data-mdw-header-col',
+    'data-mdw-front-matter', 'data-mdw-header-row', 'data-mdw-header-col', 'data-mdw-loose',
 ]);
 
 function isAllowedExportAttribute(tagLower: string, attrLower: string): boolean {

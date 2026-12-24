@@ -114,8 +114,10 @@ async function fixture(source, { surround = false } = {}) {
         gaps.moveToGap(block, direction, currentSelection, allowLabelSelection);
     cursor.moveToCodeBlockGap = (block, direction, currentSelection) => gaps.moveToGap(block, direction, currentSelection);
     manager.deleteBlock = new Function('document', 'domUtils', 'cursorManager', 'getNextElementSibling', 'getPreviousElementSibling',
+        'isRenderableEditorNode', 'isInlineObject', 'isInlineFormatting',
         `${deleteBlockSource}\nreturn deleteCodeBlock;`)(document, domUtils, cursor,
-        node => node.nextElementSibling, node => node.previousElementSibling);
+        node => node.nextElementSibling, node => node.previousElementSibling,
+        node => node.nodeType === 1 || node.data.trim() !== '', () => false, () => false);
     cursor.moveAcrossCalloutType = (currentSelection, direction) => manager.handleTypeNavigation(currentSelection, direction);
     manager.refresh();
     const block = editor.querySelector('[data-mdw-callout="true"]'), title = block.querySelector('.mdw-callout-title');

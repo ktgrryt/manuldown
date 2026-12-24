@@ -1393,23 +1393,10 @@ export class TableManager {
                     return true;
                 }
             }
-            if (!range.collapsed) {
-                const startCell = this._getCellFromTarget(range.startContainer);
-                const endCell = this._getCellFromTarget(range.endContainer);
-                if (startCell && endCell && startCell !== endCell) {
-                    const startInfo = this._getCellInfo(startCell);
-                    const endInfo = this._getCellInfo(endCell);
-                    if (
-                        startInfo &&
-                        endInfo &&
-                        startInfo.table === endInfo.table &&
-                        this._deleteTextSelectionAcrossCells(range, startCell, endCell, startInfo.table)
-                    ) {
-                        e.preventDefault();
-                        if (this.notifyChange) this.notifyChange();
-                        return true;
-                    }
-                }
+            if (this.deleteTextAcrossCells(range)) {
+                e.preventDefault();
+                if (this.notifyChange) this.notifyChange();
+                return true;
             }
         }
 
@@ -1453,6 +1440,108 @@ export class TableManager {
         }
 
         return false;
+    }
+
+    _moveCursorToEndOf(block) {
+        const text = this.domUtils.getLastTextNode(block);
+        const range = document.createRange();
+        if (text) range.setStart(text, text.length);
+        else range.setStart(block, 0);
+        range.collapse(true);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+    }
+
+    _isBlockContainer(node) {
+        return /^(?:UL|OL|LI|BLOCKQUOTE)$/.test(node?.nodeName) ||
+            Boolean(node?.classList?.contains('mdw-callout') || node?.classList?.contains('mdw-callout-content'));
+    }
+
+    /**
+     * A backward delete at the start of the text below a table. The browser would
+     * move that text into the table's edge, which is not saved. As between other
+     * lines, an empty line goes away and the caret moves up, into the last cell.
+     * Below a footnote, the text of the document stays out of the note.
+     */
+    keepBlockAbove() {
+        const selection = window.getSelection();
+        const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+        if (!range?.collapsed || !this.editor.contains(range.startContainer)) return false;
+        let block = range.startContainer;
+        // These have their own meaning of a deletion at their start.
+        const isOwner = (node) => !node || node === this.editor ||
+            /^(?:LI|BLOCKQUOTE|PRE|T[DH])$/.test(node.nodeName) || node.classList?.contains('mdw-callout');
+        if (isOwner(block) || !this._isAtBlockStart(range, block)) return false;
+        while (!this._getPrevNavigableSiblingNode(block)) {
+            block = block.parentNode;
+            if (isOwner(block)) return false;
+        }
+        let wrapper = this._getPrevNavigableSiblingNode(block);
+        // The table may also be the last thing in the quote or list above.
+        while (this._isBlockContainer(wrapper)) {
+            wrapper = this._getPrevNavigableSiblingNode({ previousSibling: wrapper.lastChild });
+        }
+        const note = wrapper?.matches?.('[data-mdw-footnote-definition]')
+            ? wrapper.querySelector('.mdw-footnote-content')?.lastElementChild : null;
+        const cells = wrapper?.classList?.contains('md-table-wrapper') ? wrapper.querySelectorAll('th, td') : [];
+        if (!cells.length && !note) return false;
+
+        const isEmpty = block.nodeType === Node.ELEMENT_NODE && this._isPlaceholderOnlyNodeForTableEdge(block) &&
+            !block.querySelector('[data-mdw-math], [data-mdw-footnote-ref], [contenteditable="false"]');
+        if (isEmpty) {
+            this.stateManager.saveState();
+            block.remove();
+        }
+        if (cells.length) this._setCursorToCellEnd(cells[cells.length - 1]);
+        else if (isEmpty) this._moveCursorToEndOf(note);
+        if (isEmpty) this.notifyChange?.();
+        return true;
+    }
+
+    /**
+     * Delete at the end of the line above a table or a footnote. The browser would
+     * take the table apart, or select it for the next key to delete, and move the
+     * text of the note into the line. Only an empty line above a table goes away.
+     */
+    keepBlockBelow() {
+        const selection = window.getSelection();
+        const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+        const node = range?.startContainer;
+        let block = (node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement)
+            ?.closest('p, li, h1, h2, h3, h4, h5, h6, td, th');
+        if (!range?.collapsed || !block || !this.editor.contains(block) || /^T[DH]$/.test(block.tagName)) return false;
+        const line = document.createRange();
+        line.setStart(range.startContainer, range.startOffset);
+        let table = null;
+        if (block.tagName === 'LI') {
+            table = Array.from(block.children).find(child => /^(?:UL|OL|P|PRE|BLOCKQUOTE|HR|DIV)$/.test(child.tagName)) || null;
+            if (table) line.setEndBefore(table);
+        }
+        if (!table) line.setEnd(block, block.childNodes.length);
+        const rest = line.cloneContents();
+        if (rest.textContent.replace(/[\u200B\u2060\uFEFF]/g, '') !== '' || rest.querySelectorAll('br').length > 1 ||
+            rest.querySelector('img, input, hr, [contenteditable="false"]')) return false;
+        while (!table && block !== this.editor) {
+            table = this._getNextNavigableSiblingNode(block);
+            block = table ? block : block.parentNode;
+            if (!table && !this._isBlockContainer(block)) break;
+        }
+        while (this._isBlockContainer(table)) {
+            table = this._getNextNavigableSiblingNode({ nextSibling: table.firstChild });
+        }
+        if (table?.hasAttribute?.('data-mdw-footnote-definition')) return true;
+        const cell = table?.classList?.contains('md-table-wrapper') ? table.querySelector('th, td') : null;
+        if (!cell) return false;
+        const isEmpty = /^(?:P|H[1-6])$/.test(block.nodeName) && this._isPlaceholderOnlyNodeForTableEdge(block) &&
+            !block.querySelector('[contenteditable="false"]');
+        if (isEmpty) {
+            this.stateManager.saveState();
+            block.remove();
+            this._setCursorToCellStart(cell);
+            this.notifyChange?.();
+        }
+        return true;
     }
 
     _getDomSelectedCells() {
@@ -5855,6 +5944,18 @@ export class TableManager {
         );
     }
 
+    /** Deletes a text selection from one cell to another, and keeps every cell. */
+    deleteTextAcrossCells(range) {
+        if (range.collapsed) return false;
+        const startCell = this._getCellFromTarget(range.startContainer);
+        const endCell = this._getCellFromTarget(range.endContainer);
+        if (!startCell || !endCell || startCell === endCell) return false;
+        const startInfo = this._getCellInfo(startCell);
+        const endInfo = this._getCellInfo(endCell);
+        return !!startInfo && !!endInfo && startInfo.table === endInfo.table &&
+            this._deleteTextSelectionAcrossCells(range, startCell, endCell, startInfo.table);
+    }
+
     /**
      * Delete a text selection that runs from one cell into another. Like the
      * browser's highlight, it follows document order: the rest of the first
@@ -5920,6 +6021,24 @@ export class TableManager {
         });
     }
 
+    /** A block inserted at a line break starts a new line itself. */
+    _removeLineBreaksAround(range, block) {
+        for (const isAfter of [false, true]) {
+            const { startContainer: container, startOffset: offset } = range;
+            const isText = container.nodeType === Node.TEXT_NODE;
+            if (isText && /[^\u200b\u2060\ufeff]/.test(isAfter ? container.data.slice(offset) : container.data.slice(0, offset))) continue;
+            const side = isAfter ? 'nextSibling' : 'previousSibling';
+            let node = isText ? container : container.childNodes[isAfter ? offset : offset - 1] || null;
+            if (!node && container === block) continue;
+            if (isText || !node) {
+                node = node || container;
+                while (!node[side] && node.parentNode !== block) node = node.parentNode;
+                node = node[side];
+            }
+            if (node?.nodeName === 'BR') node.remove();
+        }
+    }
+
     _insertNodeAsBlock(range, node) {
         if (!range || !node) return;
 
@@ -5930,6 +6049,7 @@ export class TableManager {
         }
 
         const block = this._getClosestBlock(range.startContainer);
+        if (block && block !== this.editor && !/^T[DH]$/.test(block.tagName)) this._removeLineBreaksAround(range, block);
         if (!block || block === this.editor || block.tagName === 'LI' || block.tagName === 'TD' || block.tagName === 'TH') {
             range.deleteContents();
             range.insertNode(node);

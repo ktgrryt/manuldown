@@ -33,11 +33,12 @@ export function createEnterKeyHandler(deps) {
         getOutermostStrikeElement,
         hasCheckbox,
         hasNestedListChild,
+        insertParagraphAtCaret,
         isAtStrikeEnd,
         isEffectivelyEmptyBlock,
         isRangeAtCodeBlockEnd,
         isRangeAtListItemStart,
-        listItemHasDirectImage,
+        listItemHasDirectObject,
         listManager,
         moveCaretToParagraphAfterImageRightEdgeForTextInput,
         notifyChange,
@@ -47,6 +48,63 @@ export function createEnterKeyHandler(deps) {
         stateManager,
         updateListItemClasses,
     } = deps;
+
+    const isListNode = (node) => node.nodeName === 'UL' || node.nodeName === 'OL';
+    const isBlockNode = (node) => isListNode(node) || node.nodeName === 'TABLE' || node.nodeName === 'HR' ||
+        domUtils.isBlockElement(node);
+
+    /** Whether an image, code, or the like is between the caret and the next list or the end of the item. */
+    function hasObjectAfterCaret(range, listItem) {
+        const rest = document.createRange();
+        rest.setStart(range.startContainer, range.startOffset);
+        rest.setEnd(listItem, listItem.childNodes.length);
+        const nodes = Array.from(rest.cloneContents().childNodes);
+        const listIndex = nodes.findIndex(isListNode);
+        const objects = 'img, hr, table, pre, blockquote, .mdw-callout';
+        // The first node is a part of the block that has the caret.
+        return nodes.slice(0, listIndex < 0 ? nodes.length : listIndex).some((node, index) =>
+            node.nodeType === Node.ELEMENT_NODE && (node.querySelector(objects) ||
+                ((index > 0 || range.startContainer === listItem) && node.matches(objects))));
+    }
+
+    /**
+     * The new item starts with what was left of the block that had the caret. If
+     * that is nothing, the block goes, and an item that would start with a list,
+     * a table, or the like gets a line of its own. Returns where the caret goes
+     * if that is not at the first text.
+     */
+    function startNewItemWithLine(listItem, hasPartOfBlock) {
+        const isEmpty = (node) => node.textContent.replace(/[\u200B\u2060\uFEFF]/g, '').trim() === '' &&
+            !(node.nodeType === Node.ELEMENT_NODE && (node.matches('img, hr, input, br') || node.querySelector('img, hr, input, table')));
+        const checkbox = listItem.firstChild?.nodeName === 'INPUT' ? listItem.firstChild : null;
+        const getFirst = () => checkbox ? checkbox.nextSibling : listItem.firstChild;
+        let first = getFirst();
+        if (!first?.nextSibling) return null;
+        if (hasPartOfBlock) {
+            if (!isEmpty(first) || isListNode(first)) return null;
+            // The caret stays in the empty text of a line that goes on.
+            if (first.nodeType === Node.TEXT_NODE && !isBlockNode(first.nextSibling)) return null;
+            first.remove();
+            for (first = getFirst(); first?.nodeType === Node.TEXT_NODE && isEmpty(first); first = getFirst()) first.remove();
+        }
+        if (checkbox && first?.nodeName === 'P') {
+            // The text of a task is beside its checkbox.
+            listItem.setAttribute('data-mdw-loose', 'true');
+            first.replaceWith(...first.childNodes);
+            first = getFirst();
+        }
+        if (first && isBlockNode(first) && first.nodeName !== 'P') {
+            const line = checkbox ? document.createTextNode('\u00A0') : document.createElement('p');
+            if (!checkbox) line.append(document.createElement('br'));
+            // The placeholder text of an empty item goes when there is other text in it.
+            if (getDirectTextContent(listItem).trim() === '') listItem.setAttribute('data-preserve-empty', 'true');
+            listItem.insertBefore(line, first);
+            return { node: line, offset: 0 };
+        }
+        while (first?.nodeType === Node.ELEMENT_NODE && !first.matches('img, br, [contenteditable="false"]') && first.firstChild) first = first.firstChild;
+        return !first || first.nodeType === Node.TEXT_NODE ? null
+            : { node: first.parentNode, offset: Array.prototype.indexOf.call(first.parentNode.childNodes, first) };
+    }
 
     function handleCodeBlockFenceEnterKeydown(e, context) {
         const { selection, range, container } = context;
@@ -300,6 +358,10 @@ export function createEnterKeyHandler(deps) {
 
     function handleListItemEnterKeydown(e, context) {
         const { selection, range, container, listItem } = context;
+        // Enter in a table inside a list item belongs to the cell.
+        if (domUtils.getParentElement(container, 'TD') || domUtils.getParentElement(container, 'TH')) {
+            return false;
+        }
         const getListDepth = (node) => {
             let depth = 0;
             let current = node;
@@ -365,7 +427,7 @@ export function createEnterKeyHandler(deps) {
 
         // Check if the list item is empty (ignore caret placeholders)
         const directTextForEnter = getDirectTextContent(activeListItem).replace(/[\u00A0\u200B\u2060]/g, '').trim();
-        const isEmpty = directTextForEnter === '' && !listItemHasDirectImage(activeListItem);
+        const isEmpty = directTextForEnter === '' && !listItemHasDirectObject(activeListItem);
         const isCheckboxItem = hasCheckbox(activeListItem);
 
         if (isEmpty && !isCheckboxItem) {
@@ -556,13 +618,20 @@ export function createEnterKeyHandler(deps) {
                 isAtEndOfDirectText = true;
             }
 
-            if (isAtEndOfDirectText) {
-                // Check if there's a sublist in the current list item
-                const sublist = Array.from(activeListItem.children).find(
-                    child => child.tagName === 'UL' || child.tagName === 'OL'
-                );
+            // Lists below the caret go to the new item with everything after them. An
+            // image or another object below the caret goes there like text would.
+            const afterCaret = Array.from(activeListItem.childNodes).slice(activeContainer === activeListItem
+                ? range.startOffset
+                : Array.from(activeListItem.childNodes).findIndex(child => child.contains(activeContainer)) + 1);
+            const sublistIndex = afterCaret.findIndex(isListNode);
+            const isListLast = sublistIndex < 0 || afterCaret.slice(sublistIndex)
+                .every(child => isListNode(child) || (child.nodeType === Node.TEXT_NODE && child.textContent.trim() === ''));
+            if (isAtEndOfDirectText && (!isListLast || hasObjectAfterCaret(range, activeListItem))) {
+                isAtEndOfDirectText = false;
+            }
 
-                if (sublist) {
+            if (isAtEndOfDirectText) {
+                if (sublistIndex >= 0) {
                     const nextListItem = document.createElement('li');
                     if (isCheckboxItem) {
                         nextListItem.appendChild(createCheckboxElement());
@@ -571,8 +640,7 @@ export function createEnterKeyHandler(deps) {
                     const emptyTextNode = document.createTextNode('\u00A0');
                     nextListItem.appendChild(emptyTextNode);
 
-                    sublist.remove();
-                    nextListItem.appendChild(sublist);
+                    nextListItem.append(...afterCaret.slice(sublistIndex));
 
                     if (activeListItem.nextSibling) {
                         parentList.insertBefore(nextListItem, activeListItem.nextSibling);
@@ -638,10 +706,12 @@ export function createEnterKeyHandler(deps) {
                         checkbox.remove();
                     }
 
-                    // ネストされた子リストを退避して保持する
-                    const nestedSublists = Array.from(activeListItem.children).filter(
-                        child => child.tagName === 'UL' || child.tagName === 'OL'
-                    );
+                    // ネストされた子リストと、最初の行より後のブロックを順序どおり退避して保持する
+                    const itemContent = Array.from(activeListItem.childNodes)
+                        .filter(child => child.nodeType !== Node.TEXT_NODE || child.textContent.trim() !== '' || child.nextSibling);
+                    const firstBlockIndex = itemContent.findIndex(isBlockNode);
+                    const nestedSublists = firstBlockIndex < 0 ? []
+                        : itemContent.slice(itemContent[firstBlockIndex].tagName === 'P' && firstBlockIndex === 0 ? 1 : firstBlockIndex);
                     nestedSublists.forEach(sublist => sublist.remove());
 
                     // チェックボックス専用の先頭プレースホルダーを除去
@@ -751,13 +821,14 @@ export function createEnterKeyHandler(deps) {
                     }
                 }
                 newListItem.appendChild(afterContent);
+                const caret = startNewItemWithLine(newListItem, activeContainer !== activeListItem);
 
                 // If new list item is empty (besides checkbox), add a text node
                 const newItemTextContent = Array.from(newListItem.childNodes)
                     .filter(n => n.nodeType === Node.TEXT_NODE || (n.nodeType === Node.ELEMENT_NODE && n.tagName !== 'INPUT'))
                     .map(n => n.textContent)
                     .join('');
-                if (newItemTextContent.trim() === '') {
+                if (newItemTextContent.trim() === '' && !listItemHasDirectObject(newListItem) && !hasNestedListChild(newListItem)) {
                     // Remove any non-checkbox, non-text elements
                     Array.from(newListItem.childNodes).forEach(n => {
                         if (n.nodeType === Node.TEXT_NODE || (n.nodeType === Node.ELEMENT_NODE && n.tagName !== 'INPUT')) {
@@ -779,12 +850,16 @@ export function createEnterKeyHandler(deps) {
                 }
 
                 // Set cursor at start of new list item (after checkbox if present)
-                const newFirstTextNode = isCheckboxItem
+                const newFirstTextNode = caret?.node || (isCheckboxItem
                     ? getFirstDirectTextNodeAfterCheckbox(newListItem)
-                    : domUtils.getFirstTextNode(newListItem);
+                    : domUtils.getFirstTextNode(newListItem));
                 if (newFirstTextNode) {
+                    // Spaces at the start of a line are not displayed.
+                    if (!caret && !isCheckboxItem && /\S/.test(newFirstTextNode.data)) {
+                        newFirstTextNode.data = newFirstTextNode.data.replace(/^[ \t\n]+/, '');
+                    }
                     const newRange = document.createRange();
-                    const cursorOffset = isCheckboxItem ? getCheckboxTextMinOffset(newListItem) : 0;
+                    const cursorOffset = caret ? caret.offset : isCheckboxItem ? getCheckboxTextMinOffset(newListItem) : 0;
                     newRange.setStart(newFirstTextNode, cursorOffset);
                     newRange.collapse(true);
                     selection.removeAllRanges();
@@ -819,10 +894,11 @@ export function createEnterKeyHandler(deps) {
 
             // Enter at an image's right edge opens a new line right below the
             // image, where typing there would also go.
+            // Beside other text, the image is part of a paragraph to split.
             if (range && range.collapsed && getImageAtCaretRightEdge(range)) {
-                e.preventDefault();
                 stateManager.saveState();
                 if (moveCaretToParagraphAfterImageRightEdgeForTextInput({ newLine: true })) {
+                    e.preventDefault();
                     notifyChange();
                     return true;
                 }
@@ -930,7 +1006,7 @@ export function createEnterKeyHandler(deps) {
             if (inlineCodeAtOutsideLeft) {
                 e.preventDefault();
                 stateManager.saveState();
-                execEditorCommand('insertParagraph', null);
+                insertParagraphAtCaret();
 
                 const afterSelection = window.getSelection();
                 if (afterSelection && afterSelection.rangeCount > 0) {
@@ -957,7 +1033,7 @@ export function createEnterKeyHandler(deps) {
 
                 placeCollapsedCaretAfter(selection, strikeElement);
 
-                execEditorCommand('insertParagraph', null);
+                insertParagraphAtCaret();
                 clearStrikeThroughState();
                 notifyChange();
                 return true;

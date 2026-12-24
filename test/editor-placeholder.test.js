@@ -50,6 +50,7 @@ async function fixture(html = '') {
         let pendingEmptyListItemInsert = null;
         let pendingRangeReplaceListContext = null;
         const cursorManager = null;
+        const mathManager = { finishNativeEdit() {} };
         const compositionUpdateGate = new CompositionUpdateGate();
         const pendingHistoryCommandsAfterComposition = [];
         ${extractFunction('isIgnorableEditorTextValue')}

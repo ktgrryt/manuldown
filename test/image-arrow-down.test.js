@@ -783,7 +783,7 @@ test('typing at a direct list image creates a line inside the item before its ch
 test('image-only items are not empty input targets, while their empty child items are', async () => {
     const sources = [
         'getEmptyListItemAtRange', 'isRangeInListItemDirectContent', 'getDirectTextContent',
-        'listItemHasDirectImage', 'hasCheckboxAtStart', 'hasCheckbox', 'getCheckboxInListItemDirectContent',
+        'listItemHasDirectObject', 'hasCheckboxAtStart', 'hasCheckbox', 'getCheckboxInListItemDirectContent',
     ].map(extractEditorFunction);
     for (const imageHtml of ['<img src="image.png">', '<p><img src="image.png"></p>']) {
         const fixture = await createFixture(`<ul><li>${imageHtml}<ul><li><br></li></ul></li></ul>`);

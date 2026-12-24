@@ -216,12 +216,12 @@ test('outdenting the last child preserves image-only and empty task parents', as
 
 function normalizeListRendering(editor, domUtils) {
     const names = [
-        'getDirectTextContent', 'listItemHasDirectImage', 'getNestedListContainerForListItem',
+        'getDirectTextContent', 'listItemHasDirectObject', 'getNestedListContainerForListItem',
         'hasNestedListChild', 'listHasDirectListItems', 'cleanupEmptyListContainers',
         'getCheckboxInListItemDirectContent', 'hasCheckbox', 'hasCheckboxAtStart',
         'getFirstDirectTextNodeAfterCheckbox', 'ensureCheckboxLeadingSpace',
         'ensureCheckboxTextAnchor', 'syncCheckboxPlaceholderBreak', 'releaseStrayCheckboxPlaceholderBreaks',
-        'stripListPlaceholderCharactersFromTextNode', 'updateListItemClasses',
+        'stripListPlaceholderCharactersFromTextNode', 'updateListItemClasses', 'isBelowNestedList',
     ];
     const source = names.map(name => {
         const start = editorSource.indexOf(`    function ${name}(`);

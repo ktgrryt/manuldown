@@ -333,7 +333,7 @@ test('Markdown roundtrip preserves untouched annotated tables and serializes tog
     const serialized = provider.htmlToMarkdown(toggledHtml, doc);
     assert.equal(
         serialized,
-        '<!-- manuldown:table header-col="true" -->\n| Key | Value |\n| --- | --- |\n| foo | bar |\n'
+        '<!-- manuldown:table header-col="true" -->\n|  Key  | Value |\n| ----- | ----- |\n|  foo  | bar   |\n'
     );
 
     // Turning header-col OFF too returns to clean standard GFM with no comment.
@@ -342,7 +342,7 @@ test('Markdown roundtrip preserves untouched annotated tables and serializes tog
         .replace('<th scope="row">foo</th>', '<td>foo</td>');
     assert.equal(
         provider.htmlToMarkdown(defaultHtml, doc),
-        '| Key | Value |\n| --- | --- |\n| foo | bar |\n'
+        '|  Key  | Value |\n| ----- | ----- |\n|  foo  | bar   |\n'
     );
 
     // Blockquote-nested annotated table roundtrips cleanly.

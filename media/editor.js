@@ -9,6 +9,7 @@ import { BacklinksPanel } from './modules/BacklinksPanel.js';
 import { SidePanelSwitcher } from './modules/SidePanelSwitcher.js';
 import { resolveDateFormat } from './modules/DateFormat.js';
 import { ToolbarManager } from './modules/ToolbarManager.js';
+import { BlockFormatting } from './modules/BlockFormatting.js';
 import { ImageCleanupDialog } from './modules/ImageCleanupDialog.js';
 import { SearchManager } from './modules/SearchManager.js';
 import { createMarkdownClipboardHtml } from './modules/MarkdownClipboard.js';
@@ -85,11 +86,12 @@ import {
     writeImageClipboard
 } from './modules/ImageClipboard.js';
 import { captureEditorCaret, captureEditorSelection, restoreEditorCaret, restoreEditorSelection } from './vendor/editor-selection.bundle.js';
-import { execEditorCommand } from './modules/ExecCommandHelper.js';
+import { execEditorCommand, guardEditingCommands } from './modules/ExecCommandHelper.js';
 import { createPasteController } from './modules/PasteController.js';
 import { createEnterKeyHandler } from './modules/EnterKeyHandler.js';
 import { createBackspaceHandler } from './modules/BackspaceHandler.js';
 import { createKeyboardNavHandler } from './modules/KeyboardNavHandler.js';
+import { HorizontalCaretGuard, VerticalCaretGuard } from './modules/CaretGuard.js';
 import { createLinkPopoverController } from './modules/LinkPopoverController.js';
 import { createImageResizeController } from './modules/ImageResizeController.js';
 import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
@@ -112,11 +114,13 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
     let failedUpdateRevision = 0;
     let failedUpdateReason = 'conversion';
     let pendingDeleteListItem = null;
+    let pendingObjectAfterText = null;
     let pendingStrikeCleanup = false;
     let pendingEmptyListItemInsert = null;
     let pendingListStructureRestore = null;
     let pendingRangeDeleteListContext = null;
     let pendingRangeReplaceListContext = null;
+    let pendingLineBreak = null;
     let pendingForwardMergeListItem = null;
     let pendingCtrlKDeleteSync = false;
     let pendingListMouseAdjustment = null;
@@ -1263,7 +1267,10 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             lastTextNode = textNode;
         }
 
-        if (lastTextNode && !lastTextNode.parentElement?.closest('pre, code')) {
+        // A space before an image, though, belongs to the text.
+        const next = lastTextNode?.nextSibling;
+        const isEndOfLine = !next || (next.nodeType === Node.ELEMENT_NODE && blockTags.has(next.tagName));
+        if (lastTextNode && isEndOfLine && !lastTextNode.parentElement?.closest('pre, code')) {
             const raw = lastTextNode.textContent || '';
             const normalized = raw.replace(/[\t ]+$/, '');
             if (normalized !== raw) {
@@ -1903,6 +1910,8 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             footnoteManager.moveAcrossReference(selection, direction) ||
             mathManager.moveAcrossFormula(selection, direction)
     });
+    const verticalCaretGuard = new VerticalCaretGuard(editor, cursorManager);
+    const horizontalCaretGuard = new HorizontalCaretGuard(editor, cursorManager);
     const listManager = new ListManager(editor, domUtils, { deferCaretPlacement });
     const markdownConverter = new MarkdownConverter(editor, domUtils, {
         applyImageSourcePolicy,
@@ -2299,6 +2308,15 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             cursorManager._moveVerticallyAcrossInlineMath(selection, direction)
     });
     codeBlockManager.setMathRenderer(mathManager);
+    guardEditingCommands({
+        prepare: command => {
+            pendingObjectAfterText = /delete/i.test(command) ? getObjectAfterCaretText() : null;
+            mathManager.prepareNativeEdit(
+                command === 'delete' ? 'backward' : command === 'forwardDelete' ? 'forward' : null,
+                /delete|insert/i.test(command));
+        },
+        finish: () => mathManager.finishNativeEdit()
+    });
     const blockObjectSelection = new BlockObjectSelection(editor);
     const imageCleanupDialog = new ImageCleanupDialog({
         editor,
@@ -2334,6 +2352,12 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         onFormatSelectedCells: (command) => tableManager.formatSelectedCells(command),
         // The user now decides the style of the next text, not an earlier deletion.
         onToggleStrikethrough: () => { pendingStrikeCleanup = false; },
+        onInsertAtCaret: () => moveCaretPastCheckbox(),
+        blockFormatting: new BlockFormatting(editor, {
+            createCheckbox: () => createCheckboxElement(),
+            unwrapItemText: listItem => domUtils.unwrapItemText(listItem),
+            outdentListItem: item => listManager.outdentListItem(item, null, 0),
+        }),
         getSelectedCellFormatState: (command) => tableManager.getSelectedCellFormatState(command),
         onInsertTable: () => tableManager.openTableDialog(),
         onInsertQuote: () => insertToolbarQuote(),
@@ -2639,10 +2663,10 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         }, 150));
     }
 
-    // An image has no text, but an item holding one is not empty.
-    function listItemHasDirectImage(listItem) {
-        return Array.from(listItem.querySelectorAll('img')).some(
-            (image) => image.closest('li') === listItem
+    // An item holding one of these is not empty, even though they have no text.
+    function listItemHasDirectObject(listItem, objects = 'img, hr, table, pre, blockquote, .mdw-callout') {
+        return Array.from(listItem.querySelectorAll(objects)).some(
+            (object) => object.parentElement.closest('li') === listItem
         );
     }
 
@@ -2796,6 +2820,13 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         return true;
     }
 
+    /** Whether the node is in a block of the item that comes after a list nested in it. */
+    function isBelowNestedList(listItem, node) {
+        const blocks = Array.from(listItem.children);
+        const index = blocks.findIndex(block => block.contains(node));
+        return blocks.slice(0, Math.max(index, 0)).some(block => /^(?:UL|OL)$/.test(block.tagName));
+    }
+
     function handleIndependentListItemDirectDelete(selection, range, direction) {
         if (!selection || !range) return false;
 
@@ -2807,6 +2838,10 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             !isRangeInListItemDirectContent(range, listItem)) {
             return false;
         }
+
+        // An item with an image or another block is not empty without its text, and
+        // the item's own line is not the one below the nested list.
+        if (listItemHasDirectObject(listItem) || isBelowNestedList(listItem, range.startContainer)) return false;
 
         const textNodes = getDirectTextNodesForListItem(listItem);
         const directText = textNodes.map(node => node.textContent || '').join('');
@@ -2854,7 +2889,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         if (!listItem ||
             listItem.tagName !== 'LI' ||
             hasDirectTextContent(listItem) ||
-            listItemHasDirectImage(listItem) ||
+            listItemHasDirectObject(listItem) ||
             hasCheckboxAtStart(listItem)) {
             return false;
         }
@@ -2961,8 +2996,9 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             getListItemFromRange(range, 'up');
         if (!listItem ||
             hasDirectTextContent(listItem) ||
-            listItemHasDirectImage(listItem) ||
+            listItemHasDirectObject(listItem) ||
             !getNestedListContainerForListItem(listItem) ||
+            isBelowNestedList(listItem, range.startContainer) ||
             !isRangeInListItemDirectContent(range, listItem)) {
             return false;
         }
@@ -3047,7 +3083,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             currentListItem &&
             !hasCheckboxAtStart(currentListItem) &&
             !hasDirectTextContent(currentListItem) &&
-            !listItemHasDirectImage(currentListItem) &&
+            !listItemHasDirectObject(currentListItem) &&
             isRangeInListItemDirectContent(range, currentListItem)
         ) {
             const previousItem = currentListItem.previousElementSibling &&
@@ -3106,26 +3142,24 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             return false;
         }
 
-        let previousItem = null;
         const parentItem = domUtils.getParentElement(emptyBlock, 'LI');
-        if (parentItem) {
-            previousItem = parentItem;
-        }
-        if (!previousItem) {
-            const previousElement = getPreviousElementSibling(emptyBlock);
-            if (isListElement(previousElement)) {
-                previousItem = getLastVisibleListItemInList(previousElement);
-            } else if (previousElement && previousElement.tagName === 'LI') {
-                previousItem = getLastVisibleListItemInItem(previousElement);
-            }
-        }
-        if (!previousItem) {
+        let previousElement = getPreviousElementSibling(emptyBlock);
+        // The empty line of an item is below the item before it.
+        const isItemLine = !previousElement && emptyBlock.parentNode === parentItem;
+        if (isItemLine) previousElement = parentItem.previousElementSibling;
+        const previousItem = isListElement(previousElement) ? getLastVisibleListItemInList(previousElement)
+            : previousElement?.tagName === 'LI' ? getLastVisibleListItemInItem(previousElement) : null;
+        const previousLine = parentItem && /^(?:P|H[1-6])$/.test(previousElement?.tagName) ? previousElement : null;
+        const nextLine = isItemLine && !previousItem ? followingList.querySelector('li:not([data-mdw-indent-wrapper])') : null;
+        if (!previousItem && !previousLine && !nextLine) {
             return false;
         }
 
         stateManager.saveState();
         emptyBlock.remove();
-        placeCaretAtListItemDirectEnd(previousItem);
+        if (previousItem) placeCaretAtListItemDirectEnd(previousItem);
+        else if (nextLine) placeCaretAtLineStart(selection, nextLine);
+        else placeCollapsedCaret(selection, previousLine, previousLine.childNodes.length);
         normalizeListRenderingAfterStructureChange();
         notifyChangeImmediate();
         return true;
@@ -3192,7 +3226,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         }
         if (!listItem) return null;
         if (hasCheckboxAtStart(listItem)) return null;
-        if (listItemHasDirectImage(listItem)) return null;
+        if (listItemHasDirectObject(listItem)) return null;
         if (!isRangeInListItemDirectContent(range, listItem)) return null;
         const directText = getDirectTextContent(listItem).replace(/[\u00A0\u200B\u2060]/g, '').trim();
         if (directText !== '') return null;
@@ -3294,8 +3328,21 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         return hasCheckbox(listItem);
     }
 
+    function getEmptyTaskLine(listItem) {
+        const children = Array.from(listItem.children);
+        const placeholder = children.find(child => child.hasAttribute(CHECKBOX_PLACEHOLDER_BREAK_ATTRIBUTE));
+        if (placeholder) return placeholder;
+        // Chromium leaves an ordinary break when the text of the line has been deleted.
+        const line = children[1];
+        const isEmptyLine = children[0]?.tagName === 'INPUT' && line?.tagName === 'BR' &&
+            children[2] && domUtils.isBlockElement(children[2]) &&
+            Array.from(listItem.childNodes).every(node => node.nodeType !== Node.TEXT_NODE || !/[^\s\u200b\u2060\ufeff]/.test(node.data));
+        return isEmptyLine ? line : null;
+    }
+
     function isEmptyCheckboxListItem(listItem) {
-        return !!(listItem && hasCheckboxAtStart(listItem) && !hasDirectTextContent(listItem));
+        // The placeholder break stands for an empty line above other content of the item.
+        return !!(listItem && hasCheckboxAtStart(listItem) && (!hasDirectTextContent(listItem) || getEmptyTaskLine(listItem)));
     }
 
     function getImageRenderMaxWidth() {
@@ -4448,6 +4495,8 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             }
             if (child.nodeType === Node.ELEMENT_NODE && child.tagName === 'INPUT') continue;
             if (child.nodeType === Node.TEXT_NODE) return child;
+            // Below the break of an empty line, a block is not the task's text.
+            if (child.previousSibling?.nodeName === 'BR' && domUtils.isBlockElement(child)) return null;
             if (child.nodeType === Node.ELEMENT_NODE &&
                 child.tagName !== 'UL' && child.tagName !== 'OL') {
                 const tn = domUtils.getFirstTextNode(child);
@@ -4488,20 +4537,23 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
     // the item a line, as in <p><br></p>, and the caret then sits where text goes.
     // The BR is left out of the Markdown and removed once the item has content.
     // Keep that line before nested lists too, which are inline blocks so they
-    // don't inherit a completed parent's text decoration.
+    // don't inherit a completed parent's text decoration, and before other blocks.
     function syncCheckboxPlaceholderBreak(li, checkbox) {
         const placeholders = [];
         let isEmpty = true;
+        let block = null;
         for (const child of li.childNodes) {
             if (child === checkbox) continue;
             if (child.nodeType === Node.TEXT_NODE) {
                 // Collapsible whitespace renders nothing.
-                if (/[^\t\n\r ]/.test(child.textContent || '')) isEmpty = false;
+                if (!block && /[^\t\n\r ]/.test(child.textContent || '')) isEmpty = false;
             } else if (child.nodeType === Node.ELEMENT_NODE) {
-                if (child.tagName === 'UL' || child.tagName === 'OL') continue;
                 if (child.tagName === 'BR' && child.hasAttribute(CHECKBOX_PLACEHOLDER_BREAK_ATTRIBUTE)) {
                     placeholders.push(child);
-                } else {
+                } else if (!block && (/^(?:UL|OL|TABLE|HR)$/.test(child.tagName) ||
+                    (domUtils.isBlockElement(child) && (child.tagName !== 'P' || child.textContent.trim() !== '')))) {
+                    block = child;
+                } else if (!block) {
                     isEmpty = false;
                 }
             }
@@ -4514,8 +4566,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         const br = document.createElement('br');
         br.setAttribute(CHECKBOX_PLACEHOLDER_BREAK_ATTRIBUTE, 'true');
         br.setAttribute('data-exclude-from-markdown', 'true');
-        const firstSublist = Array.from(li.children).find(child => child.tagName === 'UL' || child.tagName === 'OL');
-        li.insertBefore(br, firstSublist || null);
+        li.insertBefore(br, block);
     }
 
     // A placeholder outside a task item (the checkbox was removed, or the line
@@ -4552,7 +4603,8 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             if (node.tagName === 'BR') {
                 return true;
             }
-            if (node.tagName === 'UL' || node.tagName === 'OL' || node.tagName === 'INPUT' || node.tagName === 'IMG') {
+            if (node.matches('ul, ol, input, img, hr, table, pre, blockquote, .mdw-callout, [data-mdw-math]')) {
+                // A formula is empty until its TeX has been typed.
                 return false;
             }
             const children = Array.from(node.childNodes || []);
@@ -4560,6 +4612,17 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                 return (node.textContent || '').replace(/[\u200B\u2060\u00A0]/g, '').trim() === '';
             }
             return children.every((child) => isPlaceholderOnlyListNode(child));
+        };
+
+        // Enter right before a line break leaves the task's first line empty, and
+        // that break is part of the text.
+        const isBreakBeforeText = (node) => {
+            if (node.tagName !== 'BR') return false;
+            for (let next = node.nextSibling; next; next = next.nextSibling) {
+                if (next.nodeName === 'UL' || next.nodeName === 'OL') return false;
+                if (!isPlaceholderOnlyListNode(next)) return true;
+            }
+            return false;
         };
 
         let firstContentNode = null;
@@ -4596,7 +4659,8 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             firstContentNode.nodeType === Node.ELEMENT_NODE &&
             firstContentNode.tagName !== 'UL' &&
             firstContentNode.tagName !== 'OL' &&
-            isPlaceholderOnlyListNode(firstContentNode)
+            isPlaceholderOnlyListNode(firstContentNode) &&
+            !isBreakBeforeText(firstContentNode)
         ) {
             firstContentNode.remove();
             firstContentNode = null;
@@ -4606,7 +4670,8 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         // Replace it with a ZWSP text anchor so caret stays on the text side.
         if (firstContentNode &&
             firstContentNode.nodeType === Node.ELEMENT_NODE &&
-            firstContentNode.tagName === 'BR') {
+            firstContentNode.tagName === 'BR' &&
+            !isBreakBeforeText(firstContentNode)) {
             const anchorNode = document.createTextNode('');
             firstContentNode.replaceWith(anchorNode);
             return;
@@ -5376,6 +5441,886 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         return candidate;
     }
 
+    /** The spaces directly after the caret or selection. */
+    function getSpacesAfterSelection() {
+        const selection = window.getSelection();
+        const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+        if (!range || !isEditorRange(range)) return null;
+        const { endContainer, endOffset } = range;
+        const isText = endContainer.nodeType === Node.TEXT_NODE;
+        const node = isText ? endContainer : endContainer.childNodes[endOffset];
+        if (node?.nodeType !== Node.TEXT_NODE) return null;
+        const start = isText ? endOffset : 0;
+        return { node, start, count: node.data.slice(start).match(/^[ \u00a0]*/)[0].length };
+    }
+
+    // Images, formulas, notes, and HTML tags cannot hold a caret.
+    function isInlineObject(node) {
+        return node?.nodeType === Node.ELEMENT_NODE &&
+            (node.nodeName === 'IMG' || (node.isContentEditable === false && node.matches('span, sup, code')));
+    }
+
+    const isInvisibleText = (text) => !/[^\u200b\u2060\ufeff]/.test(text);
+    const isHiddenBesideImage = (text) => !/[^ \u200b\u2060\ufeff]/.test(text);
+    const isBlankInlineText = (text) => !/[^ \u00a0\u200b\u2060\ufeff]/.test(text);
+    const isInlineFormatting = (node) => /^(?:STRONG|B|EM|I|DEL|S|STRIKE|A)$/.test(node?.nodeName);
+
+    /**
+     * A triple click selects a line up to the start of the next block, so that
+     * typing joins the two, and stops at a formula or note. Select just the line.
+     */
+    function selectClickedLine(selection) {
+        const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+        const block = getNodeElement(range?.startContainer)?.closest('p, li, h1, h2, h3, h4, h5, h6, td, th');
+        if (!block || !editor.contains(block) || block.closest('pre, [contenteditable="false"]')) return;
+        const { startContainer, startOffset } = range;
+        const node = startContainer.nodeType === Node.TEXT_NODE ? startContainer.parentElement.closest('code') || startContainer
+            : findInlineContent(startContainer.childNodes[startOffset], 'nextSibling');
+        if (!node) return;
+        const getLineEdge = (edge, side) => {
+            for (let next; (next = getInlineNeighbor(edge, side)) &&
+                (next.nodeType === Node.TEXT_NODE || next.nodeName === 'CODE' || isInlineObject(next));) edge = next;
+            return edge;
+        };
+        const first = getLineEdge(node, 'previousSibling');
+        const last = getLineEdge(node, 'nextSibling');
+        if (first.nodeType !== Node.TEXT_NODE) range.setStartBefore(first);
+        else if (first !== startContainer) range.setStart(first, first.data.search(/[^\n\t ]|$/));
+        if (last.nodeType !== Node.TEXT_NODE) range.setEndAfter(last);
+        else range.setEnd(last, last.data.replace(/[\n\t ]+$/, '').length);
+        selection.removeAllRanges();
+        selection.addRange(range);
+    }
+
+    /** The next thing on the line, starting with the node itself, in or outside of formatting. */
+    function findInlineContent(node, side) {
+        const child = side === 'nextSibling' ? 'firstChild' : 'lastChild';
+        while (isInlineFormatting(node) && node[child]) node = node[child];
+        const isBlank = isInlineFormatting(node) ||
+            (node?.nodeType === Node.TEXT_NODE && isBlankInlineText(node.data));
+        return isBlank ? getInlineNeighbor(node, side) : node || null;
+    }
+
+    function getInlineNeighbor(node, side) {
+        while (!node[side] && isInlineFormatting(node.parentNode)) node = node.parentNode;
+        return findInlineContent(node[side], side);
+    }
+
+    function getBreaksBefore(object) {
+        const breaks = [];
+        for (let node = object; (node = getInlineNeighbor(node, 'previousSibling'))?.nodeName === 'BR';) breaks.push(node);
+        return breaks;
+    }
+
+    /** A line break in inline code that has no text yet would be lost with the code. */
+    function leaveEmptyInlineCode() {
+        const selection = window.getSelection();
+        const code = selection?.rangeCount && selection.isCollapsed
+            ? getNodeElement(selection.anchorNode)?.closest('code') : null;
+        if (!code || code.closest('pre, [contenteditable="false"]') || !editor.contains(code) ||
+            domUtils.getTextWithoutCaretAnchors(code).replace(/[\u200b\u2060\ufeff]/g, '') !== '' ||
+            code.querySelector('br')) return;
+        const text = document.createTextNode('');
+        code.replaceWith(text);
+        placeCollapsedCaret(selection, text, 0);
+    }
+
+    /** The elements next to the caret on its line, or null where there is text. */
+    function getNeighborsOfCaret({ startContainer, startOffset }) {
+        const isText = startContainer.nodeType === Node.TEXT_NODE;
+        const neighbor = (side, text, child) => {
+            if (isText) return isBlankInlineText(text) ? getInlineNeighbor(startContainer, side) : null;
+            return child ? findInlineContent(child, side)
+                : isInlineFormatting(startContainer) ? getInlineNeighbor(startContainer, side) : null;
+        };
+        return {
+            before: neighbor('previousSibling', isText && startContainer.data.slice(0, startOffset),
+                startContainer.childNodes[startOffset - 1]),
+            after: neighbor('nextSibling', isText && startContainer.data.slice(startOffset),
+                startContainer.childNodes[startOffset])
+        };
+    }
+
+    function removeLineBreak(lineBreak) {
+        const wrapper = lineBreak.parentNode;
+        lineBreak.remove();
+        if (isInlineFormatting(wrapper) && !wrapper.firstChild) wrapper.remove();
+    }
+
+    /**
+     * For a line break before a formula, note, image, or HTML tag, Chromium deletes
+     * the object too, or a letter of the line above instead of the break.
+     */
+    function deleteBreakBeforeObject(selection, range, direction) {
+        if (!selection || !range?.collapsed || !isEditorRange(range)) return false;
+        const { before, after } = getNeighborsOfCaret(range);
+        const lineBreak = direction === 'backward' ? before : after;
+        if (lineBreak?.nodeName !== 'BR') return false;
+        const object = getInlineNeighbor(lineBreak, 'nextSibling');
+        if (!isInlineObject(object) || (direction === 'backward' && object !== after)) return false;
+        stateManager.saveState();
+        removeLineBreak(lineBreak);
+        if (direction === 'backward') {
+            placeCollapsedCaret(selection, object.parentNode, Array.prototype.indexOf.call(object.parentNode.childNodes, object));
+        }
+        notifyChangeImmediate();
+        return true;
+    }
+
+    const isLineBlock = (node) => /^(?:P|LI|H[1-6])$/.test(node?.nodeName);
+    const isBlockContainer = (node) => /^(?:UL|OL|LI|BLOCKQUOTE)$/.test(node?.nodeName);
+    const isCallout = (node) => Boolean(node?.classList?.contains('mdw-callout'));
+
+    /** The last block in the quotes, lists, and callouts at the end of `block`. */
+    function getLastLineBlock(block) {
+        while (isCallout(block) || (isBlockContainer(block) &&
+            [isBlockContainer, isLineBlock, isCallout].some((test) => test(block.lastElementChild)))) {
+            block = isCallout(block) ? block.querySelector('.mdw-callout-content')?.lastElementChild : block.lastElementChild;
+        }
+        return block || null;
+    }
+
+    /** Whether nothing that can be seen is between the caret and the start or end of the block. */
+    function isCaretAtEdgeOf(block, range, isAtEnd) {
+        const rest = document.createRange();
+        rest.selectNodeContents(block);
+        if (isAtEnd) rest.setStart(range.endContainer, range.endOffset);
+        else rest.setEnd(range.startContainer, range.startOffset);
+        return isInvisibleText(rest.toString()) &&
+            !rest.cloneContents().querySelector('img, input, hr, table, [contenteditable="false"]' + (isAtEnd ? '' : ', br'));
+    }
+
+    /** Whether the caret has nothing to delete on that side of it in its own line, cell, or code. */
+    function isCaretAtLineEdge(range, isAtEnd) {
+        const block = getNodeElement(range.startContainer)?.closest('p, li, h1, h2, h3, h4, h5, h6, td, th, pre, .mdw-callout-title');
+        if (!block || !editor.contains(block)) return false;
+        const code = block.nodeName === 'PRE' ? block.querySelector('code') : null;
+        if (code) {
+            const offset = getCodeBlockCursorOffset(code, range);
+            return offset !== null && offset === (isAtEnd ? cursorManager.getCodeBlockText(code).replace(/\n$/, '').length : 0);
+        }
+        const rest = document.createRange();
+        rest.selectNodeContents(block);
+        const nested = isAtEnd && block.nodeName === 'LI' && Array.from(block.children)
+            .find((child) => /^(?:UL|OL)$/.test(child.nodeName) || domUtils.isBlockElement(child));
+        if (nested) rest.setEndBefore(nested);
+        if (isAtEnd) rest.setStart(range.startContainer, range.startOffset);
+        else rest.setEnd(range.startContainer, range.startOffset);
+        const content = rest.cloneContents();
+        return isInvisibleText(rest.toString()) &&
+            !content.querySelector('img, hr, table, [contenteditable="false"]' + (isAtEnd ? ', input, br + br' : ', br'));
+    }
+
+    /**
+     * Deleting a word or a line at the edge of a line joins two lines, like the
+     * plain key. The browser would do it without any of the rules for that key,
+     * and take a table or a formula next to the line along. The same goes for a
+     * word next to an image, a formula, or a footnote.
+     */
+    function handleWordDeleteAtLineEdge(e) {
+        const isBackward = e.key === 'Backspace';
+        const isWord = isMac ? e.altKey : e.ctrlKey;
+        if ((!isBackward && e.key !== 'Delete') || !(isWord || e.altKey || e.metaKey)) return false;
+        const selection = window.getSelection();
+        const range = selection?.rangeCount && selection.isCollapsed ? selection.getRangeAt(0) : null;
+        if (!range || !isEditorRange(range) ||
+            !(isCaretAtLineEdge(range, !isBackward) || (isWord && getObjectNextToCaret(range, isBackward, isBlankInlineText)))) return false;
+        e.preventDefault();
+        e.stopPropagation();
+        deleteLikePlainKey(isBackward);
+        return true;
+    }
+
+    function deleteLikePlainKey(isBackward) {
+        const send = (event) => editor.dispatchEvent(event);
+        const key = isBackward ? 'Backspace' : 'Delete';
+        const options = { bubbles: true, cancelable: true };
+        if (send(new window.KeyboardEvent('keydown', { key, code: key, ...options })) &&
+            send(new window.InputEvent('beforeinput', { inputType: isBackward ? 'deleteContentBackward' : 'deleteContentForward', ...options }))) {
+            execEditorCommand(isBackward ? 'delete' : 'forwardDelete');
+        }
+    }
+
+    /** The image, formula, or footnote next to the caret on its line, with only skipped text between them. */
+    function getObjectNextToCaret(range, isBackward, isSkipped) {
+        const { startContainer, startOffset } = range;
+        const block = getNodeElement(startContainer)?.closest('p, li, h1, h2, h3, h4, h5, h6, td, th');
+        if (!block || !editor.contains(block)) return null;
+        const isText = startContainer.nodeType === Node.TEXT_NODE;
+        if (isText && !isSkipped(isBackward ? startContainer.data.slice(0, startOffset) : startContainer.data.slice(startOffset))) {
+            return null;
+        }
+        const side = isBackward ? 'previousSibling' : 'nextSibling';
+        const child = isBackward ? 'lastChild' : 'firstChild';
+        let node = isText ? startContainer : startContainer.childNodes[isBackward ? startOffset - 1 : startOffset];
+        let parent = startContainer;
+        for (let isStart = isText; ; isStart = false) {
+            if (node && !isStart) {
+                if (isInlineObject(node)) return node;
+                if (node.nodeType === Node.TEXT_NODE ? !isSkipped(node.data)
+                    : !isInlineFormatting(node) && node.nodeName !== 'CODE') return null;
+                if (node[child]) {
+                    node = node[child];
+                    continue;
+                }
+            }
+            for (parent = node?.parentNode || parent; !node?.[side]; parent = node.parentNode) {
+                if (parent === block) return null;
+                node = parent;
+            }
+            node = node[side];
+        }
+    }
+
+    /**
+     * Chromium leaves a line break in place of an image. For an object next to code
+     * or formatted text it does nothing, moves the object, or deletes another one.
+     */
+    function deleteObjectBesideCaret(selection, range, direction) {
+        if (!selection || !range?.collapsed || !isEditorRange(range)) return false;
+        const { startContainer, startOffset } = range;
+        const isBackward = direction === 'backward';
+        const neighbor = getObjectNextToCaret(range, isBackward, isInvisibleText);
+        // An image has its own line, so the spaces beside it are not shown. The browser
+        // deletes only them, or leaves a line break in place of the image.
+        const behindSpaces = neighbor ? null : getObjectNextToCaret(range, isBackward, isHiddenBesideImage);
+        const object = neighbor || (behindSpaces?.nodeName === 'IMG' ? behindSpaces : null);
+        const isInCode = Boolean(getNodeElement(startContainer).closest('code'));
+        const isImage = object?.nodeName === 'IMG';
+        const isInFormatting = isInlineFormatting(getNodeElement(startContainer)) &&
+            !getNodeElement(startContainer).contains(object);
+        if (!object || !(isInCode || (isImage && (!isBackward || isInFormatting || !neighbor)))) return false;
+        // Nothing else is on the line: the browser leaves it empty.
+        if (!isInCode && !getInlineNeighbor(object, 'previousSibling') && !getInlineNeighbor(object, 'nextSibling')) return false;
+        placeCollapsedCaret(selection, object.parentNode, Array.prototype.indexOf.call(object.parentNode.childNodes, object));
+        if (object.matches('[data-mdw-footnote-ref]')) {
+            footnoteManager.deleteReferenceAtCaret('forward');
+        } else if (object.matches('[data-mdw-math]')) {
+            mathManager.removeFormula(object);
+        } else {
+            stateManager.saveState();
+            const link = object.parentNode;
+            const box = link.nodeName === 'A' && link.childNodes.length === 1 ? link : object;
+            const { previousSibling, nextSibling } = box;
+            box.remove();
+            // The spaces on both sides now follow each other. Keep those at the caret.
+            if (/ $/.test(previousSibling?.data) && /^ /.test(nextSibling?.data)) {
+                if (isBackward) previousSibling.data = previousSibling.data.replace(/ +$/, '');
+                else nextSibling.data = nextSibling.data.replace(/^ +/, '');
+            }
+            notifyChangeImmediate();
+        }
+        if (startContainer.isConnected) placeCollapsedCaret(selection, startContainer, startOffset);
+        return true;
+    }
+
+    /**
+     * Deleting a word may take an image, formula, or footnote behind the word along,
+     * and even the next block. Delete just the word.
+     */
+    function deleteWordBesideObject(e) {
+        const target = /^deleteWord(?:Backward|Forward)$/.test(e.inputType) ? e.getTargetRanges?.()[0] : null;
+        const selection = window.getSelection();
+        if (!target || !selection?.isCollapsed) return false;
+        const isBackward = e.inputType === 'deleteWordBackward';
+        const word = document.createRange();
+        word.setStart(target.startContainer, target.startOffset);
+        word.setEnd(target.endContainer, target.endOffset);
+        if (word.collapsed || !isEditorRange(word)) return false;
+        const objects = Array.from(editor.querySelectorAll('img, [contenteditable="false"]'))
+            .filter((node) => isInlineObject(node) && word.intersectsNode(node));
+        if (objects.length === 0) return false;
+        if (isBackward) word.setStartAfter(objects[objects.length - 1]);
+        else word.setEndBefore(objects[0]);
+        if (word.collapsed) return false;
+        selection.setBaseAndExtent(word.startContainer, word.startOffset, word.endContainer, word.endOffset);
+        deleteLikePlainKey(isBackward);
+        return true;
+    }
+
+    /** The block below, also when `block` is the last one in its quote or list. */
+    function getBlockBelow(block) {
+        while (block && block !== editor && !block.nextElementSibling && isBlockContainer(block.parentNode)) block = block.parentNode;
+        return block === editor ? null : block?.nextElementSibling || null;
+    }
+
+    /** Remove the block, and the quotes and lists that are empty without it. */
+    function removeJoinedBlock(block) {
+        for (let empty = block, parent; empty; empty = parent) {
+            parent = isBlockContainer(empty.parentNode) && empty.parentNode.textContent.trim() === '' &&
+                empty.parentNode.childElementCount === 1 ? empty.parentNode : null;
+            empty.remove();
+        }
+    }
+
+    /**
+     * Code holds only text. The browser would put inline code, formulas, images, or
+     * the edge of a table into it, and the next deletion or the save would lose
+     * them. A line with such an object or a link stays where it is, and only the
+     * caret moves.
+     */
+    function joinTextIntoCodeBlock(selection, range, direction) {
+        if (!selection || !range?.collapsed || !isEditorRange(range)) return false;
+        const element = getNodeElement(range.startContainer);
+        let block, pre;
+        if (direction === 'backward') {
+            block = element?.closest('p, li, h1, h2, h3, h4, h5, h6, td, th, pre');
+            pre = getLastLineBlock(block?.previousElementSibling);
+            if (/^(?:LI|BLOCKQUOTE)$/.test(pre?.nodeName)) pre = pre.lastElementChild;
+        } else {
+            pre = element?.closest('pre');
+            block = pre && getBlockBelow(pre);
+        }
+        const code = pre?.nodeName === 'PRE' && pre.isContentEditable && !pre.hasAttribute('data-mdw-front-matter')
+            ? pre.querySelector('code:not(.language-math)') : null;
+        const isText = /^(?:P|H[1-6])$/.test(block?.nodeName);
+        if (!code || (direction === 'backward' && !(isText && isCaretAtEdgeOf(block, range, false)))) return false;
+        const text = cursorManager.getCodeBlockText(code).replace(/\n$/, '');
+        const caret = direction === 'backward' ? text.length : getCodeBlockCursorOffset(code, range);
+        if (caret === null || caret < text.length) return false;
+
+        const isJoinable = isText && !block.querySelector('a, img, input, [contenteditable="false"]');
+        if (!isJoinable && block && direction === 'forward' && isInvisibleText(text)) {
+            stateManager.saveState();
+            deleteCodeBlock(pre, selection);
+            notifyChangeImmediate();
+            return true;
+        }
+        if (isJoinable) {
+            stateManager.saveState();
+            code.textContent = text + domUtils.getCodeBlockText(block).replace(/[\u200b\u2060\ufeff]|\n$/g, '') + '\n';
+            removeJoinedBlock(block);
+            if (/language-\w/.test(code.className)) codeBlockManager.highlightSingleCodeBlock(code);
+            notifyChangeImmediate();
+        }
+        cursorManager.setCodeBlockCursorOffset(code, selection, caret);
+        return true;
+    }
+
+    function isEmptyLine(block) {
+        return isBlankInlineText(block.textContent) && block.querySelectorAll('br').length < 2 &&
+            !block.querySelector('ul, ol, p, pre, table, blockquote, hr, img, [contenteditable="false"]');
+    }
+
+    /** Whether it is a list item with nothing in it. In a list with blank lines between the items it has a paragraph. */
+    function isEmptyListItem(item) {
+        if (item?.tagName !== 'LI' || hasCheckboxAtStart(item)) return false;
+        const line = item.childElementCount === 1 && item.firstElementChild.tagName === 'P' ? item.firstElementChild : item;
+        return isBlankInlineText(item.textContent) && isEmptyLine(line);
+    }
+
+    function placeCaretAtLineStart(selection, block) {
+        if (block.firstElementChild?.matches('.md-table-wrapper')) block = block.querySelector('th, td');
+        const checkbox = hasCheckboxAtStart(block) ? block.querySelector('input[type="checkbox"]') : null;
+        const text = checkbox ? null : findInlineContent(block.firstChild, 'nextSibling');
+        if (checkbox) placeCaretAfterCheckbox(selection, checkbox);
+        else if (text?.nodeType === Node.TEXT_NODE && text.parentNode === block) placeCollapsedCaret(selection, text, 0);
+        else if (isInlineFormatting(text?.parentNode)) placeCollapsedCaret(selection, block, 0);
+        else placeCollapsedCaret(selection, text?.parentNode || block, text ? Array.prototype.indexOf.call(text.parentNode.childNodes, text) : 0);
+    }
+
+    /** Chromium may put the text it joins to a task between the items of the list below. */
+    function moveJoinedTextOutOfLists(selection) {
+        const item = getNodeElement(selection?.anchorNode)?.closest('li');
+        if (!item || !editor.contains(item)) return;
+        for (const list of item.querySelectorAll(':scope > ul, :scope > ol')) {
+            while (list.firstChild && !/^(?:LI|UL|OL)$/.test(list.firstChild.nodeName)) item.insertBefore(list.firstChild, list);
+        }
+    }
+
+    /**
+     * Delete at the end of an item's line above the list nested in it. Chromium does
+     * nothing when an empty item is below, and deletes the placeholder of an empty
+     * task, or its whole list. An image that starts the item below would be lost.
+     */
+    function joinLineAboveNestedList(selection, range) {
+        const line = getNodeElement(range.startContainer)?.closest('p, li, h1, h2, h3, h4, h5, h6, pre');
+        const isBlock = (node) => /^(?:UL|OL)$/.test(node.nodeName) || domUtils.isBlockElement(node);
+        const list = line?.tagName === 'LI' ? Array.from(line.children).find(isBlock)
+            : line?.tagName === 'P' && line.parentNode.tagName === 'LI' ? line.nextElementSibling : null;
+        if (!/^(?:UL|OL)$/.test(list?.nodeName)) return false;
+        const isEmptyTask = line.tagName === 'LI' && isEmptyCheckboxListItem(line) && !listItemHasDirectObject(line);
+        if (!isEmptyTask && !isCaretAtLineEdge(range, true)) return false;
+        const item = list.firstElementChild;
+        if (isEmptyTask) {
+            // The empty line goes, and the ones below it stay as they are.
+            stateManager.saveState();
+            line.querySelector('input[type="checkbox"]').remove();
+            if (!convertEmptyNestedListItemToIndentWrapper(line, selection)) {
+                // There is other content below the list.
+                getEmptyTaskLine(line)?.remove();
+                line.removeAttribute('data-preserve-empty');
+                placeCaretAtLineStart(selection, item);
+            }
+        } else if (!hasDirectTextContent(line) || item?.tagName !== 'LI' || hasCheckboxAtStart(item) ||
+            item.getAttribute('data-mdw-indent-wrapper') === 'true') {
+            return false;
+        } else if (hasNestedListChild(item) && !hasDirectTextContent(item) && !listItemHasDirectObject(item, 'img, hr, table, pre, blockquote, [contenteditable="false"]')) {
+            stateManager.saveState();
+            convertEmptyNestedListItemToIndentWrapper(item, null);
+        } else if (line.tagName === 'LI' && findInlineContent(item.firstChild, 'nextSibling')?.nodeName === 'IMG') {
+            stateManager.saveState();
+            const nodes = Array.from(item.childNodes);
+            const end = nodes.findIndex(isBlock);
+            if (end >= 0) nodes.length = end;
+            nodes.forEach((node) => line.insertBefore(node, list));
+            if (item.childNodes.length > 0) {
+                item.prepend('\u00A0');
+                item.setAttribute('data-preserve-empty', 'true');
+            } else {
+                removeJoinedBlock(item);
+            }
+        } else {
+            return false;
+        }
+        notifyChangeImmediate();
+        return true;
+    }
+
+    /** Join the paragraph below the empty line of a task to that line. */
+    function joinEmptyTaskLine(selection, range, direction) {
+        if (!range?.collapsed || !isEditorRange(range)) return false;
+        const item = getNodeElement(range.startContainer)?.closest('li');
+        const line = item && getEmptyTaskLine(item);
+        const paragraph = line?.nextElementSibling;
+        if (!/^(?:P|H[1-6])$/.test(paragraph?.tagName)) return false;
+        const isInLine = range.startContainer === item ? item.childNodes[range.startOffset - 1] !== paragraph &&
+            !paragraph.contains(range.startContainer) && range.comparePoint(paragraph, 0) > 0
+            : !Array.from(item.children).some(child => child.contains(range.startContainer));
+        if (direction === 'forward' ? !isInLine
+            : !paragraph.contains(range.startContainer) || !isCaretAtEdgeOf(paragraph, range, false)) return false;
+        stateManager.saveState();
+        const text = document.createTextNode('');
+        line.replaceWith(text);
+        item.removeAttribute('data-preserve-empty');
+        paragraph.replaceWith(...paragraph.childNodes);
+        const next = text.nextSibling;
+        if (next?.nodeType === Node.TEXT_NODE) placeCollapsedCaret(selection, next, 0);
+        else placeCollapsedCaret(selection, text, 0);
+        notifyChangeImmediate();
+        return true;
+    }
+
+    /**
+     * Join two lines. Chromium deletes an image that starts the second one, and
+     * leaves behind an image or a line break in it with everything after that.
+     * Returns whether nothing is left to do.
+     */
+    function joinLineBlocks(selection, range, direction) {
+        if (!selection || !range?.collapsed || !isEditorRange(range)) return false;
+        if (joinEmptyTaskLine(selection, range, direction)) return true;
+        let block = getNodeElement(range.startContainer)?.closest('p, li, h1, h2, h3, h4, h5, h6, td, th');
+        let target = block;
+        let isItemBelow = false;
+        if (direction === 'forward') {
+            if (joinLineAboveNestedList(selection, range)) return true;
+            const line = target;
+            if (isEmptyListItem(line?.parentNode)) target = line.parentNode;
+            // The browser would only delete the placeholder that is behind the caret.
+            if (isEmptyListItem(target)) placeCollapsedCaret(selection, line, line.childNodes.length);
+            const isAtEnd = isLineBlock(target) && !target.querySelector('ul, ol') &&
+                ((target.tagName === 'LI' && (isEmptyLine(target) || isEmptyListItem(target))) || isCaretAtEdgeOf(target, range, true));
+            block = isAtEnd ? getBlockBelow(target) : null;
+            isItemBelow = /^(?:LI|UL|OL)$/.test(block?.nodeName);
+            const isFirst = (node) => node && !Array.from(node.parentNode.childNodes)
+                .slice(0, Array.prototype.indexOf.call(node.parentNode.childNodes, node)).some(isRenderableEditorNode);
+            // The line of an empty item comes before the list nested in it.
+            while (isBlockContainer(block) && isFirst(block.firstElementChild) &&
+                !(block.tagName === 'LI' && block.getAttribute('data-mdw-indent-wrapper') !== 'true' && /^[UO]L$/.test(block.firstElementChild.tagName)) &&
+                (isBlockContainer(block.firstElementChild) || isLineBlock(block.firstElementChild) || block.firstElementChild.tagName === 'PRE')) {
+                block = block.firstElementChild;
+            }
+            // Without its line, the list nested in an empty item belongs to the item above.
+            if (block?.parentNode.tagName === 'LI' && /^[UO]L$/.test(block.nextElementSibling?.tagName) && isEmptyLine(block)) return false;
+        } else {
+            if (!isLineBlock(block) || !isCaretAtEdgeOf(block, range, false)) return false;
+            target = getLastLineBlock(block.previousElementSibling);
+        }
+        const quote = direction === 'forward' && isItemBelow && target.parentNode.tagName === 'BLOCKQUOTE' ? target.parentNode : null;
+        if (quote?.parentNode.tagName === 'LI' && quote.nextElementSibling?.contains(block) &&
+            quote.childElementCount === 1 && isEmptyLine(target)) {
+            // The item keeps its line when the quotation was all there was on it.
+            const item = quote.parentNode;
+            stateManager.saveState();
+            quote.remove();
+            if (hasDirectTextContent(item) || listItemHasDirectObject(item) || hasCheckboxAtStart(item)) {
+                placeCaretAtLineStart(selection, block);
+            } else {
+                item.prepend('\u00A0');
+                item.setAttribute('data-preserve-empty', 'true');
+                placeCollapsedCaret(selection, item.firstChild, 0);
+            }
+            notifyChangeImmediate();
+            return true;
+        }
+        const code = direction === 'forward' && block?.tagName === 'PRE' && block.isContentEditable && target.parentNode !== editor
+            ? block.querySelector('code:not(.language-math)') : null;
+        const isEmptyItem = direction === 'forward' && isEmptyListItem(target);
+        if (code && (isEmptyLine(target) || isEmptyItem)) {
+            stateManager.saveState();
+            removeJoinedBlock(target);
+            cursorManager.setCodeBlockCursorOffset(code, selection, 0);
+            notifyChangeImmediate();
+            return true;
+        }
+        if (!isLineBlock(block) || !block.firstChild || (block.tagName === 'LI' && direction === 'backward')) return false;
+        if (direction === 'forward' && ((isLineBlock(target) && isEmptyLine(target) && hasCheckboxAtStart(block)) ||
+            (isEmptyItem && (isItemBelow || /^H[1-6]$/.test(block.tagName))))) {
+            // The empty line goes, and the one below it stays as it is.
+            stateManager.saveState();
+            removeJoinedBlock(target);
+            placeCaretAtLineStart(selection, block);
+            notifyChangeImmediate();
+            return true;
+        }
+        if (direction === 'forward' && block.tagName === 'LI' && target.tagName === 'LI' &&
+            isEmptyCheckboxListItem(target) && !hasDirectTextContent(target) && hasNestedListChild(block)) {
+            // Chromium does nothing when the item below has a nested list.
+            stateManager.saveState();
+            block.prepend(target.querySelector('input[type="checkbox"]'));
+            removeJoinedBlock(target);
+            placeCaretAtLineStart(selection, block);
+            notifyChangeImmediate();
+            return true;
+        }
+        const isFirst = findInlineContent(block.firstChild, 'nextSibling')?.nodeName === 'IMG';
+        const hasImage = isFirst || Array.from(block.childNodes).some(node =>
+            node.nodeName === 'IMG' || (isInlineFormatting(node) && node.querySelector('img')));
+        // Nested blocks and checkboxes have rules of their own, and a heading below an empty line stays one.
+        if (!hasImage && (!target || (isEffectivelyEmptyBlock(target) && !(isEmptyItem && block.tagName === 'P')) ||
+            block.querySelector('ul, ol, input, p, pre, table, blockquote, hr'))) return false;
+        if (!target && direction === 'backward') return isFirst && !block.previousElementSibling && block.parentNode === editor;
+        if (!isLineBlock(target) || target.querySelector(':scope > :is(pre, table, div, hr)')) return false;
+        stateManager.saveState();
+        const last = target.lastChild;
+        if (isEmptyItem && block.tagName === 'P') target.replaceChildren();
+        else if (last?.nodeName === 'BR') last.remove();
+        const text = target.lastChild?.nodeType === Node.TEXT_NODE ? target.lastChild : null;
+        const end = text ? text.length : target.childNodes.length;
+        target.append(...block.childNodes);
+        removeJoinedBlock(block);
+        const next = text ? null : target.childNodes[end];
+        if (next?.nodeType === Node.TEXT_NODE) placeCollapsedCaret(selection, next, 0);
+        else placeCollapsedCaret(selection, text || target, end);
+        notifyChangeImmediate();
+        return true;
+    }
+
+    /** What is around the caret before Enter or Shift+Enter, for `finishLineBreak`. */
+    function rememberLineBreak(isParagraph) {
+        const selection = window.getSelection();
+        const range = selection?.rangeCount && selection.isCollapsed ? selection.getRangeAt(0) : null;
+        if (getNodeElement(range?.startContainer)?.closest('td, th')) isParagraph = false;
+        const spaces = getSpacesAfterSelection()?.count ?? 0;
+        if (!range || !isEditorRange(range)) return { isParagraph, spaces };
+        const { before, after } = getNeighborsOfCaret(range);
+        const textBeforeImage = before?.nodeName === 'IMG' && before.previousSibling?.nodeType === Node.TEXT_NODE
+            ? { node: before.previousSibling, data: before.previousSibling.data } : null;
+        return {
+            isParagraph, spaces, textBeforeImage,
+            before: isParagraph && isInlineObject(before) &&
+                getInlineNeighbor(before, 'nextSibling')?.nodeName !== 'BR' ? before : null,
+            after: isInlineObject(after) ? after : null,
+            breaks: isParagraph || !isInlineObject(after) ? 0 : getBreaksBefore(after).length + 1
+        };
+    }
+
+    /** Undo what Chromium adds to a line break besides the break itself. */
+    function finishLineBreak({ isParagraph, spaces, textBeforeImage, before, after, breaks }) {
+        // It makes "a| <b>b</b>" a line with two spaces before the "b".
+        const current = getSpacesAfterSelection();
+        if (spaces > 0 && current?.count > spaces) {
+            current.node.deleteData(current.start + 1, current.count - spaces);
+        }
+        // An image has its own line, so it deletes the space at the end of the text before.
+        const { node: text, data = '' } = textBeforeImage || {};
+        if (text?.isConnected && text.data !== data && data.startsWith(text.data) && isBlankInlineText(data.slice(text.length))) {
+            text.appendData(data.slice(text.length));
+        }
+        const selection = window.getSelection();
+        // It takes an object for the end of the block, and adds a second break as
+        // the placeholder of an empty line.
+        if (after?.isConnected) {
+            const extra = getBreaksBefore(after);
+            extra.length = Math.max(0, extra.length - breaks);
+            if (extra.length > 0) {
+                extra.forEach(removeLineBreak);
+                placeCollapsedCaret(selection, after.parentNode, Array.prototype.indexOf.call(after.parentNode.childNodes, after));
+                cursorManager.syncLineStartAnchor(selection);
+            }
+        }
+        const placeholder = before?.isConnected ? getInlineNeighbor(before, 'nextSibling') : null;
+        if (placeholder?.nodeName === 'BR' && !getInlineNeighbor(placeholder, 'nextSibling')) removeLineBreak(placeholder);
+        // After a heading it makes a DIV, which is saved as a line of two spaces.
+        const line = isParagraph ? getNodeElement(selection?.anchorNode)?.closest('div') : null;
+        if (line && line !== editor && line.attributes.length === 0 && editor.contains(line) && selection.isCollapsed) {
+            const { anchorNode, anchorOffset } = selection;
+            const paragraph = document.createElement('p');
+            paragraph.append(...line.childNodes);
+            line.replaceWith(paragraph);
+            placeCollapsedCaret(selection, anchorNode === line ? paragraph : anchorNode, anchorOffset);
+        }
+        // Enter before formatted text leaves only its empty formatting above.
+        const above = isParagraph && getNodeElement(selection?.anchorNode)?.closest('p, h1, h2, h3, h4, h5, h6')?.previousElementSibling;
+        if (above?.tagName === 'P' && above.firstElementChild && isInlineFormatting(above.firstElementChild) &&
+            isEffectivelyEmptyBlock(above)) {
+            above.replaceChildren(document.createElement('br'));
+        }
+    }
+
+    function insertParagraphAtCaret() {
+        pendingLineBreak = rememberLineBreak(true);
+        execEditorCommand('insertParagraph', null);
+    }
+
+    function isRangeAcrossTextBlocks(range) {
+        const blockOf = node => (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)
+            ?.closest('p, li, h1, h2, h3, h4, h5, h6, td, th, pre, blockquote, #editor');
+        return blockOf(range.startContainer) !== blockOf(range.endContainer);
+    }
+
+    /**
+     * Deletes the selection and merges the list items and blocks around it, as
+     * Backspace does. Returns whether list items were removed. `keepListItem`
+     * keeps an emptied item that has the caret, for text that goes in there.
+     */
+    function deleteSelectedRange(selection, range, { keepListItem = false } = {}) {
+        if (tableManager.deleteTextAcrossCells(range) ||
+            handleFrontMatterRangeDelete(selection, range, { saveState: false })) {
+            return false;
+        }
+        const boldBlocks = 'h1, h2, h3, h4, h5, h6, th';
+        const startsInBoldBlock = !!getNodeElement(range.startContainer)?.closest(boldBlocks);
+        const listContext = captureRangeDeleteListContext(range);
+        const fallbackRange = range.cloneRange();
+        const beforeDeleteHtml = editor.innerHTML;
+        pendingRangeDeleteListContext = null;
+        pendingForwardMergeListItem = null;
+        try {
+            execEditorCommand('delete', null);
+        } catch (_error) {
+            // A Webview cut can already be inside an editing command.
+        }
+        pendingRangeDeleteListContext = null;
+        pendingForwardMergeListItem = null;
+        // Native delete can fail (or report success without changing the DOM)
+        // during cut. The default action is already cancelled, so remove the
+        // saved range ourselves only if nothing changed.
+        if (editor.innerHTML === beforeDeleteHtml && !fallbackRange.collapsed && isEditorRange(fallbackRange)) {
+            fallbackRange.deleteContents();
+            fallbackRange.collapse(true);
+            selection.removeAllRanges();
+            selection.addRange(fallbackRange);
+            stateManager.saveStateDebounced();
+        }
+        let didPruneList = false;
+        if (listContext) {
+            const didPrune = pruneEmptyListItemsAfterRangeDelete(
+                listContext.selectedListItems, listContext.directSelectedListItems,
+                keepListItem ? getNodeElement(selection.anchorNode)?.closest('li') : null);
+            const restoredAnchorLine = restoreEmptyLineAtRangeDeleteAnchor(
+                listContext.rangeDeleteListAnchor, listContext.selectedListItems);
+            didPruneList = didPrune || restoredAnchorLine;
+            if (didPruneList) normalizeListRenderingAfterStructureChange();
+        }
+        moveCaretOutOfTableFrame(selection);
+        if (startsInBoldBlock && selection.anchorNode && selection.isCollapsed &&
+            !getNodeElement(selection.anchorNode).closest(boldBlocks)) {
+            // Chromium would type the bold text of the deleted heading here.
+            placeCollapsedCaret(selection, selection.anchorNode, selection.anchorOffset);
+        }
+        return didPruneList;
+    }
+
+    /**
+     * Chromium replaces a selection across blocks in ways that put the text next
+     * to a table or between list items, where it is not saved. Delete such a
+     * selection first, so that the text or line break goes in at a caret.
+     * `insertion` is what comes next: "typing", "composition", "paste", or
+     * "lineBreak". A composition can only be kept apart from code and math
+     * before it if nothing is selected.
+     */
+    function deleteSelectionAcrossBlocks(insertion) {
+        const selection = window.getSelection();
+        const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+        if (!range || range.collapsed || !isEditorRange(range) || isRangeCoveringEntireEditor(range)) {
+            return false;
+        }
+        const isTyping = insertion === 'typing' || insertion === 'composition';
+        if (insertion !== 'lineBreak' && replaceSelectedBlocksWithParagraph(selection, range, isTyping)) {
+            return true;
+        }
+        const isUnsafeComposition = () => insertion === 'composition' && (cursorManager.needsCompositionAnchor(range) ||
+            mathManager.getObjectAfterSelection(range) ||
+            Array.from(editor.querySelectorAll('[data-mdw-math], sup[data-mdw-footnote-ref], code.mdw-opaque-source'))
+                .some(object => range.intersectsNode(object)));
+        const isUnsafeTyping = () => insertion === 'typing' &&
+            cursorManager.needsLineStartAnchor(range.startContainer, range.startOffset);
+        if (!isRangeAcrossTextBlocks(range) && !isUnsafeComposition() && !isUnsafeTyping()) {
+            return false;
+        }
+        if (!isTyping) {
+            typingUndoGroup.break();
+            stateManager.saveState();
+        }
+        const replaceContext = isTyping ? captureRangeReplaceListContext(range) : null;
+        if (range.startContainer === range.endContainer) {
+            // The browser would also delete a line break before the selection.
+            const { startContainer, startOffset } = range;
+            range.deleteContents();
+            placeCollapsedCaret(selection, startContainer, startOffset);
+        } else {
+            deleteSelectedRange(selection, range, { keepListItem: insertion !== 'lineBreak' });
+        }
+        pendingRangeReplaceListContext = replaceContext;
+        stateManager.holdCheckpoints();
+        return true;
+    }
+
+    /**
+     * Deletes a selection across blocks before Enter or Shift+Enter. Returns
+     * whether that already made the new line: an emptied task stays in front of
+     * the text after the selection, while other blocks are joined.
+     */
+    function deleteSelectionForLineBreak(selection, isSoftBreak) {
+        const range = selection.getRangeAt(0);
+        const task = getNodeElement(range.startContainer)?.closest('li');
+        const end = getNodeElement(range.endContainer)?.closest('li, p, h1, h2, h3, h4, h5, h6');
+        mathManager.joinsTasks = false;
+        try {
+            if (!deleteSelectionAcrossBlocks('lineBreak')) return false;
+        } finally {
+            mathManager.joinsTasks = true;
+        }
+        moveCaretPastCheckbox();
+        if (isSoftBreak || !task?.isConnected || !isEmptyCheckboxListItem(task)) return false;
+        if (task === end || !end?.isConnected) {
+            moveCaretOffEmptiedTask(selection);
+            return false;
+        }
+        if (!end.contains(selection.anchorNode)) placeCollapsedCaret(selection, end, 0);
+        stateManager.commitStateAfterChange();
+        notifyChangeImmediate();
+        return true;
+    }
+
+    // The arrow keys select a horizontal rule or an HTML block as a whole.
+    // Chromium would put the text next to it, or join the blocks around it.
+    function replaceSelectedBlocksWithParagraph(selection, range, isTyping) {
+        const container = range.startContainer;
+        if (container !== range.endContainer ||
+            (container !== editor && !container.matches?.('li, blockquote, .mdw-callout-content, .mdw-footnote-content'))) {
+            return false;
+        }
+        const nodes = Array.from(container.childNodes).slice(range.startOffset, range.endOffset);
+        const blocks = nodes.filter(node => node.nodeType !== Node.TEXT_NODE || node.data.trim() !== '');
+        if (blocks.length === 0 || !blocks.every(node => node.matches?.('hr, pre, [data-mdw-toc="true"]'))) return false;
+        if (!isTyping) {
+            typingUndoGroup.break();
+            stateManager.saveState();
+        }
+        const paragraph = document.createElement('p');
+        paragraph.appendChild(document.createElement('br'));
+        blocks[0].before(paragraph);
+        nodes.forEach(node => node.remove());
+        placeCollapsedCaret(selection, paragraph, 0);
+        stateManager.holdCheckpoints();
+        return true;
+    }
+
+    function getSelectedHorizontalRule(range) {
+        if (!range || range.collapsed || range.startContainer !== range.endContainer ||
+            range.endOffset !== range.startOffset + 1) return null;
+        const node = range.startContainer.childNodes[range.startOffset];
+        return node?.nodeName === 'HR' ? node : null;
+    }
+
+    // The arrow keys stop at a checkbox, in front of the text of its item.
+    // Text typed there would turn the checkbox into text, so it goes after it.
+    function moveCaretPastCheckbox() {
+        const selection = window.getSelection();
+        if (!selection?.rangeCount || !selection.isCollapsed) return;
+        const range = selection.getRangeAt(0);
+        const checkbox = getNodeElement(range.startContainer)?.closest('li')?.querySelector(':scope > input[type="checkbox"]');
+        if (!checkbox) return;
+        const index = Array.prototype.indexOf.call(checkbox.parentNode.childNodes, checkbox);
+        if (range.comparePoint(checkbox.parentNode, index) < 0) return;
+        placeCaretAfterCheckbox(selection, checkbox);
+    }
+
+    function placeCaretAfterCheckbox(selection, checkbox) {
+        ensureCheckboxLeadingSpace(checkbox.parentNode);
+        const text = getFirstDirectTextNodeAfterCheckbox(checkbox.parentNode);
+        const next = getInlineNeighbor(checkbox, 'nextSibling');
+        const isBehindObject = text && isInlineObject(next) &&
+            !!(next.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING);
+        if (text && !isBehindObject && !text.parentElement.closest('[contenteditable="false"]') &&
+            (text.data !== '' || !text.nextElementSibling || text.nextElementSibling.nodeName === 'BR')) {
+            placeCollapsedCaret(selection, text, getCheckboxTextMinOffset(checkbox.parentNode));
+        } else {
+            // Chromium would move a caret in an empty text past a following formula.
+            placeCollapsedCaretAfter(selection, checkbox);
+        }
+    }
+
+    // Deleting all text of a task leaves the caret in the item. That counts as
+    // being at the checkbox, where Enter checks the box instead of ending the list.
+    function moveCaretOffEmptiedTask(selection) {
+        const checkbox = isCursorOnCheckbox();
+        if (checkbox && isEmptyCheckboxListItem(checkbox.parentNode)) {
+            placeCaretAfterCheckbox(selection, checkbox);
+        }
+    }
+
+    /** What is around the text with the caret, if an object directly follows that text. */
+    function getObjectAfterCaretText() {
+        const selection = window.getSelection();
+        const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+        const text = range?.startContainer;
+        if (text?.nodeType !== Node.TEXT_NODE || text !== range.endContainer || !editor.contains(text)) return null;
+        const object = getInlineNeighbor(text, 'nextSibling');
+        return isInlineObject(object) ? { object, before: getInlineNeighbor(text, 'previousSibling') } : null;
+    }
+
+    // When all text in front of the object is gone, Chromium may add a line break
+    // there, or move the caret behind the object or to the line above.
+    function keepCaretBeforeObject(selection) {
+        const { object, before } = pendingObjectAfterText || {};
+        pendingObjectAfterText = null;
+        if (!object?.isConnected || !selection?.rangeCount || !selection.isCollapsed) return;
+        const current = getInlineNeighbor(object, 'previousSibling');
+        if (current !== before) {
+            if (current?.nodeName !== 'BR') return;
+            removeLineBreak(current);
+        }
+        // Next to other text the caret stays, and text typed there keeps its format.
+        if (before?.nodeType === Node.TEXT_NODE || before?.nodeName === 'CODE') return;
+        if (before?.nodeName === 'INPUT') {
+            placeCaretAfterCheckbox(selection, before);
+        } else {
+            placeCollapsedCaret(selection, object.parentNode, Array.prototype.indexOf.call(object.parentNode.childNodes, object));
+        }
+        cursorManager.syncLineStartAnchor(selection);
+    }
+
+    // Deleting from a block above into a table leaves the caret beside the
+    // table, where no text can go. Return to the block, or to a new line.
+    function moveCaretOutOfTableFrame(selection) {
+        const node = selection?.rangeCount && selection.isCollapsed ? selection.anchorNode : null;
+        const element = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+        const frame = element?.closest('.md-table-wrapper');
+        if (!frame || element.closest('td, th')) return;
+        const previous = frame.previousElementSibling;
+        let block = previous?.matches('p, li, h1, h2, h3, h4, h5, h6') ? previous
+            : Array.from(previous?.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6') || []).pop() || previous;
+        if (!block || !isEffectivelyEmptyBlock(block)) {
+            block = document.createElement('p');
+            frame.before(block);
+        }
+        if (!block.firstChild) block.appendChild(document.createElement('br'));
+        placeCollapsedCaret(selection, block, 0);
+    }
+
     function captureRangeDeleteListContext(range) {
         if (!range || range.collapsed) return null;
         const selectedListItems = getSelectedListItemsFromRange(range);
@@ -5390,6 +6335,13 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         };
     }
 
+    function captureRangeReplaceListContext(range) {
+        const context = captureRangeDeleteListContext(range);
+        if (!context || context.selectedListItems.length < 2) return null;
+        const itemsWithTrailingBreak = new Set(context.selectedListItems.filter(getDirectTrailingBreakBeforeNestedList));
+        return { ...context, itemsWithTrailingBreak };
+    }
+
     function cleanupStrayBreaksAfterRangeListReplace(context) {
         if (!context || !Array.isArray(context.selectedListItems)) return false;
         const skipItems = context.itemsWithTrailingBreak;
@@ -5397,7 +6349,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         context.selectedListItems.forEach((li) => {
             if (!li || !li.isConnected || li.tagName !== 'LI') return;
             if (skipItems && skipItems.has(li)) return;
-            if (!hasDirectTextContent(li) && !listItemHasDirectImage(li)) return;
+            if (!hasDirectTextContent(li) && !listItemHasDirectObject(li)) return;
             const strayBr = getDirectTrailingBreakBeforeNestedList(li);
             if (strayBr) {
                 strayBr.remove();
@@ -5410,7 +6362,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
     function cleanupEmptiedForwardMergeListItem(listItem) {
         if (!listItem || !listItem.isConnected || listItem.tagName !== 'LI') return false;
         if (listItem.getAttribute('data-mdw-indent-wrapper') === 'true') return false;
-        if (hasCheckboxAtStart(listItem) || listItemHasDirectImage(listItem) || hasDirectTextContent(listItem)) {
+        if (hasCheckboxAtStart(listItem) || listItemHasDirectObject(listItem) || hasDirectTextContent(listItem)) {
             return false;
         }
         if (!hasNestedListChild(listItem)) return false;
@@ -5451,7 +6403,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         return true;
     }
 
-    function pruneEmptyListItemsAfterRangeDelete(listItems, directSelectedListItems = null) {
+    function pruneEmptyListItemsAfterRangeDelete(listItems, directSelectedListItems = null, keptListItem = null) {
         if (!Array.isArray(listItems) || listItems.length === 0) {
             return false;
         }
@@ -5588,11 +6540,11 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         do {
             changed = false;
             for (const listItem of Array.from(candidates)) {
-                if (!listItem || !listItem.isConnected || listItem.tagName !== 'LI') {
+                if (!listItem || !listItem.isConnected || listItem.tagName !== 'LI' || listItem === keptListItem) {
                     continue;
                 }
                 if (hasCheckboxAtStart(listItem)) continue;
-                if (listItemHasDirectImage(listItem)) continue;
+                if (listItemHasDirectObject(listItem)) continue;
                 if (hasNestedListChild(listItem)) continue;
                 if (hasDirectTextContent(listItem)) continue;
 
@@ -5624,10 +6576,10 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             .sort((a, b) => getListItemDepth(b) - getListItemDepth(a));
 
         for (const listItem of emptyNestedTargets) {
-            if (!listItem.isConnected) continue;
+            if (!listItem.isConnected || listItem === keptListItem) continue;
             if (listItem.getAttribute('data-mdw-indent-wrapper') === 'true') continue;
             if (hasCheckboxAtStart(listItem)) continue;
-            if (listItemHasDirectImage(listItem)) continue;
+            if (listItemHasDirectObject(listItem)) continue;
             if (hasDirectTextContent(listItem)) continue;
             if (!hasNestedListChild(listItem)) continue;
 
@@ -5945,8 +6897,16 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             directListItem;
     }
 
+    /** Whether an image, formula, or note is before the text, so that its start is not the item's. */
+    function isAfterObject(listItem, node) {
+        return node && node !== listItem &&
+            Array.from(listItem.querySelectorAll('img, hr, ul, ol, [contenteditable="false"]')).some((object) =>
+                object.compareDocumentPosition(node) === Node.DOCUMENT_POSITION_FOLLOWING);
+    }
+
     function isRangeAtListItemStart(range, listItem) {
         if (!range || !listItem || !range.collapsed) return false;
+        if (isAfterObject(listItem, range.startContainer)) return false;
 
         if (hasCheckboxAtStart(listItem)) {
             const firstText = getFirstDirectTextNodeAfterCheckbox(listItem);
@@ -5966,7 +6926,9 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         }
 
         if (range.startContainer === listItem && range.startOffset <= 1) {
-            return true;
+            const before = range.startOffset === 1 ? listItem.firstChild : null;
+            if (!before || before.nodeName === 'INPUT' || before.nodeName === 'BR' ||
+                (before.nodeType === Node.TEXT_NODE && isInvisibleText(before.data))) return true;
         }
 
         const listContainer = listItem.parentElement;
@@ -6021,7 +6983,9 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             beforeRange.selectNodeContents(listItem);
             beforeRange.setEnd(range.startContainer, range.startOffset);
             const beforeText = (beforeRange.toString() || '').replace(/[\u200B\u2060\u00A0]/g, '');
-            return beforeText.trim() === '';
+            const objects = 'img, hr, [contenteditable="false"]';
+            return beforeText.trim() === '' && !Array.from(range.startContainer.childNodes).slice(0, range.startOffset)
+                .some(node => node.nodeType === Node.ELEMENT_NODE && (node.matches(objects) || node.querySelector(objects)));
         } catch (e) {
             return false;
         }
@@ -6279,7 +7243,8 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         if (!selection || !selection.rangeCount) return;
 
         const range = selection.getRangeAt(0);
-        if (!domUtils.canInsertQuote(range)) return;
+        // A selection gets here if a quotation cannot hold all of it.
+        if (!range.collapsed || !domUtils.canInsertQuote(range)) return;
         stateManager.saveState();
 
         const blockquote = document.createElement('blockquote');
@@ -6317,7 +7282,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         if (block && block !== editor && block.tagName !== 'BLOCKQUOTE' && block.tagName !== 'LI') {
             stateManager.saveState();
             // スラッシュコマンドテキスト削除後にブロックが空の場合、<br>で高さを確保
-            if ((block.textContent || '').trim() === '' && !block.querySelector('br')) {
+            if ((block.textContent || '').trim() === '' && !block.querySelector('br, img')) {
                 block.innerHTML = '';
                 block.appendChild(document.createElement('br'));
             }
@@ -6618,13 +7583,18 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         insertSlashCodeBlock();
     }
 
+    // A code block made from a selection keeps the selected text.
+    function getTextForCodeBlock(range) {
+        return range.collapsed ? '' : fragmentToClipboardPlainText(range.cloneContents()).replace(/\n+$/, '');
+    }
+
     /** A code block for TeX, saved with "$$" delimiters, opened for editing. */
-    function createMathBlock() {
+    function createMathBlock(text = '') {
         const pre = document.createElement('pre');
         const code = document.createElement('code');
         code.className = 'language-math';
         code.setAttribute('data-mdw-math-delimiter', '$$');
-        code.textContent = '\n';
+        code.textContent = text + '\n';
         pre.appendChild(code);
         pre.setAttribute('data-math-view', 'code');
         codeBlockManager.addCodeBlockControls(pre, 'math');
@@ -6701,7 +7671,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         const range = selection.getRangeAt(0);
         stateManager.saveState();
 
-        const pre = createMathBlock();
+        const pre = createMathBlock(getTextForCodeBlock(range));
         tableManager._insertNodeAsBlock(range, pre);
 
         deferCaretPlacement(() => {
@@ -6724,7 +7694,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
 
         const pre = document.createElement('pre');
         const code = document.createElement('code');
-        code.textContent = '\n';
+        code.textContent = getTextForCodeBlock(range) + '\n';
         pre.appendChild(code);
         codeBlockManager.addCodeBlockControls(pre, '');
 
@@ -6819,7 +7789,8 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             return element.closest('td, th');
         };
         const tableCellBoundary = getCellFromNode(container);
-        const traversalBoundary = tableCellBoundary || editor;
+        const traversalBoundary = tableCellBoundary || getNodeElement(container)
+            ?.closest('blockquote, .mdw-callout-content, .mdw-footnote-content') || editor;
         const isStructureHandleNode = (node) =>
             !!(node &&
                 node.nodeType === Node.ELEMENT_NODE &&
@@ -6897,6 +7868,14 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                             updateListItemClasses();
                             correctCheckboxCursorPosition();
                         });
+                    } else if (range.collapsed && hasDirectTextContent(currentBlock) && Array.from(currentBlock.children)
+                        .some(child => /^(?:UL|OL|TABLE|HR)$/.test(child.tagName) || domUtils.isBlockElement(child))) {
+                        // Each block of the item becomes one of its own.
+                        toolbarManager.blockFormatting.toggleList(range, 'checkbox');
+                        deferCaretPlacement(() => {
+                            editor.focus();
+                            updateListItemClasses();
+                        });
                     } else {
                         checkbox.remove();
                         let normalizationDelta = 0;
@@ -6919,7 +7898,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                             : null;
                         const p = document.createElement('p');
                         p.innerHTML = currentBlock.innerHTML;
-                        if (p.innerHTML.trim() === '' || p.textContent.trim() === '') {
+                        if (p.textContent.trim() === '' && !p.querySelector('img')) {
                             p.innerHTML = '<br>';
                         }
 
@@ -6969,6 +7948,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                     pendingSlashCheckboxCaretListItem = null;
                     notifyChange();
                 } else {
+                    domUtils.unwrapItemText(currentBlock);
                     checkbox = createCheckboxElement();
                     const parentList = currentBlock.parentElement;
                     const parentOfList = parentList ? parentList.parentElement : null;
@@ -7085,6 +8065,9 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         li.appendChild(checkbox);
         ul.appendChild(li);
 
+        const caretText = range.collapsed && range.startContainer.nodeType === Node.TEXT_NODE &&
+            !isInvisibleText(range.startContainer.data) ? range.startContainer : null;
+        const caretOffset = range.startOffset;
         let topBlock = container.nodeType === 3 ? container.parentElement : container;
         while (
             topBlock &&
@@ -7145,14 +8128,14 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             const sel = window.getSelection();
             if (!sel) return;
             const newRange = document.createRange();
-            let targetNode = getFirstDirectTextNodeAfterCheckbox(li);
+            let targetNode = caretText && li.contains(caretText) ? caretText : getFirstDirectTextNodeAfterCheckbox(li);
             if (!targetNode) {
                 ensureCheckboxLeadingSpace(li);
                 targetNode = getFirstDirectTextNodeAfterCheckbox(li);
             }
             if (targetNode) {
                 const minOffset = getCheckboxTextMinOffset(li);
-                newRange.setStart(targetNode, minOffset);
+                newRange.setStart(targetNode, targetNode === caretText ? Math.min(caretOffset, targetNode.length) : minOffset);
             } else {
                 const fallbackAnchor = document.createTextNode('');
                 const firstSublist = Array.from(li.children || []).find(
@@ -7772,7 +8755,10 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         if (pendingSlashCheckboxCaretListItem) {
             const pendingLi = pendingSlashCheckboxCaretListItem;
             pendingSlashCheckboxCaretListItem = null;
-            if (pendingLi && pendingLi.isConnected && hasCheckboxAtStart(pendingLi)) {
+            // In the text of the task, the caret is where it was before.
+            const isInText = container.nodeType === Node.TEXT_NODE && !isInvisibleText(container.data) &&
+                getNodeElement(container).closest('li') === pendingLi;
+            if (pendingLi && pendingLi.isConnected && hasCheckboxAtStart(pendingLi) && !isInText) {
                 placeCheckboxCaretAtTextStart(pendingLi);
                 return;
             }
@@ -7844,8 +8830,10 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             // get an empty-line placeholder when a child is indented below them.
             const directText = getDirectTextContent(li);
             const directTextWithoutPlaceholders = directText.replace(/[\u00A0\u200B\u2060]/g, '');
-            const hasImage = listItemHasDirectImage(li);
-            const hasItemContent = directTextWithoutPlaceholders.trim() !== '' || hasImage;
+            const hasImage = listItemHasDirectObject(li, 'img');
+            // An emptied line below the nested list does not make another one above it.
+            const hasItemContent = directTextWithoutPlaceholders.trim() !== '' || hasImage ||
+                (li.lastElementChild && !/^(?:UL|OL)$/.test(li.lastElementChild.tagName) && isBelowNestedList(li, li.lastElementChild));
             li.classList.toggle('image-only-list-item', hasImage && directTextWithoutPlaceholders.trim() === '');
             const hasNestedList = hasNestedListChild(li);
             let isPreservedEmpty = li.getAttribute('data-preserve-empty') === 'true';
@@ -8127,6 +9115,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             // its nested lists or across multiple items, restoring a pre-delete
             // snapshot would resurrect deleted descendants or recreate deleted items.
             if (!isRangeInListItemDirectContent(range, listItem)) return;
+            if (isBelowNestedList(listItem, range.startContainer)) return;
 
             const sublists = cloneNestedListSnapshots(getDirectNestedListsForListItem(listItem));
             if (sublists.length === 0) return;
@@ -8177,16 +9166,18 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                 .trim();
             if (directTextAfterDelete !== '') return;
 
-            getDirectNestedListsForListItem(listItem).forEach(sublist => {
-                sublist.remove();
-                changed = true;
-            });
-
-            snapshot.sublists.forEach(info => {
+            // The blocks between and below the nested lists stay where they are.
+            const sublists = getDirectNestedListsForListItem(listItem);
+            snapshot.sublists.forEach((info, index) => {
                 const clonedSublist = info.clone && info.clone.cloneNode
                     ? info.clone.cloneNode(true)
                     : document.createElement(info.tagName || 'UL');
-                listItem.appendChild(clonedSublist);
+                if (sublists[index]) sublists[index].replaceWith(clonedSublist);
+                else listItem.appendChild(clonedSublist);
+                changed = true;
+            });
+            sublists.slice(snapshot.sublists.length).forEach(sublist => {
+                sublist.remove();
                 changed = true;
             });
 
@@ -8379,6 +9370,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
     function notifyChange(options = {}) {
         const wasFullySynchronized = localUpdateRevision <= acknowledgedUpdateRevision;
         prepareEditorForNotify(options);
+        stateManager.trackCaretAfterChange();
 
         // The leading update marks the backing TextDocument dirty immediately.
         // Further edits in the same burst stay coalesced until the host catches up.
@@ -8387,6 +9379,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
 
     function notifyChangeImmediate(options = {}) {
         prepareEditorForNotify(options);
+        stateManager.trackCaretAfterChange();
         scheduleUpdate(0);
     }
 
@@ -8599,6 +9592,21 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             }
         }
         return next && next.nodeType === 1 ? next : null;
+    }
+
+    /**
+     * The element or text before or after a block. Outside of the last block of
+     * a list item, that is the next item, or what follows the list.
+     */
+    function getContentBeside(block, isBefore) {
+        for (let node = block; node && node !== editor; node = node.parentElement) {
+            let sibling = node;
+            while ((sibling = isBefore ? sibling.previousSibling : sibling.nextSibling)) {
+                if (sibling.nodeType === Node.TEXT_NODE ? /[^\s\u200B\u2060\uFEFF]/.test(sibling.data)
+                    : sibling.nodeType === Node.ELEMENT_NODE && !isNavigationExcludedElement(sibling)) return sibling;
+            }
+        }
+        return null;
     }
 
     function getNextNavigableSibling(node) {
@@ -9076,6 +10084,14 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
 
         // 引用ブロックの次の要素を確認
         let nextElement = getNextElementSibling(blockquote);
+        if (!nextElement) {
+            const next = getContentBeside(blockquote, false);
+            if (next?.nodeType === Node.TEXT_NODE) {
+                placeCollapsedCaret(selection, next, Math.max(0, next.data.search(/\S/)));
+                return true;
+            }
+            nextElement = next;
+        }
 
         // 次の要素がない場合は新しい段落を作成
         if (!nextElement) {
@@ -9129,8 +10145,16 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         const prevElement = getPreviousElementSibling(block);
         const targetElement = nextElement || prevElement;
         const useNext = !!nextElement;
+        // The text of a list item may have no paragraph around it.
+        let nextNode = block.nextSibling;
+        while (nextNode && !isRenderableEditorNode(nextNode)) nextNode = nextNode.nextSibling;
 
         block.remove();
+        if (nextNode && (nextNode.nodeType === Node.TEXT_NODE || isInlineObject(nextNode) || isInlineFormatting(nextNode))) {
+            if (nextNode.nodeType === Node.TEXT_NODE) placeCollapsedCaret(selection, nextNode, Math.max(0, nextNode.data.search(/\S/)));
+            else placeCollapsedCaret(selection, parent, Array.prototype.indexOf.call(parent.childNodes, nextNode));
+            return;
+        }
 
         let focusTarget = targetElement;
         if (!focusTarget) {
@@ -9144,17 +10168,28 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         }
         if (focusTarget.tagName === 'PRE') focusTarget = focusTarget.querySelector('code') || focusTarget;
 
+        // The first text of a table is its edge, where the next deletion takes the table.
+        const edgeText = useNext ? domUtils.getFirstTextNode(focusTarget) : domUtils.getLastTextNode(focusTarget);
+        const cells = edgeText?.parentElement.closest('.md-table-wrapper')?.querySelectorAll('th, td') || [];
+        if (cells.length) focusTarget = cells[useNext ? 0 : cells.length - 1];
+
         const newRange = document.createRange();
         if (useNext) {
             const firstNode = domUtils.getFirstTextNode(focusTarget);
-            if (firstNode) {
+            const image = focusTarget.querySelector('img');
+            if (image && !(firstNode && image.compareDocumentPosition(firstNode) & Node.DOCUMENT_POSITION_PRECEDING)) {
+                newRange.setStartBefore(image);
+            } else if (firstNode) {
                 newRange.setStart(firstNode, 0);
             } else {
                 newRange.setStart(focusTarget, 0);
             }
         } else {
             const lastNode = domUtils.getLastTextNode(focusTarget);
-            if (lastNode) {
+            const image = Array.from(focusTarget.querySelectorAll('img')).pop();
+            if (image && !(lastNode && image.compareDocumentPosition(lastNode) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+                newRange.setStartAfter(image);
+            } else if (lastNode) {
                 newRange.setStart(lastNode, lastNode.textContent.length);
             } else {
                 newRange.setStart(focusTarget, focusTarget.childNodes.length);
@@ -9625,6 +10660,8 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             const selectionRestoreTargets = shouldPreserveRangeSelection
                 ? targetListItems.slice()
                 : null;
+            // The items move with their content, so the selection inside them stays valid.
+            const { startContainer, startOffset, endContainer, endOffset } = range;
             const textNode = container.nodeType === 3 ? container : container.firstChild;
             const offset = range.startOffset;
             const operationTargets = e.shiftKey
@@ -9640,11 +10677,19 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             });
 
             // Ensure editor maintains focus after Tab operation.
-            // When a range was selected, restore the list-block selection.
+            // When a range was selected, keep it.
             if (selectionRestoreTargets && selectionRestoreTargets.length > 0) {
                 deferCaretPlacement(() => {
                     editor.focus();
-                    restoreRangeSelectionAroundListItems(selectionRestoreTargets);
+                    const isInsideItems = node => selectionRestoreTargets.some(item => item.isConnected && item.contains(node));
+                    if (!isInsideItems(startContainer) || !isInsideItems(endContainer)) {
+                        restoreRangeSelectionAroundListItems(selectionRestoreTargets);
+                        return;
+                    }
+                    const selected = document.createRange();
+                    selected.setStart(startContainer, startOffset);
+                    selected.setEnd(endContainer, endOffset);
+                    applySelectionRange(window.getSelection(), selected);
                 });
             } else {
                 deferCaretPlacement(() => {
@@ -9790,7 +10835,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                 }
                 placeCollapsedCaret(selection, target, outsideAnchor ? target.textContent.length : 0);
             }
-            document.execCommand(direction === 'backward' ? 'delete' : 'forwardDelete', false, null);
+            execEditorCommand(direction === 'backward' ? 'delete' : 'forwardDelete', null);
         }
         notifyChangeImmediate();
         return true;
@@ -9858,7 +10903,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
 
         selection.removeAllRanges();
         selection.addRange(followingRange);
-        const deleted = document.execCommand('delete', false, null);
+        const deleted = execEditorCommand('delete', null);
         if (!deleted) {
             try {
                 followingRange.deleteContents();
@@ -10542,26 +11587,22 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             topLevelAncestor = topLevelAncestor.parentElement;
         }
         const isNested = (topLevelAncestor !== parentList);
+        const nestedBlock = Array.from(li.children)
+            .find((child) => /^(?:UL|OL)$/.test(child.nodeName) || domUtils.isBlockElement(child));
 
-        if (isNested) {
-            // ネストされたチェックボックスの場合: liを削除してトップレベルにpを挿入
-            li.remove();
-            // 空になった親要素を上方向にクリーンアップ
-            let current = parentList;
-            while (current && current !== topLevelAncestor) {
-                const parent = current.parentElement;
-                if (current.children.length === 0) {
-                    current.remove();
-                }
-                current = parent;
-            }
-            // トップレベル要素にliが残っていなければ置換、そうでなければ後ろにpを挿入
-            if (topLevelAncestor.querySelectorAll('li').length === 0) {
-                topLevelAncestor.replaceWith(p);
-            } else {
-                editingRoot.insertBefore(p, topLevelAncestor.nextSibling);
-            }
-        } else if (li.previousElementSibling || li.nextElementSibling) {
+        if (isNested || nestedBlock) {
+            // Only the task's own line goes. What is below it, and the items around
+            // it, stay, and so does the caret.
+            while (li.firstChild && li.firstChild !== nestedBlock) li.firstChild.remove();
+            li.removeAttribute('data-mdw-loose');
+            if (!preserveEmptyListItemAfterDelete(li)) li.prepend(document.createElement('br'));
+            placeCollapsedCaret(sel, li, 0);
+            updateListItemClasses();
+            if (immediate) notifyChangeImmediate();
+            else notifyChange();
+            return;
+        }
+        if (li.previousElementSibling || li.nextElementSibling) {
             // 他のアイテムがある場合: liの位置にpを挿入してliを削除
             parentList.parentElement.insertBefore(p, parentList);
             // liより前のアイテムがあればそれをpの前の新リストに分割
@@ -13792,6 +14833,15 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         if (direction === 'up' || direction === 'left') {
             // 水平線の前の要素へ移動
             let prevElement = getPreviousElementSibling(hr);
+            if (!prevElement) {
+                const content = getContentBeside(hr, true);
+                if (content?.nodeType === Node.TEXT_NODE) {
+                    const text = content.data;
+                    placeCollapsedCaret(selection, content, direction === 'up' ? text.search(/\S/) : text.trimEnd().length);
+                    return true;
+                }
+                prevElement = content;
+            }
             if (prevElement) {
                 // 前の要素がHRの場合はそのHRを選択
                 if (prevElement.tagName === 'HR') {
@@ -13820,6 +14870,14 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         } else if (direction === 'down' || direction === 'right') {
             // 水平線の後の要素へ移動
             let nextElement = getNextElementSibling(hr);
+            if (!nextElement) {
+                const content = getContentBeside(hr, false);
+                if (content?.nodeType === Node.TEXT_NODE) {
+                    placeCollapsedCaret(selection, content, content.data.search(/\S/));
+                    return true;
+                }
+                nextElement = content;
+            }
             if (nextElement) {
                 // 次の要素がHRの場合はそのHRを選択
                 if (nextElement.tagName === 'HR') {
@@ -14251,7 +15309,12 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         const listItem = domUtils.getParentElement(afterRange.startContainer, 'LI');
         const previousListItem = domUtils.getParentElement(beforeRange.startContainer, 'LI');
         if (!listItem || !editor.contains(listItem) || listItem === previousListItem) return false;
-        if (!listItem.querySelector(':scope > input[type="checkbox"]')) return false;
+        const checkbox = listItem.querySelector(':scope > input[type="checkbox"]');
+        if (!checkbox) return false;
+        // From below, the last line of a long task comes first.
+        const rect = afterRange.startContainer === listItem && afterRange.startOffset === 0 ? null
+            : cursorManager._getVisualCaretRectForRange?.(afterRange);
+        if (rect && rect.top > checkbox.getBoundingClientRect().bottom) return false;
 
         lastCaretIntentSource = 'keyboard';
         if (cursorManager && typeof cursorManager.clearInlineCodeBoundaryState === 'function') {
@@ -14268,14 +15331,16 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
 
         const range = selection.getRangeAt(0);
         if (range.startContainer.nodeType !== Node.TEXT_NODE || !range.startContainer.textContent) return false;
-        const afterRect = cursorManager._getCaretRect(range);
+        // At the start of a wrapped line, the previous character is on the line above.
+        const getRect = caret => cursorManager._getVisualCaretRectForRange?.(caret) || cursorManager._getCaretRect(caret);
+        const afterRect = getRect(range);
         if (!afterRect || !(afterRect.height > 0) || Math.abs(afterRect.left - beforeRect.left) <= 1) return false;
 
         const target = document.caretRangeFromPoint(beforeRect.left, afterRect.top + afterRect.height / 2);
         if (!target || target.startContainer.nodeType !== Node.TEXT_NODE || !editor.contains(target.startContainer)) return false;
         const block = getClosestBlockElement(range.startContainer);
         if (!block || block.tagName === 'PRE' || getClosestBlockElement(target.startContainer) !== block) return false;
-        const targetRect = cursorManager._getCaretRect(target);
+        const targetRect = getRect(target);
         if (!targetRect || Math.abs(targetRect.top - afterRect.top) > 2 ||
             Math.abs(targetRect.left - beforeRect.left) >= Math.abs(afterRect.left - beforeRect.left)) return false;
 
@@ -14284,8 +15349,9 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         return true;
     }
 
-    function handleVerticalNavigation(navigate, direction) {
+    function handleVerticalNavigation(navigate, direction, isHandled = () => true) {
         const selection = window.getSelection();
+        const guardedMove = verticalCaretGuard.start(direction);
         const beforeRange = selection && selection.rangeCount
             ? selection.getRangeAt(0).cloneRange()
             : null;
@@ -14300,13 +15366,19 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             ? cursorManager._getCaretRect(beforeRange)
             : null;
         const handled = navigate();
+        if (isHandled() && verticalCaretGuard.finish(guardedMove)) {
+            cursorManager.clearInlineCodeBoundaryState();
+            cursorManager.syncLineStartAnchor(selection);
+            syncImageCaretEdgeIndicatorsNow();
+        }
         if (fromTaskText) {
             // Text-to-text movement keeps the horizontal position, even when a
             // browser or empty-item fallback lands at the checkbox boundary.
             const checkbox = isCursorOnCheckbox();
             if (checkbox && editor.contains(checkbox)) {
                 const listItem = checkbox.parentElement;
-                if (beforeRect && Number.isFinite(beforeRect.left) &&
+                const isEmptyLine = direction === 'down' && !!getEmptyTaskLine(listItem);
+                if (!isEmptyLine && beforeRect && Number.isFinite(beforeRect.left) &&
                     typeof cursorManager._placeCursorInListItemAtX === 'function') {
                     cursorManager._placeCursorInListItemAtX(listItem, beforeRect.left, direction, selection);
                 }
@@ -14683,24 +15755,6 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         }
     }
 
-    function isRangeAtBlockTextStart(range, block) {
-        if (!range || !block || !range.collapsed) {
-            return false;
-        }
-        if (isRangeAtTopLevelBoundaryBeforeBlock(range, block)) {
-            return true;
-        }
-        try {
-            const prefixRange = document.createRange();
-            prefixRange.selectNodeContents(block);
-            prefixRange.setEnd(range.startContainer, range.startOffset);
-            const beforeText = prefixRange.toString().replace(/[\u200B\u2060\uFEFF\u00A0\s]/g, '');
-            return beforeText.length === 0;
-        } catch (e) {
-            return false;
-        }
-    }
-
     function ensureBlockHasCaretPlaceholder(block) {
         if (!block || block.nodeType !== Node.ELEMENT_NODE) return;
         const hasMeaningfulChild = Array.from(block.childNodes || []).some((child) => {
@@ -14943,7 +15997,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         if (isImageOnlyBlockElement(currentBlock) || isEffectivelyEmptyBlock(currentBlock)) {
             return false;
         }
-        if (!isRangeAtBlockTextStart(range, currentBlock)) {
+        if (!isCaretAtEdgeOf(currentBlock, range, false) || getNodeElement(range.startContainer)?.closest('td, th')) {
             return false;
         }
 
@@ -15849,6 +16903,8 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             return;
         }
 
+        if (handleWordDeleteAtLineEdge(e)) return;
+
         if (calloutManager.handleKeydown(e, isMac)) {
             if (ctrlNavDirection) {
                 recordCtrlNavHandled(ctrlNavDirection, false);
@@ -15975,6 +17031,20 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             return;
         }
 
+        if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+            const rule = getSelectedHorizontalRule(selection.getRangeAt(0));
+            if (rule) {
+                e.preventDefault();
+                e.stopPropagation();
+                opaqueSourceManager.insertParagraphAfter(rule);
+                return;
+            }
+            if (deleteSelectionForLineBreak(selection, e.shiftKey)) {
+                e.preventDefault();
+                e.stopPropagation();
+                return;
+            }
+        }
         let range = selection.getRangeAt(0);
         if (tableManager.handleEdgeTextInputKeydown(e)) {
             return;
@@ -16298,23 +17368,13 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             }
         }
 
+        if (e.key === 'Enter' && !isImeInteractionKeydown(e)) leaveEmptyInlineCode();
         if (handleCodeBlockEnterKeydown(e, context)) {
             return;
         }
 
-        if (handleListItemEnterKeydown(e, context)) {
-            return;
-        }
-
-        if (handlePlainEnterKeydown(e, context)) {
-            return;
-        }
-
-        if (handleTabKeydown(e, context)) {
-            return;
-        }
-
-        if (handleBackspaceKeydown(e, context)) {
+        if (handleListItemEnterKeydown(e, context) || handlePlainEnterKeydown(e, context) ||
+            handleTabKeydown(e, context) || handleBackspaceKeydown(e, context)) {
             return;
         }
 
@@ -16375,11 +17435,12 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         getOutermostStrikeElement,
         hasCheckbox,
         hasNestedListChild,
+        insertParagraphAtCaret,
         isAtStrikeEnd,
         isEffectivelyEmptyBlock,
         isRangeAtCodeBlockEnd,
         isRangeAtListItemStart,
-        listItemHasDirectImage,
+        listItemHasDirectObject,
         listManager,
         moveCaretToParagraphAfterImageRightEdgeForTextInput,
         notifyChange,
@@ -16430,11 +17491,16 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         handleEmptyFrontMatterForwardDelete,
         handleEmptyNestedListItemDelete,
         handleFrontMatterRangeDelete,
+        isBelowNestedList,
         handleIndependentListItemDirectDelete,
-        handleInlineCodeDelete,
+        handleInlineCodeDelete: (selection, range, direction) =>
+            deleteObjectBesideCaret(selection, range, direction) || handleInlineCodeDelete(selection, range, direction) ||
+            deleteBreakBeforeObject(selection, range, direction) || joinEmptyTaskLine(selection, range, direction),
         hasCheckbox,
         hasCheckboxAtStart,
         hasDirectTextContent,
+        joinLineBlocks,
+        joinTextIntoCodeBlock,
         hasNestedListChild,
         hideImageResizeOverlaySafely,
         isCursorOnCheckbox,
@@ -16443,9 +17509,10 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         isHRSelected,
         isMac,
         isRangeAtListItemStart,
+        isAfterObject,
         isRangeCoveringEntireEditor,
         isRenderableEditorNode,
-        listItemHasDirectImage,
+        listItemHasDirectObject,
         listManager,
         moveCaretToImageRightEdgeFromFollowingBlockStartForBackspace,
         normalizeListRenderingAfterStructureChange,
@@ -16473,11 +17540,30 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         set suppressNextNativeCtrlKDelete(value) { suppressNextNativeCtrlKDelete = value; },
     };
 
+    /** Moves by a character also have special cases that pass over a line. */
+    const guardHorizontalMove = (handle) => (e) => {
+        const isPlain = !e.shiftKey && !e.altKey && !e.metaKey;
+        const key = e.key.toLowerCase();
+        const direction = !isPlain ? null
+            : e.ctrlKey ? (isMac && key === 'f' ? 'right' : isMac && key === 'b' ? 'left' : null)
+                : e.key === 'ArrowRight' ? 'right' : e.key === 'ArrowLeft' ? 'left' : null;
+        const move = direction && !isComposing ? horizontalCaretGuard.start(direction) : null;
+        const isHandled = handle(e);
+        const finish = () => {
+            if (!horizontalCaretGuard.finish(move)) return;
+            cursorManager.clearInlineCodeBoundaryState();
+            syncImageCaretEdgeIndicatorsNow();
+        };
+        if (move && isHandled) finish();
+        else if (move) deferCaretPlacement(finish);
+        return isHandled;
+    };
+
     const {
-        handleArrowKeydown,
+        handleArrowKeydown: handleArrowMove,
         buildCtrlKKillRange,
         performCtrlKDeleteFromRange,
-        handleEmacsNavKeydown,
+        handleEmacsNavKeydown: handleEmacsMove,
     } = createKeyboardNavHandler({
         applySelectionRange,
         cleanupEmptyAnchorsInBlock,
@@ -16595,6 +17681,8 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         syncImageCaretEdgeIndicatorsNow,
         tableManager,
     });
+    const handleArrowKeydown = guardHorizontalMove(handleArrowMove);
+    const handleEmacsNavKeydown = guardHorizontalMove(handleEmacsMove);
 
     function setupEditor() {
         setupImageRemovalSyncObserver();
@@ -17002,7 +18090,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                         return;
                     }
                     cursorManager?.finishCompositionAnchor();
-                    cursorManager?.restoreSpaceAfterImage?.();
+                    cursorManager?.restoreSpacesBesideImages?.({ inputType: 'insertCompositionText', data: e?.data });
                     if (compositionUpdateGate.shouldCommitLocalChange(finalizationToken)) {
                         if (pendingRangeReplaceListContext) {
                             const replaceCtx = pendingRangeReplaceListContext;
@@ -17117,8 +18205,9 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                     selectOpaqueBlock: (el) => opaqueSourceManager.selectBlock(el)
                 });
             }
-            calloutManager.normalizeCaret();
+            calloutManager.prepareComposition();
             cursorManager.normalizeTextBlockCaret();
+            moveCaretPastCheckbox();
             typingUndoGroup.break();
             // Record the committed text before the composition changes the DOM,
             // so undo never lands on half-typed (uncommitted) IME text or drops
@@ -17134,6 +18223,10 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                 paragraph.appendChild(document.createElement('br'));
                 editor.appendChild(paragraph);
                 placeCollapsedCaret(compSelection, paragraph, 0);
+            } else {
+                // Chromium also merges the selected blocks while it composes, and
+                // keeps the text of every step. Nothing has been composed yet.
+                deleteSelectionAcrossBlocks('composition');
             }
             if (pendingStrikeCleanup) {
                 // Chromium continues the deletion's typing command and gives the composed
@@ -17146,9 +18239,18 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                 }
                 pendingStrikeCleanup = false;
             }
-            cursorManager.rememberSpaceAfterImage?.();
+            cursorManager.rememberSpacesBesideImages?.();
             if (!cursorManager.prepareInlineCodeComposition()) {
                 cursorManager.prepareCompositionAnchor();
+            }
+        }, true);
+
+        editor.addEventListener('keydown', (e) => {
+            const isTyping = e.keyCode === 229 || (e.key?.length === 1 && !e.ctrlKey && !e.metaKey);
+            if (!e.isComposing && !isComposing && !isTyping && !['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) {
+                cursorManager.releaseLineStartAnchor();
+                // Backspace and the paste shortcut edit without a beforeinput event.
+                cursorManager.rememberSpacesBesideImages?.();
             }
         }, true);
 
@@ -17196,11 +18298,26 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             if (e.inputType === 'deleteContentBackward' || e.inputType === 'deleteContentForward') {
                 const selection = window.getSelection();
                 const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-                if (handleInlineCodeDelete(selection, range,
-                    e.inputType === 'deleteContentBackward' ? 'backward' : 'forward')) {
+                const direction = e.inputType === 'deleteContentBackward' ? 'backward' : 'forward';
+                if (deleteObjectBesideCaret(selection, range, direction) ||
+                    handleInlineCodeDelete(selection, range, direction) ||
+                    deleteBreakBeforeObject(selection, range, direction) ||
+                    (direction === 'forward' && (joinTextIntoCodeBlock(selection, range, direction) ||
+                        joinLineBlocks(selection, range, direction)))) {
                     e.preventDefault();
                     return;
                 }
+            }
+
+            if (deleteWordBesideObject(e)) {
+                e.preventDefault();
+                return;
+            }
+
+            if ((/^delete.*Backward$/.test(e.inputType) && tableManager.keepBlockAbove()) ||
+                (/^delete.*Forward$/.test(e.inputType) && tableManager.keepBlockBelow())) {
+                e.preventDefault();
+                return;
             }
 
             if (tableManager.handleEdgeBeforeInput(e)) {
@@ -17217,7 +18334,8 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                 pendingEmptyListItemInsert = null;
                 return;
             }
-            if (e.inputType === 'insertText') cursorManager?.rememberSpaceAfterImage?.();
+            if (e.inputType === 'insertText' || e.inputType === 'insertLineBreak') moveCaretPastCheckbox();
+            cursorManager?.rememberSpacesBesideImages?.();
 
             if (typeof handleBeforeInputAboveFrontMatter === 'function' &&
                 handleBeforeInputAboveFrontMatter(editor, e, window.getSelection(), {
@@ -17407,22 +18525,28 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             const isInsertTextInput =
                 e.inputType === 'insertText' ||
                 e.inputType === 'insertCompositionText';
-            if (isInsertTextInput || e.inputType === 'insertFromPaste' || e.inputType === 'insertReplacementText') {
+            pendingLineBreak = null;
+            if (/^insert(?:Paragraph|LineBreak)$/.test(e.inputType)) {
+                cursorManager?.syncLineStartAnchor?.();
+                pendingLineBreak = rememberLineBreak(e.inputType === 'insertParagraph');
+            }
+            const didDeleteSelection = e.inputType === 'insertText' && !isComposing && !e.isComposing &&
+                deleteSelectionAcrossBlocks('typing');
+            if (e.inputType === 'insertText') {
+                const selection = window.getSelection();
+                const range = selection?.rangeCount && selection.isCollapsed ? selection.getRangeAt(0) : null;
+                if (range && cursorManager?.needsLineStartAnchor?.(range.startContainer, range.startOffset) &&
+                    cursorManager.prepareCompositionAnchor(selection)) {
+                    domUtils.recordCaretAnchorInput(selection.getRangeAt(0), e.inputType, e.data);
+                }
+            }
+            if (didDeleteSelection) {
+                // The list context for the text that follows is already set.
+            } else if (isInsertTextInput || e.inputType === 'insertFromPaste' || e.inputType === 'insertReplacementText') {
                 const replaceSelection = window.getSelection();
                 const replaceRange = replaceSelection && replaceSelection.rangeCount ? replaceSelection.getRangeAt(0) : null;
                 if (replaceRange && !replaceRange.collapsed) {
-                    const ctx = captureRangeDeleteListContext(replaceRange);
-                    if (ctx && ctx.selectedListItems.length > 1) {
-                        const itemsWithTrailingBreak = new Set();
-                        ctx.selectedListItems.forEach((li) => {
-                            if (getDirectTrailingBreakBeforeNestedList(li)) {
-                                itemsWithTrailingBreak.add(li);
-                            }
-                        });
-                        pendingRangeReplaceListContext = { ...ctx, itemsWithTrailingBreak };
-                    } else {
-                        pendingRangeReplaceListContext = null;
-                    }
+                    pendingRangeReplaceListContext = captureRangeReplaceListContext(replaceRange);
                 } else if (e.inputType !== 'insertCompositionText') {
                     pendingRangeReplaceListContext = null;
                 }
@@ -17441,6 +18565,8 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                         const inserted = insertPlainTextAtSelection(e.data);
                         if (inserted) {
                             emptyListItem.removeAttribute('data-preserve-empty');
+                            // The break that gave the empty line its height.
+                            getDirectTrailingBreakBeforeNestedList(emptyListItem)?.remove();
                             // 文字入力後に残ったプレースホルダー文字を除去
                             Array.from(emptyListItem.childNodes).forEach(child => {
                                 if (child.nodeType !== Node.TEXT_NODE) return;
@@ -17515,13 +18641,25 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             }
         });
 
+        // The browser edits the document itself after this, unless a handler above did.
+        editor.addEventListener('beforeinput', (e) => {
+            if (e.defaultPrevented || isComposing || e.isComposing || /^(?:history|format)/.test(e.inputType)) return;
+            if (e.inputType === 'insertText' && window.getSelection()?.isCollapsed) return;
+            pendingObjectAfterText = e.inputType.startsWith('delete') ? getObjectAfterCaretText() : null;
+            mathManager.prepareNativeEdit(/^delete\w*Backward$/.test(e.inputType) ? 'backward'
+                : /^delete\w*Forward$/.test(e.inputType) ? 'forward' : null);
+            setTimeout(() => mathManager.finishNativeEdit(), 0);
+        });
+
         editor.addEventListener('input', (e) => {
+            mathManager.finishNativeEdit();
             if (!isUpdating) {
                 cursorManager?.resetCodeVerticalNavigation?.();
                 updateEditorPlaceholderState();
                 domUtils.commitCaretAnchorInput();
                 if (tableManager._compositionBlockedEdge) {
-                    tableManager._compositionBlockedEdge.textContent = '\u00A0';
+                    // Changing the edge now would end the composition without a
+                    // compositionend event. That event empties the edge.
                     return;
                 }
 
@@ -17535,7 +18673,12 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                     return;
                 }
 
-                cursorManager?.restoreSpaceAfterImage?.();
+                cursorManager?.finishCompositionAnchor?.();
+                cursorManager?.restoreSpacesBesideImages?.(e);
+                if (pendingLineBreak) {
+                    finishLineBreak(pendingLineBreak);
+                    pendingLineBreak = null;
+                }
                 calloutManager.handleInput(e);
 
                 codeBlockGapManager.reconcile(window.getSelection());
@@ -17583,6 +18726,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                 }
 
                 if (isDeleteInput) {
+                    moveJoinedTextOutOfLists(window.getSelection());
                     if (pendingListStructureRestore) {
                         restoreListStructureAfterDelete(pendingListStructureRestore);
                         pendingListStructureRestore = null;
@@ -17606,6 +18750,9 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                     if (removedStrike) {
                         pendingStrikeCleanup = true;
                     }
+                    moveCaretOutOfTableFrame(window.getSelection());
+                    moveCaretOffEmptiedTask(window.getSelection());
+                    keepCaretBeforeObject(window.getSelection());
                 } else {
                     pendingDeleteListItem = null;
                     pendingListStructureRestore = null;
@@ -17856,6 +19003,11 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                         ))
                         : '');
                 const pastedText = internalPastedText || externalPastedText;
+
+                if (pastedText || pastedHtml || items?.length) {
+                    deleteSelectionAcrossBlocks('paste');
+                    moveCaretPastCheckbox();
+                }
 
                 // Inline code holds literal text: paste only the plain text there,
                 // without Markdown, links, formatting or line breaks.
@@ -18346,51 +19498,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                     notifyChangeImmediate();
                     return;
                 }
-                if (typeof handleFrontMatterRangeDelete === 'function' &&
-                    handleFrontMatterRangeDelete(selection, selectedRange, { saveState: false })) {
-                    hideImageResizeOverlay();
-                    return;
-                }
-                // Delete the way a native cut would, so list items and blocks
-                // around the selection merge as they do for Backspace.
-                const cutRangeDeleteListContext = captureRangeDeleteListContext(selectedRange);
-                const fallbackRange = selectedRange.cloneRange();
-                const beforeDeleteHtml = editor.innerHTML;
-                pendingRangeDeleteListContext = null;
-                pendingForwardMergeListItem = null;
-                try {
-                    document.execCommand('delete', false, null);
-                } catch (_error) {
-                    // A Webview cut can already be inside an editing command.
-                }
-                pendingRangeDeleteListContext = null;
-                pendingForwardMergeListItem = null;
-                // Native delete can fail (or report success without changing
-                // the DOM) during cut. The default cut is already cancelled,
-                // so remove the saved range ourselves only if nothing changed.
-                if (editor.innerHTML === beforeDeleteHtml &&
-                    !fallbackRange.collapsed && isEditorRange(fallbackRange)) {
-                    fallbackRange.deleteContents();
-                    fallbackRange.collapse(true);
-                    selection.removeAllRanges();
-                    selection.addRange(fallbackRange);
-                    stateManager.saveStateDebounced();
-                }
-                let didPruneCutList = false;
-                if (cutRangeDeleteListContext) {
-                    const didPrune = pruneEmptyListItemsAfterRangeDelete(
-                        cutRangeDeleteListContext.selectedListItems,
-                        cutRangeDeleteListContext.directSelectedListItems
-                    );
-                    const restoredAnchorLine = restoreEmptyLineAtRangeDeleteAnchor(
-                        cutRangeDeleteListContext.rangeDeleteListAnchor,
-                        cutRangeDeleteListContext.selectedListItems
-                    );
-                    if (didPrune || restoredAnchorLine) {
-                        didPruneCutList = true;
-                        normalizeListRenderingAfterStructureChange();
-                    }
-                }
+                const didPruneCutList = deleteSelectedRange(selection, selectedRange);
                 if (didPruneCutList) {
                     notifyChangeImmediate();
                 } else {
@@ -18452,6 +19560,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
             // A native delete following a new key belongs to this keystroke.
             suppressNextNativeCtrlKDelete = false;
             const key = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+            footnoteManager.isNavigating = /^(?:arrow|home|end|page)/.test(key) || (e.ctrlKey && /^[abefnp]$/.test(key));
             if (isMac && e.ctrlKey && (key === 'k' || key === 'y') &&
                 (isUpdating || editorLoadFailed ||
                     e.target.closest?.('input:not([type="checkbox"]), textarea, select, button'))) return;
@@ -18474,7 +19583,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
 
             if (shouldRevealAfterVerticalNavigation) {
                 const direction = e.key === 'ArrowUp' || key === 'p' ? 'up' : 'down';
-                handleVerticalNavigation(() => handleKeydown(e), direction);
+                handleVerticalNavigation(() => handleKeydown(e), direction, () => e.defaultPrevented);
             } else {
                 handleKeydown(e);
             }
@@ -18887,6 +19996,19 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                     updateManualPointerSelection(e.clientX, e.clientY);
                 }
             }
+        });
+
+        let tripleClickPoint = null;
+        editor.addEventListener('mousedown', (e) => {
+            tripleClickPoint = e.button === 0 && e.detail === 3 && !e.shiftKey ? { x: e.clientX, y: e.clientY } : null;
+        });
+        editor.addEventListener('mouseup', (e) => {
+            // A drag after the third click selects several lines.
+            if (tripleClickPoint && Math.hypot(e.clientX - tripleClickPoint.x, e.clientY - tripleClickPoint.y) < 4 &&
+                !e.target.closest?.('img, [contenteditable="false"]')) {
+                selectClickedLine(window.getSelection());
+            }
+            tripleClickPoint = null;
         });
 
         document.addEventListener('mouseup', (e) => {
@@ -19415,6 +20537,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
         document.addEventListener('selectionchange', () => {
             if (!isUpdating && !isComposing && !compositionUpdateGate.composing &&
                 !dragSelectionScroll?.isSelectingWithPointer) {
+                cursorManager.syncLineStartAnchor();
                 if (typeof normalizeCaretAboveFrontMatter === 'function') {
                     normalizeCaretAboveFrontMatter(editor, window.getSelection(), {
                         selectOpaqueBlock: (el) => opaqueSourceManager.selectBlock(el)
@@ -19526,7 +20649,8 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                         return;
                     }
                     const textNode = getFirstDirectTextNodeAfterCheckbox(container);
-                    if (textNode) {
+                    // The text may only start behind an image or formula.
+                    if (textNode && !isInlineObject(getInlineNeighbor(container.firstChild, 'nextSibling'))) {
                         const minOffset = getCheckboxTextMinOffset(container);
                         isCorrectingCheckboxCursor = true;
                         placeCollapsedCaret(sel, textNode, minOffset);
@@ -19722,6 +20846,7 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                 // first snapshot until normalization made early Undo a no-op.
                 stateManager.clearHistory();
                 stateManager.seedState();
+                const loadedRevision = localUpdateRevision;
                 isUpdating = false;
                 scheduleEditorOverflowStateUpdate();
                 setTimeout(() => {
@@ -19735,8 +20860,11 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
                         tocManager.update();
                         codeBlockManager.highlightCodeBlocks();
                         scheduleEditorOverflowStateUpdate();
-                        if (localUpdateRevision === 0) {
-                            stateManager.rebaseCurrentHistoryStateComparable?.();
+                        if (localUpdateRevision === loadedRevision && !isComposing) {
+                            // Undo to the first state finds the caret by its place
+                            // in this DOM, which now has the table frames.
+                            stateManager.clearHistory();
+                            stateManager.seedState();
                         }
                     } catch (error) {
                         console.error('Error while finishing editor initialization:', error);

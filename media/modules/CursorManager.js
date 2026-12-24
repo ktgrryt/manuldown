@@ -1909,17 +1909,60 @@ export class CursorManager {
      * (k -> か) deletes across the boundary: the block is merged into the code
      * and the caret goes with it. Right after non-editable math, the first update
      * starts a second composition instead, and the first letter stays (k -> kか).
-     * A temporary anchor keeps the composition apart from both.
+     * Text for a caret before an object that starts its line goes to the line above
+     * or after the object, and a space that starts a line is deleted when text is
+     * put before it.
+     * A temporary anchor keeps the text apart from all of them.
      */
     prepareCompositionAnchor(selection = window.getSelection()) {
         if (!selection?.rangeCount || !selection.isCollapsed) return false;
         const range = selection.getRangeAt(0);
-        const container = range.startContainer;
-        if (container === this.editor || !this.editor.contains(container) ||
-            this._isInNavigationExcludedElement(container) ||
-            !(this._isCompositionStartAfterCodeBlock(container, range.startOffset) ||
-                this._isCompositionStartAfterMath(container, range.startOffset))) return false;
+        if (!this.needsCompositionAnchor(range)) return false;
+        const { startContainer: text, startOffset } = range;
+        if (text.nodeType === Node.TEXT_NODE && startOffset > 0 && this._isCompositionStartAfterCodeBlock(text, startOffset)) {
+            // They would be shown after the composed text.
+            text.deleteData(0, startOffset);
+        }
+        this._insertCaretAnchor(selection, range);
+        return true;
+    }
 
+    /**
+     * The caret itself is also drawn there: at the end of the line above, or after
+     * the object. Keep an anchor in front of the object while the caret is in it.
+     */
+    syncLineStartAnchor(selection = window.getSelection()) {
+        const anchor = this._lineStartAnchor;
+        if (anchor && selection?.isCollapsed && selection.anchorNode === anchor &&
+            this.domUtils.getCaretAnchorOffset(anchor) >= 0) return;
+        this.releaseLineStartAnchor(selection);
+        if (!selection?.rangeCount || !selection.isCollapsed) return;
+        const range = selection.getRangeAt(0);
+        if (this.editor.contains(range.startContainer) && !this._isInNavigationExcludedElement(range.startContainer) &&
+            this._getObjectAtLineStart(range.startContainer, range.startOffset)) {
+            this._insertCaretAnchor(selection, range);
+            this._lineStartAnchor = this._compositionAnchorText;
+        }
+    }
+
+    /** Keys other than typing act on the document without the anchor. */
+    releaseLineStartAnchor(selection = window.getSelection()) {
+        const text = this._lineStartAnchor;
+        this._lineStartAnchor = null;
+        if (!text) return;
+        if (this._compositionAnchorText === text) this._compositionAnchorText = null;
+        if (!text.isConnected) return;
+        const hasCaret = selection?.isCollapsed && selection.anchorNode === text;
+        this.domUtils.deleteCaretAnchors(text);
+        if (text.data !== '') return;
+        const parent = text.parentNode;
+        const index = Array.prototype.indexOf.call(parent.childNodes, text);
+        text.remove();
+        if (hasCaret) this._placeCollapsedCaret(selection, parent, index);
+    }
+
+    _insertCaretAnchor(selection, range) {
+        const container = range.startContainer;
         let text = container;
         if (container.nodeType !== Node.TEXT_NODE) {
             text = document.createTextNode('');
@@ -1933,7 +1976,41 @@ export class CursorManager {
         };
         this._placeCollapsedCaret(selection, text, 1);
         this._compositionAnchorText = text;
-        return true;
+    }
+
+    needsCompositionAnchor(range) {
+        const container = range.startContainer;
+        return container !== this.editor && this.editor.contains(container) &&
+            !this._isInNavigationExcludedElement(container) &&
+            (this._isCompositionStartAfterCodeBlock(container, range.startOffset) ||
+                this._isCompositionStartAfterMath(container, range.startOffset) ||
+                this.needsLineStartAnchor(container, range.startOffset));
+    }
+
+    /** Whether the position is at the start of a line, before an object or a space. */
+    needsLineStartAnchor(container, offset) {
+        const { previous, next } = this._getLineStart(container, offset);
+        return next?.nodeType === Node.TEXT_NODE ? /^ +[^ ]/.test(next.data) &&
+            (previous || /^(?:P|LI|H[1-6]|TD|TH)$/.test(next.parentNode.nodeName))
+            : !!this._getObjectAtLineStart(container, offset);
+    }
+
+    /** An object that directly follows the position and a checkbox or line break. */
+    _getObjectAtLineStart(container, offset) {
+        const { previous, next } = this._getLineStart(container, offset);
+        return previous && next?.nodeType === Node.ELEMENT_NODE &&
+            next.matches('[data-mdw-math], [contenteditable="false"]:not(img, [data-exclude-from-markdown])') ? next : null;
+    }
+
+    /** What is around a position with nothing before it on its line, or an empty object. */
+    _getLineStart(container, offset) {
+        const isText = container.nodeType === Node.TEXT_NODE;
+        if (isText && offset > 0) return {};
+        let previous = isText ? container.previousSibling : container.childNodes[offset - 1];
+        let next = isText ? container : container.childNodes[offset];
+        while (previous?.nodeType === Node.TEXT_NODE && previous.data === '') previous = previous.previousSibling;
+        while (next?.nodeType === Node.TEXT_NODE && next.data === '') next = next.nextSibling;
+        return previous && !/^(?:INPUT|BR)$/.test(previous.nodeName) ? {} : { previous, next };
     }
 
     /** Remove the temporary anchor once the browser no longer owns the text. */
@@ -1970,35 +2047,66 @@ export class CursorManager {
     }
 
     /**
-     * An image has its own line in the editor, so the browser does not show a space
-     * that follows it, and deletes that space when text is typed there.
+     * An image has its own line in the editor, so the browser does not show the
+     * spaces beside it, and drops them when the word next to them is edited.
      */
-    rememberSpaceAfterImage(selection = window.getSelection()) {
-        this._spaceAfterImage = null;
-        if (!selection?.rangeCount || !selection.isCollapsed) return;
-        const { startContainer, startOffset } = selection.getRangeAt(0);
-        let text = startContainer;
-        let offset = startOffset;
-        if (text.nodeType !== Node.TEXT_NODE) {
-            text = text.childNodes[startOffset];
-            offset = 0;
-        }
-        if (text?.nodeType !== Node.TEXT_NODE || text.previousSibling?.nodeName !== 'IMG' ||
-            !this.editor.contains(text)) return;
-        const spaces = /^ +/.exec(text.data)?.[0] || '';
-        if (spaces && spaces.length < text.length && offset <= spaces.length) {
-            this._spaceAfterImage = { image: text.previousSibling, spaces };
-        }
+    rememberSpacesBesideImages(selection = window.getSelection()) {
+        const edges = [];
+        this._spacesBesideImages = { edges, isCaret: selection?.isCollapsed };
+        if (!selection?.rangeCount) return;
+        const { startContainer, endContainer } = selection.getRangeAt(0);
+        const blocks = new Set([startContainer, endContainer].map((node) => {
+            const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+            const block = element?.closest('p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote');
+            return block && this.editor.contains(block) ? block : null;
+        }));
+        blocks.forEach((block) => block?.querySelectorAll('img').forEach((image) => {
+            // The spaces beside a linked image are beside its link.
+            let box = image;
+            while (box.parentNode !== block && !box.previousSibling && !box.nextSibling) box = box.parentNode;
+            for (const side of ['previousSibling', 'nextSibling']) {
+                const text = box[side];
+                if (text?.nodeType !== Node.TEXT_NODE) continue;
+                const spaces = (side === 'nextSibling' ? /^ +/ : / +$/).exec(text.data)?.[0];
+                const neighbor = spaces?.length === text.length ? text[side] : null;
+                if (spaces && (spaces.length < text.length || (neighbor && neighbor.nodeName !== 'BR'))) {
+                    edges.push({ box, side, spaces, neighbor, data: text.data });
+                }
+            }
+        }));
     }
 
-    restoreSpaceAfterImage() {
-        const { image, spaces } = this._spaceAfterImage || {};
-        this._spaceAfterImage = null;
-        const text = image?.isConnected ? image.nextSibling : null;
-        if (text?.nodeType !== Node.TEXT_NODE || /^[\s\u00a0]/.test(text.data)) return false;
-        // A caret in the text moves along with it.
-        text.insertData(0, spaces);
-        return true;
+    restoreSpacesBesideImages({ inputType = '', data: input } = {}) {
+        const { edges = [], isCaret } = this._spacesBesideImages || {};
+        const count = (text) => text.replace(/[^ \u00a0]/g, '').length;
+        for (const { box, side, spaces, neighbor, data } of edges) {
+            const text = box.isConnected && this.editor.contains(box) ? box[side] : null;
+            const isAfter = side === 'nextSibling';
+            if (neighbor && text === neighbor) {
+                // Only the spaces were between the image and, for example, bold text.
+                box[isAfter ? 'after' : 'before'](document.createTextNode(spaces));
+            }
+            if (neighbor || text?.nodeType !== Node.TEXT_NODE || !text.data || text.data === data) continue;
+            const run = (isAfter ? /^[ \u00a0]*/ : /[ \u00a0]*$/).exec(text.data)[0];
+            if ((isAfter ? run[0] : run[run.length - 1]) === ' ') continue;
+
+            // Next to other spaces the browser may instead make them visible.
+            const isInput = isCaret && inputType.startsWith('insert') && typeof input === 'string';
+            const isDeletion = isCaret && inputType.startsWith('deleteContent');
+            const isSpaceDeleted = isDeletion && text.data.length - count(text.data) === data.length - count(data);
+            const isKept = (isInput || isDeletion) &&
+                count(text.data) >= count(data) + (isInput ? count(input) : 0) - (isSpaceDeleted ? 1 : 0);
+            const start = isAfter ? 0 : text.length - run.length;
+            if (!isKept && (!run || isInput || isDeletion)) {
+                // A caret in the text moves along with it.
+                text.insertData(isAfter ? 0 : text.length, spaces);
+            } else if (isKept && run.length >= spaces.length) {
+                const typed = '\u00a0'.repeat(run.length - spaces.length);
+                const { anchorNode, anchorOffset } = window.getSelection();
+                text.replaceData(start, run.length, isAfter ? spaces + typed : typed + spaces);
+                if (anchorNode === text) this._placeCollapsedCaret(window.getSelection(), text, anchorOffset);
+            }
+        }
     }
 
     _isCompositionStartAfterMath(container, offset) {
@@ -2016,7 +2124,8 @@ export class CursorManager {
     _isCompositionStartAfterCodeBlock(container, offset) {
         let start = container;
         if (container.nodeType === Node.TEXT_NODE) {
-            if (offset > 0) return false;
+            // Spaces at the start of a block are not shown.
+            if (/[^ \t\n]/.test(container.data.slice(0, offset))) return false;
         } else if (container.childNodes.length > 0) {
             start = container.childNodes[offset];
             if (!start) {
@@ -2029,9 +2138,12 @@ export class CursorManager {
         let previous;
         while ((previous = walker.previousNode())) {
             const pre = previous.parentElement?.closest('pre');
-            if (pre && !this._isInNavigationExcludedElement(previous)) {
+            // An HTML block is read-only as a whole, and only its toolbar is not part of its text.
+            const isInReadOnlyBlock = pre?.getAttribute('contenteditable') === 'false' &&
+                !previous.parentElement.closest('.code-block-toolbar, [data-exclude-from-markdown]');
+            if (pre && (isInReadOnlyBlock || !this._isInNavigationExcludedElement(previous))) {
                 if (previous.data === '') continue;
-                return previous.data.endsWith('\n') && !pre.contains(container);
+                return /\n[ \t]*$/.test(previous.data) && !pre.contains(container);
             }
             if (previous.data.trim() !== '' && !this._isInNavigationExcludedElement(previous)) return false;
         }
@@ -2849,6 +2961,16 @@ export class CursorManager {
         }
 
         if (this._placeCursorAtEnteredImageLine(listItem, direction, selection)) {
+            return true;
+        }
+
+        // A task can have an empty line above other content.
+        const emptyLine = direction === 'down' && Array.from(listItem.children)
+            .find(child => child.hasAttribute('data-mdw-checkbox-placeholder'));
+        if (emptyLine?.nextElementSibling) {
+            const text = emptyLine.previousSibling;
+            if (text?.nodeType === Node.TEXT_NODE) this._placeCollapsedCaret(selection, text, text.length);
+            else this._placeCollapsedCaret(selection, listItem, Array.prototype.indexOf.call(listItem.childNodes, emptyLine));
             return true;
         }
 

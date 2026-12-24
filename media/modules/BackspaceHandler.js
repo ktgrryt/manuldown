@@ -44,7 +44,10 @@ export function createBackspaceHandler(deps) {
         handleEmptyNestedListItemDelete,
         handleFrontMatterRangeDelete,
         handleIndependentListItemDirectDelete,
+        isBelowNestedList,
         handleInlineCodeDelete,
+        joinLineBlocks,
+        joinTextIntoCodeBlock,
         hasCheckbox,
         hasCheckboxAtStart,
         hasDirectTextContent,
@@ -56,9 +59,10 @@ export function createBackspaceHandler(deps) {
         isHRSelected,
         isMac,
         isRangeAtListItemStart,
+        isAfterObject,
         isRangeCoveringEntireEditor,
         isRenderableEditorNode,
-        listItemHasDirectImage,
+        listItemHasDirectObject,
         listManager,
         moveCaretToImageRightEdgeFromFollowingBlockStartForBackspace,
         normalizeListRenderingAfterStructureChange,
@@ -257,7 +261,7 @@ export function createBackspaceHandler(deps) {
                 const firstTextNode = textNodes[0];
 
                 // テキストノードの先頭にカーソルがある場合
-                if (container === firstTextNode && offset === 0) {
+                if (container === firstTextNode && offset === 0 && !isAfterObject(listItem, container)) {
                     isAtStart = true;
                 }
 
@@ -269,7 +273,7 @@ export function createBackspaceHandler(deps) {
                         isAtStart = true;
                     }
                 }
-            } else if (container.nodeType === Node.ELEMENT_NODE && offset === 0) {
+            } else if (container.nodeType === Node.ELEMENT_NODE && offset === 0 && !isAfterObject(listItem, container)) {
                 // テキストノードがなく、要素の先頭にカーソルがある場合
                 isAtStart = true;
             }
@@ -301,9 +305,9 @@ export function createBackspaceHandler(deps) {
                 const parentList = listItem.parentElement;
                 const grandParentItem = parentList ? parentList.parentElement : null;
 
-                const isEmpty = !hasDirectTextContent(listItem) && !listItemHasDirectImage(listItem);
+                const isEmpty = !hasDirectTextContent(listItem) && !listItemHasDirectObject(listItem);
 
-                if (isEmpty && hasNestedListChild(listItem)) {
+                if (isEmpty && hasNestedListChild(listItem) && !isBelowNestedList(listItem, container)) {
                     if (convertEmptyNestedListItemToIndentWrapper(listItem, selection)) {
                         notifyChangeImmediate();
                         return true;
@@ -385,7 +389,8 @@ export function createBackspaceHandler(deps) {
                             }
                             newRange.setStart(editor, 0);
                         } else {
-                            const firstNode = domUtils.getFirstTextNode(p);
+                            // The first text of a table is its edge.
+                            const firstNode = domUtils.getFirstTextNode(p.querySelector('th, td') || p);
                             const firstImage = p.querySelector('img');
                             if (firstImage && (!firstNode ||
                                 (firstImage.compareDocumentPosition(firstNode) & Node.DOCUMENT_POSITION_FOLLOWING))) {
@@ -503,17 +508,17 @@ export function createBackspaceHandler(deps) {
                             trailingBr.getAttribute('data-mdw-soft-break') !== 'true') {
                             trailingBr.remove();
                         }
-                        const joinTarget = domUtils.getBlockquoteEndCaretTarget
-                            ? (() => {
-                                const editableTexts = domUtils.getEditableTextNodes
-                                    ? domUtils.getEditableTextNodes(prevInQuote)
-                                    : domUtils.getTextNodes(prevInQuote);
-                                const lastText = editableTexts[editableTexts.length - 1];
-                                return lastText
-                                    ? { node: lastText, offset: (lastText.textContent || '').length }
-                                    : { node: prevInQuote, offset: prevInQuote.childNodes.length };
-                            })()
-                            : { node: prevInQuote, offset: prevInQuote.childNodes.length };
+                        const editableTexts = domUtils.getEditableTextNodes
+                            ? domUtils.getEditableTextNodes(prevInQuote)
+                            : domUtils.getTextNodes(prevInQuote);
+                        const lastText = editableTexts[editableTexts.length - 1];
+                        const isObjectAtEnd = Array.from(prevInQuote.querySelectorAll('img, [contenteditable="false"]'))
+                            .some(object => !lastText || object.compareDocumentPosition(lastText) & Node.DOCUMENT_POSITION_PRECEDING);
+                        const firstJoined = currentP.firstChild;
+                        const joinTarget = lastText && !isObjectAtEnd
+                            ? { node: lastText, offset: (lastText.textContent || '').length }
+                            : firstJoined?.nodeType === Node.TEXT_NODE ? { node: firstJoined, offset: 0 }
+                                : { node: prevInQuote, offset: prevInQuote.childNodes.length };
                         while (currentP.firstChild) {
                             prevInQuote.appendChild(currentP.firstChild);
                         }
@@ -562,7 +567,13 @@ export function createBackspaceHandler(deps) {
                         !currentP.querySelector('br')) {
                         currentP.appendChild(document.createElement('br'));
                     }
-                    blockquote.parentElement.insertBefore(newP, blockquote);
+                    if (currentChildIndex === 0) {
+                        blockquote.parentElement.insertBefore(newP, blockquote);
+                    } else {
+                        const rest = document.createElement('blockquote');
+                        rest.append(...quoteChildren.slice(currentChildIndex));
+                        blockquote.after(newP, rest);
+                    }
                 } else {
                     while (currentP.firstChild) {
                         newP.appendChild(currentP.firstChild);
@@ -647,6 +658,7 @@ export function createBackspaceHandler(deps) {
                         const isTrailingEmptyListItem = !!(
                             trailingListItem &&
                             !hasDirectTextContent(trailingListItem) &&
+                            !listItemHasDirectObject(trailingListItem) &&
                             !getNestedListContainerForListItem(trailingListItem)
                         );
 
@@ -896,7 +908,11 @@ export function createBackspaceHandler(deps) {
                 }
                 // コードブロックの先頭 - 段落に変換
                 const p = document.createElement('p');
-                p.textContent = codeText;
+                // Its lines stay lines.
+                codeText.replace(/\n$/, '').split('\n').forEach((line, index) => {
+                    if (index > 0) p.appendChild(document.createElement('br'));
+                    if (line) p.appendChild(document.createTextNode(line));
+                });
                 preBlock.replaceWith(p);
 
                 const newRange = document.createRange();
@@ -926,7 +942,7 @@ export function createBackspaceHandler(deps) {
                 child => child.tagName === 'UL' || child.tagName === 'OL'
             );
 
-            if (sublists.length > 0) {
+            if (sublists.length > 0 && !isBelowNestedList(listItem, container)) {
                 const directTextNodes = [];
                 const walker = document.createTreeWalker(listItem, NodeFilter.SHOW_TEXT, null);
                 let node;
@@ -977,6 +993,10 @@ export function createBackspaceHandler(deps) {
             }
         }
 
+        if (tableManager.keepBlockAbove() ||
+            joinTextIntoCodeBlock(selection, range, 'backward') ||
+            joinLineBlocks(selection, range, 'backward')) return true;
+
         // 通常のBackspace
         const deletedText = range.collapsed && container.nodeType === Node.TEXT_NODE ? container : null;
         const deletedParent = deletedText?.parentNode;
@@ -1011,7 +1031,15 @@ export function createBackspaceHandler(deps) {
                 cursorContainer = listItemBeforeDelete;
             }
 
-            const allListItems = editor.querySelectorAll('li');
+            // Only the items at the caret can have changed. Line breaks and empty
+            // items elsewhere belong to the document.
+            const changedListItems = new Set();
+            [listItemBeforeDelete, cursorContainer].forEach((node) => {
+                let item = node?.isConnected ? (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest('li') : null;
+                for (; item && editor.contains(item); item = item.parentElement?.closest('li')) {
+                    changedListItems.add(item);
+                }
+            });
 
             const hasMeaningfulInlineSibling = (node) => {
                 if (!node) return false;
@@ -1037,8 +1065,11 @@ export function createBackspaceHandler(deps) {
                     hasMeaningfulInlineSibling(textNode.nextSibling);
             };
 
-            allListItems.forEach(li => {
+            changedListItems.forEach(li => {
                 const isCheckboxListItem = hasCheckboxAtStart(li);
+                const isListLast = /^(?:UL|OL)$/.test(li.lastElementChild?.tagName);
+                const hasContent = hasDirectTextContent(li) || listItemHasDirectObject(li) ||
+                    (li.lastElementChild && !isListLast && isBelowNestedList(li, li.lastElementChild));
                 // まず、空白のみのテキストノードとBRタグを削除
                 const childNodesToRemove = [];
                 for (let child of li.childNodes) {
@@ -1047,7 +1078,7 @@ export function createBackspaceHandler(deps) {
                             continue;
                         }
                         childNodesToRemove.push(child);
-                    } else if (!isCheckboxListItem && child.nodeType === Node.ELEMENT_NODE && child.tagName === 'BR') {
+                    } else if (!isCheckboxListItem && !hasContent && child.nodeType === Node.ELEMENT_NODE && child.tagName === 'BR') {
                         childNodesToRemove.push(child);
                     }
                 }
@@ -1058,10 +1089,9 @@ export function createBackspaceHandler(deps) {
                 }
 
                 // 直接のテキストコンテンツがあるかチェック（サブリストを除く）
-                const hasDirectTextContentValue = hasDirectTextContent(li);
 
                 // 直接のテキストコンテンツがなく、サブリストのみの場合
-                if (!hasDirectTextContentValue) {
+                if (!hasContent) {
                     const sublists = Array.from(li.children).filter(
                         child => child.tagName === 'UL' || child.tagName === 'OL'
                     );

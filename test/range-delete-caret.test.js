@@ -362,13 +362,13 @@ function createNestedListDeleteFixture(html) {
         },
     };
     const names = [
-        'getDirectTextContent', 'listItemHasDirectImage', 'hasDirectTextContent',
+        'getDirectTextContent', 'listItemHasDirectObject', 'hasDirectTextContent',
         'getNestedListContainerForListItem', 'hasNestedListChild', 'isNodeInsideListItemSublist',
         'getDirectTextNodesForListItem', 'getFirstDirectTextNode', 'getLastDirectTextNode',
         'getLastMeaningfulDirectTextNode', 'getCheckboxInListItemDirectContent', 'hasCheckbox',
         'hasCheckboxAtStart', 'getFirstDirectTextNodeAfterCheckbox',
         'isRangeInListItemDirectContent', 'getDirectNestedListsForListItem',
-        'cloneNestedListSnapshots', 'captureListStructureForDelete',
+        'cloneNestedListSnapshots', 'captureListStructureForDelete', 'isBelowNestedList',
         'mergeNestedListsIntoListItem', 'convertEmptiedListItemToIndentWrapper',
         'pruneEmptyListItemsAfterRangeDelete', 'listHasDirectListItems',
         'cleanupEmptyListContainers', 'placeCollapsedCaret',
