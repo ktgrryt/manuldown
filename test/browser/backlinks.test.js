@@ -423,7 +423,7 @@ test('keyboard workflows support openBacklinks toggle, /backlinks, panel navigat
     await sendBacklinks({ status: 'ok', items: sampleItems, totalLinks: 3 });
     await waitFor("document.activeElement?.matches?.('button.backlinks-card[data-backlink-id=\"backlink-0\"]')");
 
-    // Snippets with mixed CJK and long ASCII tokens fill the full 2nd line instead of truncating prematurely.
+    // Snippets with mixed CJK and long ASCII tokens fill both lines instead of moving the token to the 2nd line and cutting the rest off.
     await sendBacklinks({
         status: 'ok',
         items: [{
@@ -440,7 +440,7 @@ test('keyboard workflows support openBacklinks toggle, /backlinks, panel navigat
         totalLinks: 1,
     });
     await waitFor("document.querySelector('.backlinks-match-snippet')?.textContent.includes('implementation_details')");
-    const line2Length = await evaluate(`(() => {
+    const lines = await evaluate(`(() => {
         const el = document.querySelector('.backlinks-match-snippet');
         const text = el.firstChild;
         const range = document.createRange();
@@ -456,9 +456,10 @@ test('keyboard workflows support openBacklinks toggle, /backlinks, panel navigat
             else { cur += el.textContent[i]; }
         }
         if (cur) lines.push(cur);
-        return lines[1]?.length || 0;
+        return lines;
     })()`);
-    assert.ok(line2Length >= 15, `Expected 2nd line of snippet to fill width instead of truncating early (got length ${line2Length})`);
+    assert.match(lines[0], /最i/, `Expected the long token to start on the 1st line (got ${JSON.stringify(lines)})`);
+    assert.ok(lines[1]?.length >= 15, `Expected 2nd line of snippet to fill width instead of truncating early (got ${JSON.stringify(lines)})`);
 
     // Typing /backlinks directly in the editor removes the slash text and opens/focuses the backlinks panel.
     await key('Escape', 'Escape', 27);
