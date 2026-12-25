@@ -33,6 +33,10 @@ jobs:
       - name: Lint, type-check, build, and test
         run: npm run verify
 
+      # Catches packaging errors, such as @types/vscode newer than engines.vscode.
+      - name: Package VSIX
+        run: npm run package:vsix -- --out manuldown.vsix
+
   # Blocks only vulnerabilities introduced by the pull request. Requires the
   # repository's dependency graph to be enabled.
   dependency-review:

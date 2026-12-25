@@ -20,6 +20,9 @@ updates:
       # @typescript-eslint currently requires peer typescript < 6.1.0
       - dependency-name: "typescript"
         versions: [">=6.1.0"]
+      # vsce refuses to package when @types/vscode is newer than engines.vscode.
+      # Update both together by hand.
+      - dependency-name: "@types/vscode"
     groups:
       npm-dependencies:
         patterns:
