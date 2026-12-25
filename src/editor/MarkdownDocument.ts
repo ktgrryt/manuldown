@@ -579,6 +579,17 @@ export class MarkdownDocument {
                         ],
                     },
                 });
+                // To find the end of an item, Marked looks behind the list and quote marks
+                // that start a line. Let it look behind the marker, too: a line that is not
+                // indented continues text, but not a heading, a rule, or HTML.
+                const rules = (lexer as any).tokenizer.rules;
+                rules.other = { ...rules.other };
+                const itemMarker = `^${listIndentMarkerPrefix}\\d+M[0-9a-f]{2}END `;
+                const { nestedBlockMarker, nestedContainerMarkers } = rules.other;
+                rules.other.nestedBlockMarker = new RegExp(`${itemMarker}|${nestedBlockMarker.source}`);
+                rules.other.nestedContainerMarkers = new RegExp(
+                    `^(?:${itemMarker.slice(1)}|${nestedContainerMarkers.source.replace(/^\^/, '')})+`
+                );
                 if (this.footnoteContext) {
                     Object.assign(lexer.tokens.links, this.footnoteContext.links);
                 }
