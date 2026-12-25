@@ -12,6 +12,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 - Fix a code block at the start of a list item that is not closed in the file, as in "- ```sh". The next line that is not indented was shown as part of the code, and was written into it when another part of the file was edited.
+- Fix list-like lines directly below an HTML tag that is not closed, or below a closing tag, as in "<div>" followed by "- item". The HTML was turned into a code block when another part of the file was edited.
 - Fix the line below a list item that is only a heading, a rule, or HTML, as in "- # Title". When that line is not indented, it was shown as part of the item, and was indented when another part of the file was edited.
 - Fix text below a list that is indented by two or three spaces. When the text was indented, too, it was treated as part of the list, and the list was rewritten with an extra empty item when another part of the file was edited.
 
