@@ -2,9 +2,6 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches-ignore:
-      - main
 
 permissions:
   contents: read
@@ -14,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  verify:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -30,15 +27,25 @@ jobs:
 
       - run: npm ci
 
-      - name: Audit dependency vulnerabilities
-        run: npm audit --include=dev --audit-level=info
-
-      - run: npm run lint
-
-      - run: npm test
-
       - name: Install Japanese fonts for browser PDF tests
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk && fc-cache -f
 
-      - name: Run browser tests
-        run: npm run test:pdf
+      - name: Lint, type-check, build, and test
+        run: npm run verify
+
+  # Blocks only vulnerabilities introduced by the pull request. Requires the
+  # repository's dependency graph to be enabled.
+  dependency-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: low
+          # The default covers runtime only; check build and test tools as well.
+          fail-on-scopes: runtime, development, unknown

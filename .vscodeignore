@@ -9,6 +9,8 @@ src/**
 test/**
 scripts/**
 .gitignore
+AGENTS.md
+CLAUDE.md
 eslint.config.cjs
 tsconfig.json
 package-lock.json
