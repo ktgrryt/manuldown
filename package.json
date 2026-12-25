@@ -1033,16 +1033,16 @@
     "publish:vsce": "vsce publish --githubBranch main"
   },
   "devDependencies": {
-    "@types/node": "20.x",
+    "@types/node": "26.x",
     "@types/turndown": "^5.0.6",
     "@types/vscode": "^1.85.0",
-    "@typescript-eslint/eslint-plugin": "^8.56.0",
+    "@typescript-eslint/eslint-plugin": "^8.76.0",
     "@typescript-eslint/parser": "^8.56.0",
-    "@vscode/vsce": "4.1.0",
-    "esbuild": "^0.28.1",
-    "eslint": "^10.0.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.17.0",
     "tinyglobby": "file:scripts/toolchain-glob",
-    "typescript": "^5.3.3"
+    "typescript": "^6.0.3"
   },
   "overrides": {
     "katex": "$katex",
@@ -1050,14 +1050,14 @@
     "minimatch@^10.0.0": "^11.0.9"
   },
   "dependencies": {
-    "@mixmark-io/domino": "^2.2.0",
-    "docx": "^9.15.4",
-    "katex": "^0.18.2",
-    "marked": "^18.4.1",
-    "mermaid": "^11.16.0",
+    "@mixmark-io/domino": "^2.3.0",
+    "docx": "^9.17.0",
+    "katex": "^0.19.1",
+    "marked": "^18.4.2",
+    "mermaid": "^13.0.0",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
     "prismjs": "^1.30.0",
-    "turndown": "^7.2.2"
+    "turndown": "^7.2.5"
   }
 }
