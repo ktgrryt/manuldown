@@ -260,7 +260,10 @@ test('PDF browser supports heading-level automatic page breaks and manual breaks
     const rowB = subBreakDoc.blocks.find(block => block.kind === 'tr' && block.label.includes('RowB'));
     assert.ok(secondItem && rowB);
 
-    const initialSub = await generate(subBreakDoc.html);
+    // Item numbers have digits of equal width. Where the font has separate shapes for those (Inter does), Chrome writes the characters
+    // in the PDF as /ActualText, which PDF readers use and pdf.js does not, so the test would not see the numbers.
+    const subBreakHtml = `<style>li::marker { font-variant-numeric: normal; }</style>${subBreakDoc.html}`;
+    const initialSub = await generate(subBreakHtml);
     assert.equal(initialSub.boundaries.length, subBreakDoc.blocks.length, 'Every block and nested list/table target has a printed boundary');
     const tableBoundary = initialSub.boundaries.find(b => b.id === subBreakDoc.blocks.find(block => block.kind === 'table').id);
     const rowBBoundary = initialSub.boundaries.find(b => b.id === rowB.id);
@@ -269,7 +272,7 @@ test('PDF browser supports heading-level automatic page breaks and manual breaks
     assert.ok(Math.abs((rowBBoundary.rect[2] - rowBBoundary.rect[0]) - (tableBoundary.rect[2] - tableBoundary.rect[0])) < 5,
         'Table row break probe spans the full table width');
 
-    const adjustedSub = await generate(subBreakDoc.html, { breaks: [secondItem.id, rowB.id] });
+    const adjustedSub = await generate(subBreakHtml, { breaks: [secondItem.id, rowB.id] });
     const subPages = await readPdf(adjustedSub.bytes);
     assert.equal(subPages.length, 3);
     assert.match(subPages[0].text, /1\.\s*First item/);
