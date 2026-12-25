@@ -18,7 +18,7 @@ Pause, resume, or stop from the panel or Command Palette (one active recording p
 
 - **Offline model**: Downloads the runtime and default **base** model on first use (SHA-256 verified), then runs completely offline. On macOS, processing uses the GPU (Metal) to keep CPU usage minimal, falling back to CPU when no usable GPU is available; Windows and Linux use the CPU.
 - **Model management**: Switch models via `manulDown.transcription.model` (`tiny` 74 MiB, `base` 141 MiB, `small` 465 MiB, `medium` 1.43 GiB). Download or delete cached models from Settings or the Command Palette.
-- **Live updates**: The first words appear after about 2 seconds so you can confirm audio is being captured; after that, the transcript updates roughly every 4 seconds.
+- **Live updates**: The first words appear after about 2 seconds so you can confirm audio is being captured; after that, the transcript updates roughly every 4 seconds. Continuous speech stays grouped into one entry for up to about 30 seconds and starts a new entry after a pause of about 2.5 seconds.
 - **Copy & history**: Select utterances to copy, or view and delete past recordings from **Recording history**.
 - **Auto-save**: Completed transcripts auto-save to `manulDown.transcription.directory` (default: `transcripts/${documentName}/YYYYMMDD-HHmmss.md`, following `manulDown.dateFormat`; toggle via `manulDown.transcription.autoSave`).
 - **Recording reminder**: Shows a confirmation dialog after 120 minutes by default to help prevent leaving recording running (`manulDown.transcription.reminderMinutes`; set to `0` to disable).

@@ -17,7 +17,7 @@ const {
     SessionStore,
     transcriptText,
 } = require('../out/transcription/Sessions');
-const { Recording } = require('../out/transcription/Recording');
+const { Recording, formatSegmentText, joinSegmentText } = require('../out/transcription/Recording');
 const { recognizerArgs } = require('../out/transcription/Processes');
 const { Assets, trustedDownload, writeRuntimeManifest } = require('../out/transcription/Assets');
 
@@ -1214,4 +1214,315 @@ test('whisper-cli is given an output name other than "-" so that it prints the t
     }
     // macOS runs the bundled recognizer, which takes the model path only.
     assert.deepEqual(recognizerArgs('model.bin', 'darwin'), ['model.bin']);
+});
+
+test('joinSegmentText joins CJK without extra spaces and Latin/Korean with spaces', () => {
+    assert.equal(joinSegmentText('今日は', '文字起こしの確認です。'), '今日は文字起こしの確認です。');
+    assert.equal(joinSegmentText('確認します。', '次に進みます。'), '確認します。次に進みます。');
+    assert.equal(joinSegmentText('これは', 'VS Code'), 'これはVS Code');
+    assert.equal(joinSegmentText('VS Code', 'を使います'), 'VS Codeを使います');
+    assert.equal(joinSegmentText('Hello world.', 'Next sentence.'), 'Hello world. Next sentence.');
+    assert.equal(joinSegmentText('Hello', ', world'), 'Hello, world');
+    assert.equal(joinSegmentText('안녕하세요.', '반갑습니다.'), '안녕하세요. 반갑습니다.');
+    assert.equal(joinSegmentText('', '  solo  '), 'solo');
+    assert.equal(joinSegmentText('  keep  ', ''), 'keep');
+});
+
+test('formatSegmentText and joinSegmentText insert readable line breaks at sentences, Whisper pause spaces, and acoustic pauses', async () => {
+    // Breaks Japanese sentences while pairing very short fragments instead of creating tiny orphan lines.
+    assert.equal(
+        formatSegmentText('あ、やつがこのまま進めば、人類は絶滅するのか。これまだ答え出てませんよね。あ、なのまま。僕がその答えを、いいいきましょう!なのまま、あかりの話してるこの人。絶滅する。忘るんだ。'),
+        [
+            'あ、やつがこのまま進めば、人類は絶滅するのか。',
+            'これまだ答え出てませんよね。',
+            'あ、なのまま。僕がその答えを、いいいきましょう!',
+            'なのまま、あかりの話してるこの人。',
+            '絶滅する。忘るんだ。',
+        ].join('\n')
+    );
+
+    // Breaks Whisper internal Japanese pause spaces once the line is long enough, without touching decimals or abbreviations.
+    assert.equal(
+        formatSegmentText('ということで今日はこちらの本 上位のAIを使えば人類は絶滅する こちら紹介させてください'),
+        'ということで今日はこちらの本 上位のAIを使えば人類は絶滅する\nこちら紹介させてください'
+    );
+    assert.equal(
+        formatSegmentText('Dr. Smith checked version 2.7.0 today. Then he published the release.'),
+        'Dr. Smith checked version 2.7.0 today.\nThen he published the release.'
+    );
+    assert.equal(
+        formatSegmentText('「すごいですね！」と彼は言いました。次の話に移ります。'),
+        '「すごいですね！」と彼は言いました。\n次の話に移ります。'
+    );
+
+    // Acoustic pause (>= 500ms) between sub-windows joins with a newline when the line has enough text,
+    // while forced cuts without a pause stay inline.
+    assert.equal(
+        joinSegmentText('こちら紹介させてください', 'さっきのあれは?いやイーキロートコーです', { breakLine: true }),
+        'こちら紹介させてください\nさっきのあれは?\nいやイーキロートコーです'
+    );
+    assert.equal(
+        joinSegmentText('連続して話している途中で', 'そのまま続く文章です', { breakLine: false }),
+        '連続して話している途中でそのまま続く文章です'
+    );
+
+    // Recording emits newline between sub-windows separated by a 600ms pause inside the same 30s segment,
+    // and multi-line utterances round-trip losslessly through workspace transcript Markdown.
+    const silence = ms => Buffer.alloc(ms * 32);
+    const session = draft('file:///multiline.md');
+    let feed;
+    const phrases = ['こちら紹介させてください', 'こちら紹介させてください', 'さっきのあれは?いやイーキロートコーです'];
+    let idx = 0;
+    const recorder = new Recording(
+        session,
+        { async decode() { return phrases[Math.min(idx++, phrases.length - 1)]; }, dispose() {} },
+        send => { feed = send; return { async stop() {}, dispose() {} }; },
+        async () => {},
+        () => {}
+    );
+    recorder.resume();
+    feed(Buffer.concat([tone(4000), silence(600), tone(1400)]));
+    await settle();
+    await settle();
+    await recorder.stop();
+    assert.equal(session.entries.length, 1);
+    assert.equal(
+        session.entries[0].text,
+        'こちら紹介させてください\nさっきのあれは?\nいやイーキロートコーです'
+    );
+    const record = formatTranscriptRecord(session, 'multiline.md');
+    const reparsed = parseTranscriptRecord(record, '/tmp/multiline.md');
+    assert.equal(reparsed.entries.length, 1);
+    assert.equal(reparsed.entries[0].text, session.entries[0].text);
+});
+
+test('Recording keeps 4-second live updates while grouping short pauses into ~30s segments and splitting on 2.5s silence', async () => {
+    const silence = ms => Buffer.alloc(ms * 32);
+    const session = draft('file:///segments.md');
+    let feed;
+    let calls = 0;
+    const decodeTimes = [];
+    const recorder = new Recording(
+        session,
+        {
+            async decode(pcm) {
+                calls++;
+                decodeTimes.push(pcm.length / 32);
+                return `発話${calls}`;
+            },
+            dispose() {},
+        },
+        send => { feed = send; return { async stop() {}, dispose() {} }; },
+        async () => {},
+        () => {}
+    );
+    recorder.resume();
+
+    // 0-2s: quick first update -> 1 partial entry at [0:00].
+    feed(tone(2000));
+    await settle();
+    assert.equal(calls, 1);
+    assert.equal(session.entries.length, 1);
+    assert.equal(session.entries[0].startMs, 0);
+    assert.equal(session.entries[0].final, false);
+
+    // 2-6s: includes a 0.6s breath pause at 4.0-4.6s -> commits decode chunk, still same [0:00] segment.
+    feed(Buffer.concat([tone(2000), silence(600), tone(1400)]));
+    await settle();
+    await settle();
+    assert.equal(session.entries.length, 1, 'short 0.6s pause must not split the transcript segment');
+    assert.equal(session.entries[0].startMs, 0);
+    assert.equal(session.entries[0].final, false);
+    assert.match(session.entries[0].text, /^発話2発話3$/);
+
+    // 6-10s: includes a 1.5s pause (< 2.5s) -> still same [0:00] segment, updated at the 4s tick.
+    const callsBefore = calls;
+    feed(Buffer.concat([tone(1500), silence(1500), tone(1000)]));
+    await settle();
+    await settle();
+    assert.ok(calls > callsBefore, 'live transcription still runs at the 4-second update');
+    assert.equal(session.entries.length, 1, '1.5s pause (< 2.5s) stays in the same segment');
+    assert.equal(session.entries[0].startMs, 0);
+    assert.equal(session.entries[0].final, false);
+
+    // 10-14s: 1s speech then 3.0s silence (>= 2.5s) -> finalizes [0:00] segment cleanly.
+    feed(Buffer.concat([tone(1000), silence(3000)]));
+    await settle();
+    await settle();
+    assert.equal(session.entries.length, 1);
+    assert.equal(session.entries[0].final, true, '3.0s silence finalizes the open segment');
+
+    // 14-18s: new speech after the long silence starts a brand-new segment at [0:14].
+    feed(tone(4000));
+    await settle();
+    assert.equal(session.entries.length, 2);
+    assert.equal(session.entries[1].startMs, 14000);
+    assert.equal(session.entries[1].final, false);
+
+    await recorder.stop();
+    assert.equal(session.entries.length, 2);
+    assert.ok(session.entries.every(e => e.final));
+});
+
+test('Recording finalizes an open segment when pure silence follows across updates and caps continuous speech around 30s', async () => {
+    const silence = ms => Buffer.alloc(ms * 32);
+    const session = draft('file:///long.md');
+    let feed;
+    let seq = 0;
+    const recorder = new Recording(
+        session,
+        { async decode() { return `Part${++seq}`; }, dispose() {} },
+        send => { feed = send; return { async stop() {}, dispose() {} }; },
+        async () => {},
+        () => {}
+    );
+    recorder.resume();
+
+    // Speak 0-5s, then 1s silence (5-6s) -> committed decode chunk, segment stays open.
+    feed(Buffer.concat([tone(5000), silence(1000)]));
+    await settle();
+    await settle();
+    assert.equal(session.entries.length, 1);
+    assert.equal(session.entries[0].final, false);
+
+    // Follow with 4s pure silence (6-10s) -> total silence 5s >= 2.5s -> finalizes without needing another utterance.
+    feed(silence(4000));
+    await settle();
+    await settle();
+    assert.equal(session.entries.length, 1);
+    assert.equal(session.entries[0].final, true);
+
+    // Now speak with short 0.6s breaths every 5s for 36s (10s..46s):
+    // must stay one segment up to ~30s, then finalize and start a new segment.
+    for (let i = 0; i < 6; i++) {
+        feed(Buffer.concat([tone(5400), silence(600)]));
+        await settle();
+        await settle();
+    }
+    assert.equal(session.entries.length, 3, '36s of speech after 10s should cap the ~30s segment and start a third entry');
+    assert.equal(session.entries[1].startMs, 10000);
+    assert.equal(session.entries[1].final, true);
+    assert.ok(session.entries[1].endMs - session.entries[1].startMs >= 30000);
+    assert.ok(session.entries[1].endMs - session.entries[1].startMs <= 36000);
+    assert.equal(session.entries[2].startMs, session.entries[1].endMs);
+
+    await recorder.stop();
+    assert.ok(session.entries.every(e => e.final));
+});
+
+test('Recording handles room hum vs quiet whisper and keeps dual-source segments independent', async () => {
+    const hum = ms => {
+        const samples = Buffer.alloc(ms * 32);
+        // rms ~50: above digital silence (> 30) but below active speech threshold (< 105)
+        for (let i = 0; i < samples.length; i += 2) samples.writeInt16LE(Math.round(70 * Math.sin(i * 0.13)), i);
+        return samples;
+    };
+    const silence = ms => Buffer.alloc(ms * 32);
+    const session = draft('file:///hum.md');
+    let feed;
+    const recorder = new Recording(
+        session,
+        {
+            async decode(pcm) {
+                // Return text only for louder tone samples, empty for hum.
+                let peak = 0;
+                for (let i = 0; i < pcm.length; i += 2) peak = Math.max(peak, Math.abs(pcm.readInt16LE(i)));
+                return peak > 200 ? 'Hello' : '';
+            },
+            dispose() {},
+        },
+        send => { feed = send; return { async stop() {}, dispose() {} }; },
+        async () => {},
+        () => {}
+    );
+    recorder.resume();
+    // 0-5s speech, 5-6s silence, 6-10s room hum -> hum decodes to "" and still finalizes the segment without erasing "Hello".
+    feed(Buffer.concat([tone(5000), silence(1000)]));
+    await settle();
+    await settle();
+    assert.equal(session.entries[0].text, 'Hello');
+    assert.equal(session.entries[0].final, false);
+    feed(hum(4000));
+    await settle();
+    await settle();
+    assert.equal(session.entries.length, 1);
+    assert.equal(session.entries[0].text, 'Hello');
+    assert.equal(session.entries[0].final, true);
+    await recorder.stop();
+
+    // Quiet whisper (30 < rms < 105) that decodes to real words still continues the same segment.
+    const whisperSession = draft('file:///whisper.md');
+    let feedWhisper;
+    let whisperCalls = 0;
+    const whisperRecorder = new Recording(
+        whisperSession,
+        { async decode() { return `whisper${++whisperCalls}`; }, dispose() {} },
+        send => { feedWhisper = send; return { async stop() {}, dispose() {} }; },
+        async () => {},
+        () => {}
+    );
+    whisperRecorder.resume();
+    feedWhisper(hum(2000));
+    await settle();
+    feedWhisper(hum(4000));
+    await settle();
+    await settle();
+    assert.equal(whisperSession.entries.length, 1);
+    assert.equal(whisperSession.entries[0].final, false);
+    await whisperRecorder.stop();
+    assert.equal(whisperSession.entries.length, 1);
+    assert.equal(whisperSession.entries[0].final, true);
+
+    // Dual-source ('both') keeps each input's segment grouping independent (brief system backchannel does not split mic).
+    const stereo = (mic, system) => {
+        const frames = Buffer.alloc(mic.length * 2);
+        for (let i = 0; i < mic.length; i += 2) {
+            frames.writeInt16LE(mic.readInt16LE(i), i * 2);
+            frames.writeInt16LE(system.readInt16LE(i), i * 2 + 2);
+        }
+        return frames;
+    };
+    const bothSession = { ...draft('file:///both-segments.md'), source: 'both' };
+    let feedBoth;
+    let bothCalls = 0;
+    const bothRecorder = new Recording(
+        bothSession,
+        { async decode() { return `S${++bothCalls}`; }, dispose() {} },
+        send => { feedBoth = send; return { async stop() {}, dispose() {} }; },
+        async () => {},
+        () => {}
+    );
+    bothRecorder.resume();
+    // 0-6s: mic speaks with a 0.6s breath, system says a short backchannel at 2-3s then stays silent (>= 2.5s).
+    feedBoth(stereo(
+        Buffer.concat([tone(4000), silence(600), tone(1400)]),
+        Buffer.concat([silence(2000), tone(1000), silence(3000)])
+    ));
+    await settle();
+    await settle();
+    // 6-10s: mic continues speaking, system stays silent.
+    feedBoth(stereo(tone(4000), silence(4000)));
+    await settle();
+    await settle();
+    const micEntries = bothSession.entries.filter(e => e.source === 'mic');
+    const systemEntries = bothSession.entries.filter(e => e.source === 'system');
+    assert.equal(micEntries.length, 1, 'mic stays in one segment across system backchannel');
+    assert.equal(micEntries[0].final, false);
+    assert.equal(systemEntries.length, 1);
+    assert.equal(systemEntries[0].final, true, 'system backchannel finalizes after 3s silence');
+    await bothRecorder.stop();
+
+    // AudioWindows never straddles a >= 2.5s silence even when a later short pause appears in the same 4s update.
+    const jobs = [];
+    const stream = new AudioWindows(job => jobs.push(job));
+    // 0-1.6s speech, 1.6-2.0s quiet (0.4s < 0.5s so not cut at t=2s)
+    stream.push(Buffer.concat([tone(1600), silence(400)]));
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].final, false);
+    // 2.0-4.2s quiet (total 2.6s >= 2.5s!), 4.2-5.0s speech, 5.0-5.6s quiet (0.6s), 5.6-6.0s speech
+    stream.push(Buffer.concat([silence(2200), tone(800), silence(600), tone(400)]));
+    const finals = jobs.filter(j => j.final);
+    assert.equal(finals.length, 2, 'must split at the 2.6s silence separately from the later 0.6s pause');
+    assert.deepEqual(finals.map(j => [j.startMs, j.endMs]), [[0, 4200], [4200, 5600]]);
+    assert.equal(finals[0].speechEndMs, 1600);
 });

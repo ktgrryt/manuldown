@@ -1,13 +1,26 @@
 export const sampleRate = 16000;
 const frameBytes = 640; // 20 ms, signed 16-bit mono
+const frameMs = 20;
 const step = 200; // 4 seconds between updates
 // The first update after the input starts (or starts again after a pause) comes
 // sooner, so that someone who has just pressed record sees words appear and
 // knows it is really listening. The updates after it are `step` apart.
 const firstStep = 100; // 2 seconds
+const quietRms = 105; // ~-50 dBFS
+const windowCutQuietFrames = 25; // 500 ms quiet pause commits a decode window cleanly
+export const SEGMENT_SILENCE_MS = 2500; // 2.5 s quiet pause starts a new transcript segment
+export const SEGMENT_MAX_MS = 30000; // ~30 s max duration per transcript segment
+const segmentSilenceFrames = SEGMENT_SILENCE_MS / frameMs;
 const minLevelDb = -52; // just below the quiet-frame threshold (rms ~105 -> -50 dBFS)
 const maxLevelDb = -8; // loud speaking voice fills the meter
-export interface AudioWindow { startMs: number; endMs: number; final: boolean; pcm: Buffer; }
+export interface AudioWindow {
+    startMs: number;
+    endMs: number;
+    final: boolean;
+    pcm: Buffer;
+    speechStartMs?: number;
+    speechEndMs?: number;
+}
 
 export function normalizeAudioLevel(rms: number): number {
     if (!Number.isFinite(rms) || rms <= 0) { return 0; }
@@ -28,7 +41,10 @@ export class AudioWindows {
     private bytes = 0;
     private recentRms = 0;
     private hasRecentFrame = false;
-    constructor(private emit: (window: AudioWindow) => void) {}
+    constructor(
+        private emit: (window: AudioWindow) => void,
+        private onSilence?: (endMs: number) => void
+    ) {}
     get elapsedMs() { return Math.floor(this.bytes * 500 / sampleRate); }
     takeLevel(): number | undefined {
         if (!this.hasRecentFrame) { return undefined; }
@@ -57,11 +73,27 @@ export class AudioWindows {
         if (rms > this.recentRms) { this.recentRms = rms; }
     }
     private update() {
+        // Never let a single decode window straddle a long segment-breaking silence.
+        while (this.frames.length >= segmentSilenceFrames) {
+            let quiet = 0;
+            let longCut = 0;
+            for (let i = 0; i < this.energy.length; i++) {
+                if (this.energy[i] < quietRms) {
+                    quiet++;
+                    if (quiet >= segmentSilenceFrames) { longCut = i + 1; }
+                } else {
+                    if (longCut >= 50) { break; }
+                    quiet = 0;
+                }
+            }
+            if (longCut < 50) { break; }
+            this.output(longCut, true);
+        }
         let quiet = 0;
         let cut = 0;
         for (let i = 0; i < this.energy.length; i++) {
-            quiet = this.energy[i] < 105 ? quiet + 1 : 0;
-            if (quiet >= 15) { cut = i + 1; }
+            quiet = this.energy[i] < quietRms ? quiet + 1 : 0;
+            if (quiet >= windowCutQuietFrames) { cut = i + 1; }
         }
         if (cut < 50 && this.frames.length >= 3 * step) {
             // Limit latency/memory during uninterrupted dictation.
@@ -77,9 +109,27 @@ export class AudioWindows {
     }
     private output(count: number, final: boolean) {
         const pcm = Buffer.concat(this.frames.slice(0, count));
+        const sliceEnergy = this.energy.slice(0, count);
+        const startMs = this.startSample / 16;
         const end = this.startSample + pcm.length / 2;
-        if (this.energy.slice(0, count).some(rms => rms > 30)) {
-            this.emit({ startMs: this.startSample / 16, endMs: end / 16, pcm, final });
+        const endMs = end / 16;
+        if (sliceEnergy.some(rms => rms > 30)) {
+            let firstActive = -1;
+            let lastActive = -1;
+            for (let i = 0; i < sliceEnergy.length; i++) {
+                if (sliceEnergy[i] >= quietRms) {
+                    if (firstActive === -1) { firstActive = i; }
+                    lastActive = i;
+                }
+            }
+            const window: AudioWindow = { startMs, endMs, pcm, final };
+            if (firstActive !== -1) {
+                window.speechStartMs = startMs + firstActive * frameMs;
+                window.speechEndMs = Math.min(endMs, startMs + (lastActive + 1) * frameMs);
+            }
+            this.emit(window);
+        } else if (final) {
+            this.onSilence?.(endMs);
         }
         if (final) {
             this.startSample = end;

@@ -3255,7 +3255,7 @@ body.toc-resizing #toc-resizer::before {
     font-size: 11px;
 }
 
-.transcript-text { overflow-wrap: anywhere; line-height: 1.6; }
+.transcript-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
 .transcript-entry.partial .transcript-text { color: var(--md-ui-muted); }
 
 #transcript-selection {
