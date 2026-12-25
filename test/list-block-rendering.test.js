@@ -173,3 +173,34 @@ test('a line that is not indented still continues the text of an item', () => {
         assert.match(render(`${start}\nafter\n`), /<br[^>]*>after/, start);
     }
 });
+
+test('a link definition that starts an item is kept, and links can use it', () => {
+    const { render, save } = require('./helpers/markdown-conversion');
+    for (const definition of ['- [x]: /a', '1. [x]: /a', '- [x]: </a> "title"', '- [x]:\n  /a', '- [x]: /a\n  "title"', '- [x]: /a\n  text', '- [x]: /a\n\n  text',
+        '- [x]: /a\n  [y]: /b', '- [x]: /a\n  [y]: /b\n  text', '- [x]: /a\n  [y]: /b\n\n  text', '10. [x]: /a\n    [y]: /b\n    text', '- [x]: /a\n\n  [y]: /b\n\n  text', '- [x]: /a\n- b', '- b\n- [x]: /a', '- b\n  - [x]: /a', '  - [x]: /a', '- [x]: /a\n  - b', '> - [x]: /a', '-\t[x]: /a']) {
+        const file = `${definition}\n\nsee [x] more\n`;
+        const html = render(file);
+        assert.match(html, /<li[^>]*><pre[^>]*data-mdw-opaque-kind="reference-definition"/, file);
+        assert.match(html, /see <a href="\/a"/, file);
+        if (definition.includes('[y]')) {
+            assert.equal(html.match(/\[y\]: \/b/g)?.length, 1, `${file}\n${html}`);
+        }
+        assert.doesNotMatch(html, /MDW_/);
+        assert.equal(save(html, file), file);
+        assert.equal(save(html.replace(' more<', ' more!<'), file), file.replace('more', 'more!'));
+        if (definition.includes('text')) {
+            assert.equal(save(html.replace(/text(?=\s*<)/, 'text!'), file), file.replace('text', 'text!'));
+        }
+    }
+});
+
+test('text that only looks like a link definition stays text in an item', () => {
+    const { render, save } = require('./helpers/markdown-conversion');
+    for (const text of ['- [x]: a b c', '- [x] : /a', '- [ ] [x]: /a', '- a\n  [x]: /a', 'a\n2) [x]: /a', '- `[x]: /a`', '- \\[x]: /a', '- [^1]: a']) {
+        const file = `${text}\n\nmore\n`;
+        const html = render(file);
+        assert.doesNotMatch(html, /reference-definition/, file);
+        assert.equal(save(html.replace('>more<', '>more!<'), file), file.replace('more', 'more!'));
+    }
+    assert.match(render('- [x]:\n  ```\n  a\n  ```\n'), /\[x\]:<pre><code>a\n<\/code>/);
+});

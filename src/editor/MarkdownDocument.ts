@@ -279,6 +279,9 @@ marked.use({
                     const checkedAttr = token.checked ? 'checked="" ' : '';
                     return `<input ${checkedAttr}type="checkbox"> ${String(token.marker ?? '')}`;
                 }
+                if (typeof token.definitions === 'string') {
+                    return token.marker + renderOpaqueSource(token.definitions, 'reference-definition', true);
+                }
                 return token.raw;
             }
         },
@@ -520,6 +523,7 @@ export class MarkdownDocument {
             const escapedPlaceholderMarkdown = this.escapePlaceholderAngleBrackets(
                 codeTabProtection.markdown
             );
+            const listItemMarker = new RegExp(`^${listIndentMarkerPrefix}\\d+M[0-9a-f]{2}END `);
             const listBlockMarker = new RegExp(
                 `^(?:\\[([ xX])\\][ \\t]+)?(${listIndentMarkerPrefix}\\d+M[0-9a-f]{2}END )` +
                 '(?= {0,3}(?:>|#{1,6}(?:[ \\t]|$)|`{3,}|~{3,}|<!--\\s*manuldown:table\\b|' +
@@ -550,7 +554,7 @@ export class MarkdownDocument {
                     listIndentMarkerPrefix,
                     itemsWithSecondLine
                 );
-                const lexer = new marked.Lexer({
+                const lexer: InstanceType<typeof marked.Lexer> = new marked.Lexer({
                     ...marked.defaults,
                     extensions: {
                         ...marked.defaults.extensions!,
@@ -559,6 +563,16 @@ export class MarkdownDocument {
                                 // As text, it could only be followed by a list that begins with 1.
                                 if (source.startsWith(`${listIndentWrapperMarker}\n`)) {
                                     return { type: 'listSourceIndent', raw: `${listIndentWrapperMarker}\n` };
+                                }
+                                const itemMarker = source.match(listItemMarker)?.[0];
+                                const definitions = itemMarker ? this.readReferenceDefinitions(
+                                    lexer, source.slice(itemMarker.length), opaqueBlockProtection.referenceMarkers
+                                ) : null;
+                                if (definitions) {
+                                    return {
+                                        type: 'listSourceIndent', raw: itemMarker + definitions.raw,
+                                        marker: itemMarker, definitions: definitions.source,
+                                    };
                                 }
                                 const match = source.match(listBlockMarker) ||
                                     (itemsWithSecondLine.has(source.split('\n', 1)[0].trimEnd()) ? source.match(listTableMarker) : null);
@@ -859,6 +873,35 @@ export class MarkdownDocument {
         const fencedLines = getFencedCodeLines(markdown);
         const fencedMask = fencedLines.map((entry) => Boolean(entry && entry.kind !== 'open'));
         return detectSharedListIndentSize(markdown, fencedMask);
+    }
+
+    /**
+     * The link definitions at the start of an item. Behind the item's marker, Marked would
+     * read the first one as text, and links could not use it. `raw` includes the marker
+     * that shows the later ones when they do not follow another definition.
+     */
+    private readReferenceDefinitions(
+        lexer: InstanceType<typeof marked.Lexer>, text: string, referenceMarkers: string[]
+    ): { raw: string; source: string } | null {
+        let source = '';
+        for (;;) {
+            const separator = source ? '\n' : '';
+            const rest = text.slice(source.length);
+            const definition = rest.startsWith(separator)
+                ? (lexer as any).tokenizer.def(rest.slice(separator.length)) as Tokens.Def | undefined : undefined;
+            // "[^1]: text" is a footnote, and a code fence is not the target of a link.
+            if (!definition || definition.tag.startsWith('^') || /\n[ \t]*(?:`{3}|~{3})/.test(definition.raw.trimEnd())) {
+                break;
+            }
+            const { tag, href, title } = definition;
+            lexer.tokens.links[tag] ??= { href, title: title ?? null };
+            source += separator + definition.raw.trimEnd();
+        }
+        if (!source) {
+            return null;
+        }
+        const marker = referenceMarkers.find(value => text.startsWith(`\n${value}`, source.length));
+        return { raw: source + (marker ? `\n${marker}` : ''), source };
     }
 
     private annotateListItemSourceIndents(
@@ -1346,6 +1389,7 @@ export class MarkdownDocument {
     private protectNonRenderedMarkdown(markdown: string): {
         markdown: string;
         sources: string[];
+        referenceMarkers: string[];
         restore: (html: string) => string;
     } {
         const protectedBlocks: Array<{ marker: string; source: string; kind: string }> = [];
@@ -1661,6 +1705,7 @@ export class MarkdownDocument {
         return {
             markdown: protectedMarkdown,
             sources: protectedBlocks.map(block => block.source),
+            referenceMarkers: protectedBlocks.filter(block => block.kind === 'reference-definition').map(block => block.marker),
             restore: (html: string): string => {
                 let restoredHtml = html;
                 for (const block of protectedBlocks) {
