@@ -12,6 +12,14 @@ import { matchTableHeaderCommentPrefix, renderConfiguredTableHtml, TableHeaderCo
 import { detectListIndentSize as detectSharedListIndentSize } from './MarkdownListIndent';
 import { getFencedCodeLines, getVisualIndentWidth, stripBlockquotePrefix } from './FencedCode';
 
+/** The width of `text` after `before` on its line, with a tab stop every four columns. */
+function widthAfter(before: string, text: string): number {
+    const columnAfter = (value: string, start: number): number =>
+        Array.from(value).reduce((column, char) => column + (char === '\t' ? 4 - column % 4 : 1), start);
+    const start = columnAfter(before, 0);
+    return columnAfter(text, start) - start;
+}
+
 function escapeOpaqueSourceForHtml(value: string): string {
     return value
         .replace(/&/g, '&amp;')
@@ -523,6 +531,7 @@ export class MarkdownDocument {
                 `^${listIndentMarkerPrefix}\\d+M[0-9a-f]{2}END ` +
                 '(?=[^\\n]*\\n {0,3}(?=[^\\n]*[|:])\\|?[ \\t]*:?-+:?[ \\t]*(?:\\|[ \\t]*:?-+:?[ \\t]*)*\\|?[ \\t]*(?:\\n|$))'
             );
+            const listFenceMarker = `(${listIndentMarkerPrefix}\\d+M[0-9a-f]{2})F(\\d+)END`;
             const parse = (keepInListItems: boolean): string => {
                 const blockquoteBlankPreservedMarkdown = this.preserveEmptyBlockquoteLines(
                     escapedPlaceholderMarkdown,
@@ -570,13 +579,32 @@ export class MarkdownDocument {
                         ],
                     },
                 });
+                // To find the end of an item, Marked looks behind the list and quote marks
+                // that start a line. Let it look behind the marker, too: a line that is not
+                // indented continues text, but not a heading, a rule, or HTML.
+                const rules = (lexer as any).tokenizer.rules;
+                rules.other = { ...rules.other };
+                const itemMarker = `^${listIndentMarkerPrefix}\\d+M[0-9a-f]{2}END `;
+                const { nestedBlockMarker, nestedContainerMarkers } = rules.other;
+                rules.other.nestedBlockMarker = new RegExp(`${itemMarker}|${nestedBlockMarker.source}`);
+                rules.other.nestedContainerMarkers = new RegExp(
+                    `^(?:${itemMarker.slice(1)}|${nestedContainerMarkers.source.replace(/^\^/, '')})+`
+                );
                 if (this.footnoteContext) {
                     Object.assign(lexer.tokens.links, this.footnoteContext.links);
                 }
                 const tokens = lexer.lex(sourceIndentAnnotatedMarkdown);
                 this.referenceLinks = tokens.links;
                 markSingleLineBreaks(tokens);
-                let html = marked.parser(tokens);
+                let html = marked.parser(tokens)
+                    // Move the marker of an item from the language of its code to the front.
+                    .replace(
+                        new RegExp(`<pre><code class="language-${listFenceMarker}([^"]*)">`, 'g'),
+                        (_match, marker, _spaces, language) =>
+                            `${marker}END <pre><code${language ? ` class="language-${language}"` : ''}>`
+                    )
+                    // The line was not a fence, for example in "Body\n2) ```".
+                    .replace(new RegExp(listFenceMarker, 'g'), (_match, _marker, spaces) => ' '.repeat(Number(spaces)));
                 html = codeTabProtection.restore(html);
                 html = codeInfoProtection.restore(html);
                 html = opaqueBlockProtection.restore(html);
@@ -902,6 +930,8 @@ export class MarkdownDocument {
             ? this.footnoteContext.listIndent : this.detectListIndentSize(markdown)) ?? 2;
         let mathBlockEnd = -1;
         let leadingIndentedCode: { quoteDepth: number; minIndent: number } | null = null;
+        // Closing fences for code of nested items, by the index of the line below the code.
+        const missingFenceEnds = new Map<number, string>();
 
         for (let index = 0; index < segments.length; index++) {
             const segment = segments[index];
@@ -911,6 +941,7 @@ export class MarkdownDocument {
             const lineWithoutEnding = lineEnding
                 ? segment.slice(0, -lineEnding.length)
                 : segment;
+            output.push(missingFenceEnds.get(index) ?? '');
 
             if (leadingIndentedCode) {
                 const quoted = stripBlockquotePrefix(lineWithoutEnding, leadingIndentedCode.quoteDepth);
@@ -1038,13 +1069,36 @@ export class MarkdownDocument {
             // An empty task may end right after its brackets: editors and formatters
             // trim the space that Marked needs there.
             const taskSpacing = taskPrefix.endsWith(']') ? ' ' : '';
-            const markerPrefix = `${blockquotePrefix}${parserIndentText}${marker}${spacing || ' '}${taskPrefix}${taskSpacing}`;
+            // Marked has to see a code fence at the start of the item. Otherwise it takes
+            // the next line that is not indented as a continuation of the item's text.
+            // Only the fence of a task needs the marker in front to be a fence at all.
+            const fence = !taskPrefix && getVisualIndentWidth(spacing) < 5
+                ? rest.match(/^(`{3,}(?=[^`]*$)|~{3,})([ \t]*)(.*)$/) : null;
+            // The lines of the code move with their fence, so it needs the width that a tab
+            // has in the source and not the one that it has after the new indent.
+            const fenceSpacing = fence ? widthAfter(blockquotePrefix + indent + marker, spacing) : 0;
+            const parserSpacing = fence ? ' '.repeat(fenceSpacing) : spacing || ' ';
+            const markerPrefix = `${blockquotePrefix}${parserIndentText}${marker}${parserSpacing}${taskPrefix}${taskSpacing}`;
             // The space keeps the marker from changing how the item's leading
             // inline delimiters parse: "**(note)**" or "_text_" directly after
             // an alphanumeric marker would no longer open emphasis.
             const markerStyle = Buffer.from(marker.slice(-1)).toString('hex');
-            const itemText = `${sourceIndentMarkerPrefix}${sourceIndent}M${markerStyle}END ${rest || '&nbsp;'}`;
+            const itemMarker = `${sourceIndentMarkerPrefix}${sourceIndent}M${markerStyle}`;
+            const itemText = fence
+                ? `${fence[1]}${itemMarker}F${fence[2].length}END${fence[3]}`
+                : `${itemMarker}END ${rest || '&nbsp;'}`;
             output.push(markerPrefix + itemText + lineEnding);
+            // For the items around this one, Marked takes the line below code that is not
+            // closed as a continuation of their text. Only a bullet or "1." is an item
+            // wherever it stands; others may be text of the paragraph above.
+            if (fence && sourceDepth > 0 && (/^(?:[*+-]|1[.)])$/.test(marker) || !segments[index - 1]?.trim())) {
+                const end = this.findMissingFenceEnd(
+                    segments, index, fence[1], blockquotePrefix, widthAfter(blockquotePrefix, indent + marker + spacing)
+                );
+                if (end >= 0) {
+                    missingFenceEnds.set(end, blockquotePrefix + ' '.repeat(markerPrefix.length - blockquotePrefix.length) + fence[1] + lineEnding);
+                }
+            }
             // Below that placeholder, "---" would underline a heading.
             const rule = rest === '' ? segments[index + 1]?.match(/^((?:[ \t]*>[ \t]?)*[ \t]*)(-(?:[ \t]*-){2,})([ \t]*(?:\r?\n)?)$/) : null;
             if (rule) {
@@ -1053,7 +1107,7 @@ export class MarkdownDocument {
             // Five or more spaces after the marker make the content an indented
             // code block that starts one space after the marker.
             const spacingWidth = getVisualIndentWidth(spacing);
-            const contentOffset = marker.length + (spacingWidth >= 5 ? 1 : Math.max(1, spacingWidth));
+            const contentOffset = marker.length + (fence ? fenceSpacing : spacingWidth >= 5 ? 1 : Math.max(1, spacingWidth));
             // So does the content of an item whose first line is empty.
             const sourceContentOffset = rest.trim() === '' && !taskPrefix ? marker.length + 1 : contentOffset;
             const nextLine = stripBlockquotePrefix(segments[index + 1] ?? '', (blockquotePrefix.match(/>/g) ?? []).length);
@@ -1069,7 +1123,7 @@ export class MarkdownDocument {
             const level: ListLevel = {
                 sourceIndent,
                 depth: sourceDepth,
-                sourceContentColumn: sourceIndent + sourceContentOffset,
+                sourceContentColumn: fence ? widthAfter(blockquotePrefix, indent + marker + spacing) : sourceIndent + sourceContentOffset,
                 parserContentColumn: parserIndent + contentOffset,
             };
             stack.push(level);
@@ -1078,6 +1132,30 @@ export class MarkdownDocument {
         }
 
         return output.join('');
+    }
+
+    /**
+     * For the item at index that starts with a code fence: the index of the first line
+     * that is not in the code, if it follows the code directly and nothing closes the
+     * code before it. Otherwise -1. `column` is where the content of the item starts.
+     */
+    private findMissingFenceEnd(
+        segments: string[], index: number, fence: string, blockquotePrefix: string, column: number
+    ): number {
+        const quoteDepth = blockquotePrefix.match(/>/g)?.length ?? 0;
+        const closing = new RegExp(`^[ \\t]*${fence}${fence[0]}*[ \\t]*$`);
+        for (let end = index + 1; end < segments.length; end++) {
+            const line = stripBlockquotePrefix(segments[end].replace(/\r?\n$/, ''), quoteDepth);
+            const isBlank = line.content.trim() === '';
+            const lineColumn = widthAfter(segments[end].slice(0, line.offset), line.content.match(/^[ \t]*/)![0]);
+            if (line.depth < quoteDepth || (!isBlank && lineColumn < column)) {
+                return stripBlockquotePrefix(segments[end - 1], quoteDepth).content.trim() === '' ? -1 : end;
+            }
+            if (closing.test(line.content) && lineColumn < column + 4) {
+                return -1;
+            }
+        }
+        return -1;
     }
 
     /**

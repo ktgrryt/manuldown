@@ -152,3 +152,24 @@ test('a fence-looking indented code line does not protect later ordinary blocks'
     assert.equal(render(saved).querySelector('li pre code').textContent, '```js\necho hello\n```\nchanged\n');
     assert.equal(render(saved).querySelectorAll('blockquote p').length, 3);
 });
+
+test('a line that is not indented below a heading, a rule, or HTML that starts an item is not part of the item', () => {
+    const { render, save } = require('./helpers/markdown-conversion');
+    for (const start of ['- # a', '- ## a ##', '- #', '+ ***', '- * * *', '- ___', '1. # a', '10) ***', '-\t# a', '- x\n- # a', '- x\n  - # a',
+        '  - # a', '- x\n    - ***', '- - # a', '- > # a', '> - # a', '- <!-- a -->', '- <div>', '- <div>a</div>']) {
+        const quote = start.startsWith('>') ? '> ' : '';
+        const file = `${start}\n${quote}after\n\nmore\n`;
+        const html = render(file);
+        assert.match(html, quote ? /<p>after<\/p>\s*<\/blockquote>\s*<p>more<\/p>/ : /<\/[uo]l>\s*<p>after<\/p>\s*<p>more<\/p>\s*$/, `${file}\n${html}`);
+        assert.doesNotMatch(html, /MDW_/);
+        assert.equal(save(html.replace('>more<', '>more!<'), file), file.replace('more', 'more!'));
+        assert.equal(save(html.replace('>after<', '>after!<'), file), file.replace('after', 'after!'));
+    }
+});
+
+test('a line that is not indented still continues the text of an item', () => {
+    const { render } = require('./helpers/markdown-conversion');
+    for (const start of ['- a', '- #a', '- **a**', '- <b>a</b>', '- [ ] a', '- > a', '- x\n  - a', '1. a', '- # a\n  b']) {
+        assert.match(render(`${start}\nafter\n`), /<br[^>]*>after/, start);
+    }
+});
