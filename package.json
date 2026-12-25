@@ -1028,6 +1028,7 @@
     "test:pdf": "npm run compile && node --test test/browser/*.test.js",
     "test:vscode": "npm run compile && node --test test/vscode/*.test.js",
     "lint": "eslint --max-warnings 0 src media",
+    "verify": "npm run lint && npm test && node --test test/browser/*.test.js",
     "package:vsix": "vsce package --githubBranch main",
     "publish:vsce": "vsce publish --githubBranch main"
   },
