@@ -6,6 +6,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+### Changed
+- Update Mermaid from 11 to 13. Some diagrams look different: flowchart nodes are larger with right-angled branches, and mindmaps spread horizontally. Text on custom-colored nodes and in ER diagram rows is easier to read.
+- Update KaTeX to 0.19.
+
 ## [2.7.1] - 2026-12-25
 
 ### Changed
