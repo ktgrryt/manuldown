@@ -6,6 +6,11 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [2.7.1] - 2026-12-25
+
+### Changed
+- Group live transcription into longer segments (up to about 30 seconds, splitting on pauses of 2.5 seconds or longer) while keeping the 4-second live update interval, and insert line breaks at natural sentence and pause boundaries for readability.
+
 ## [2.7.0] - 2026-12-25
 
 ### Security
