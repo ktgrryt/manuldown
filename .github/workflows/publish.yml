@@ -50,8 +50,9 @@ jobs:
       - name: Lint, type-check, build, and test
         run: npm run verify
 
+      # XSS in the Markdown and diagram libraries is often rated moderate.
       - name: Audit runtime dependencies
-        run: npm audit --omit=dev --audit-level=high
+        run: npm audit --omit=dev --audit-level=moderate
 
       - name: Package VSIX
         run: npm run package:vsix -- --out manuldown.vsix
