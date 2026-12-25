@@ -174,6 +174,38 @@ test('a line that is not indented still continues the text of an item', () => {
     }
 });
 
+test('text below an indented list is not part of the list, and the list stays as it is', () => {
+    const { render, save } = require('./helpers/markdown-conversion');
+    const { createWindow } = require('@mixmark-io/domino');
+    const blocks = ['after', 'after\n  b\n\n  c', '# after', '***', '> after', '```\n  after\n  ```', '| after |\n  | --- |', '$$\n  after\n  $$', '<!-- after -->', '![after](a.png)'];
+    for (const [list, indents] of [['  - a', [1, 2, 3]], ['   - a', [2, 3]], ['  1. a', [2, 3]], ['  - a\n  - b', [2]], ['  - a\n    - b', [2]], ['  - # a', [2]],
+        ['  - ```\n    a\n    ```', [2]], ['  - a\n\n    b', [2]], ['  - a\n\n  - b', [2]], ['  - [ ] a', [2]], ['  - <!-- a -->', [2]]]) {
+        for (const indent of indents) {
+            for (const block of blocks) {
+                const file = `${list}\n\n${' '.repeat(indent)}${block}\n\nmore\n`;
+                const html = render(file);
+                assert.doesNotMatch(html, /MDW_/);
+                const main = createWindow(`<main>${html}</main>`).document.querySelector('main');
+                assert.match(main.firstElementChild.nodeName, /^[UO]L$/, file);
+                assert.ok(main.children.length > 2, `${file}\n${html}`);
+                assert.equal(save(html.replace('>more<', '>more!<'), file), file.replace('more', 'more!'));
+            }
+        }
+    }
+});
+
+test('a line directly below an indented list ends it only where it does not continue text', () => {
+    const { render, save } = require('./helpers/markdown-conversion');
+    for (const [list, end] of [['  - # a', 1], ['  - ***', 1], ['  - ```\n    a\n    ```', 1], ['  - ```\n    a', 1], ['  - <!-- a -->', 1], ['  - a', 0], ['  - a\n  - b', 0], ['  - <b>a</b>', 0]]) {
+        for (const indent of ['', ' ', '  ', '   ']) {
+            const file = `${list}\n${indent}after\n\nmore\n`;
+            const html = render(file);
+            assert.match(html, end ? /<\/ul>\s*<p>after<\/p>\s*<p>more<\/p>\s*$/ : /<br[^>]*>after\s*<\/li>/, `${file}\n${html}`);
+            assert.equal(save(html.replace('>more<', '>more!<'), file), file.replace('more', 'more!'));
+        }
+    }
+});
+
 test('a link definition that starts an item is kept, and links can use it', () => {
     const { render, save } = require('./helpers/markdown-conversion');
     for (const definition of ['- [x]: /a', '1. [x]: /a', '- [x]: </a> "title"', '- [x]:\n  /a', '- [x]: /a\n  "title"', '- [x]: /a\n  text', '- [x]: /a\n\n  text',

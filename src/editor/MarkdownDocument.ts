@@ -512,6 +512,7 @@ export class MarkdownDocument {
                 opaqueBlockProtection.markdown,
                 'LIST_INDENT_WRAPPER'
             );
+            const listEndMarker = `<!--${this.createPlaceholderMarker(opaqueBlockProtection.markdown, 'LIST_END')}-->\n`;
             const listIndentMarkerPrefix = this.createPlaceholderMarker(
                 opaqueBlockProtection.markdown,
                 'LIST_INDENT'
@@ -536,7 +537,7 @@ export class MarkdownDocument {
                 '(?=[^\\n]*\\n {0,3}(?=[^\\n]*[|:])\\|?[ \\t]*:?-+:?[ \\t]*(?:\\|[ \\t]*:?-+:?[ \\t]*)*\\|?[ \\t]*(?:\\n|$))'
             );
             const listFenceMarker = `(${listIndentMarkerPrefix}\\d+M[0-9a-f]{2})F(\\d+)END`;
-            const parse = (keepInListItems: boolean): string => {
+            const parse = (keepInListItems: boolean, endLists = true): string => {
                 const blockquoteBlankPreservedMarkdown = this.preserveEmptyBlockquoteLines(
                     escapedPlaceholderMarkdown,
                     blockquoteEmptyLineMarker,
@@ -551,6 +552,7 @@ export class MarkdownDocument {
                 const sourceIndentAnnotatedMarkdown = this.annotateListItemSourceIndents(
                     preprocessedMarkdown,
                     listIndentWrapperMarker,
+                    endLists ? listEndMarker : '',
                     listIndentMarkerPrefix,
                     itemsWithSecondLine
                 );
@@ -563,6 +565,10 @@ export class MarkdownDocument {
                                 // As text, it could only be followed by a list that begins with 1.
                                 if (source.startsWith(`${listIndentWrapperMarker}\n`)) {
                                     return { type: 'listSourceIndent', raw: `${listIndentWrapperMarker}\n` };
+                                }
+                                const listEnd = source.match(/^ {0,3}/)![0] + listEndMarker;
+                                if (source.startsWith(listEnd)) {
+                                    return { type: 'listSourceIndent', raw: listEnd };
                                 }
                                 const itemMarker = source.match(listItemMarker)?.[0];
                                 const definitions = itemMarker ? this.readReferenceDefinitions(
@@ -610,7 +616,12 @@ export class MarkdownDocument {
                 const tokens = lexer.lex(sourceIndentAnnotatedMarkdown);
                 this.referenceLinks = tokens.links;
                 markSingleLineBreaks(tokens);
-                let html = marked.parser(tokens)
+                const parts = marked.parser(tokens).split(listEndMarker);
+                if (endLists && parts.length !== sourceIndentAnnotatedMarkdown.split(listEndMarker).length) {
+                    // A marker became part of the source of another block, such as HTML.
+                    return parse(keepInListItems, false);
+                }
+                let html = parts.join('')
                     // Move the marker of an item from the language of its code to the front.
                     .replace(
                         new RegExp(`<pre><code class="language-${listFenceMarker}([^"]*)">`, 'g'),
@@ -907,6 +918,7 @@ export class MarkdownDocument {
     private annotateListItemSourceIndents(
         markdown: string,
         indentWrapperMarker: string,
+        listEndMarker: string,
         sourceIndentMarkerPrefix: string,
         itemsWithSecondLine: Set<string>
     ): string {
@@ -969,6 +981,41 @@ export class MarkdownDocument {
                 }
             }
         };
+        // The outermost item around which there is a wrapper that is not in the source.
+        let wrappedItem: { level: ListLevel; quoteDepth: number; contentColumn: number } | null = null;
+        // Whether an item that was dropped from the stack above may still be open, because
+        // the line that is not indented only continued its text.
+        let mayBeInDroppedItem = false;
+        // Text left of that item would be in the wrapper, because the wrapper starts further
+        // left than the item. An HTML comment ends every list that it is not indented for.
+        // Text that continues a paragraph stays in the item, and must not be cut from it.
+        const endWrapper = (line: string, index: number): void => {
+            const continuesText = index > 0 && !fencedLines[index] && !fencedLines[index - 1] && !this.endsBlock(segments[index - 1]);
+            mayBeInDroppedItem = continuesText && (mayBeInDroppedItem || !currentItem);
+            if (!wrappedItem || !listEndMarker) {
+                return;
+            }
+            const { quoteDepth, contentColumn, level: { sourceIndent } } = wrappedItem;
+            const content = new RegExp(`^((?:[ \\t]*>[ \\t]?){${quoteDepth}})([ \\t]*)(>?)`).exec(line);
+            const column = content ? widthAfter(content[1], content[2]) : 0;
+            if (content && (column >= contentColumn || content[1].length + content[2].length === line.length)) {
+                return;
+            }
+            // Without the list around it, text that is indented like an item that is itself
+            // indented by four or more spaces would be code.
+            const { sourceContentColumn = 0, parserContentColumn = 0 } = currentItem?.level ?? {};
+            if (Math.min(column, sourceIndent) >= sourceContentColumn + 4) {
+                return;
+            }
+            const startsQuote = content?.[3] === '>' && column < 4;
+            if (content && !startsQuote && continuesText) {
+                return;
+            }
+            if (content) {
+                output.push(content[1] + ' '.repeat(parserContentColumn) + listEndMarker);
+            }
+            wrappedItem = null;
+        };
         const parserNestedIndent = (this.footnoteContext?.listIndent !== undefined
             ? this.footnoteContext.listIndent : this.detectListIndentSize(markdown)) ?? 2;
         let mathBlockEnd = -1;
@@ -1015,6 +1062,7 @@ export class MarkdownDocument {
             const trimmed = lineWithoutEnding.trim();
             if (/^([*-])(?:\s*\1){2,}\s*$/.test(trimmed)) {
                 keepContinuedItems(lineWithoutEnding);
+                endWrapper(lineWithoutEnding, index);
                 output.push(indentWithItem(segment));
                 continue;
             }
@@ -1023,6 +1071,7 @@ export class MarkdownDocument {
             if (!listMatch) {
                 if (trimmed !== '' && !/^<p\b[^>]*\bdata-mdw-blankline=/i.test(trimmed)) {
                     keepContinuedItems(lineWithoutEnding);
+                    endWrapper(lineWithoutEnding, index);
                     output.push(indentWithItem(segment));
                 } else {
                     output.push(segment);
@@ -1169,12 +1218,26 @@ export class MarkdownDocument {
                 sourceContentColumn: fence ? widthAfter(blockquotePrefix, indent + marker + spacing) : sourceIndent + sourceContentOffset,
                 parserContentColumn: parserIndent + contentOffset,
             };
+            if (!wrappedItem || !stack.includes(wrappedItem.level)) {
+                wrappedItem = sourceDepth > parentDepth + 1 && !mayBeInDroppedItem ? {
+                    level,
+                    quoteDepth: blockquotePrefix.match(/>/g)?.length ?? 0,
+                    contentColumn: widthAfter(blockquotePrefix, indent + marker) +
+                        (rest.trim() === '' || spacingWidth >= 5 ? 1 : widthAfter(blockquotePrefix + indent + marker, spacing)),
+                } : null;
+            }
             stack.push(level);
             currentItem = { level, quoteDepth: blockquotePrefix.match(/>/g)?.length ?? 0 };
             activeListStacks.set(stackKey, stack);
         }
 
         return output.join('');
+    }
+
+    /** Whether the line is blank, or a heading, a rule, or an HTML comment, which the next line cannot continue. */
+    private endsBlock(line: string): boolean {
+        const content = line.trimEnd().replace(/^(?:[ \t]*(?:>|([*+-])(?=[ \t]|$)(?!(?:[ \t]*\1){2,}$)|\d{1,9}[.)](?=[ \t]|$)))* {0,3}/, '');
+        return content.trim() === '' || /^#{1,6}(?:[ \t]|$)|^([*_-])(?:[ \t]*\1){2,}$|^<!--.*-->$/.test(content);
     }
 
     /**
