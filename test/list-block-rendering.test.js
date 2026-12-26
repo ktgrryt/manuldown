@@ -287,3 +287,19 @@ test('text below an indented list stays out of it, whatever is above the list', 
         assert.equal(save(render(file).replace('>first<', '>first!<'), file), file.replace('first', 'first!'));
     }
 });
+
+test('the last item of an indented list is an item in a file that does not end with a line break', () => {
+    const { render, save } = require('./helpers/markdown-conversion');
+    const files = [
+        'first\n\n- a\n   - last', 'first\n\n  - last', 'first\n\n  1. last', 'first\n\n- a\n  - b\n\ntext\n\n- c\n    - last', 'first\n\n- a\n        - [ ] last',
+        'first\n\n> - a\n>    - last', 'first\r\n\r\n- a\r\n   - last',
+    ];
+    for (const file of files) {
+        const html = render(file);
+        assert.equal(html.trimEnd(), render(`${file}\n`).trimEnd(), JSON.stringify(file));
+        assert.match(html, /<li data-mdw-source-indent="\d+" data-mdw-list-marker="[-.]">(?:<input type="checkbox"> )?last<\/li>/, JSON.stringify(file));
+        const lines = file.replace(/\r\n/g, '\n');
+        assert.equal(save(html.replace('>first<', '>first!<'), file).replace(/\r\n/g, '\n'), lines.replace('first', 'first!'));
+        assert.match(save(html.replace(/last<\/li>/, 'last!</li>'), file), /^(?:> )? *(?:-|1\.) (?:\[ \] )?last!\n?$/m);
+    }
+});
