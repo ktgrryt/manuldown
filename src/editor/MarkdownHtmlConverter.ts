@@ -11,7 +11,7 @@ import {
     parseFootnoteDefinition,
     serializeFootnoteDefinition,
 } from './Footnotes';
-import { MarkdownSourceBlock, RenderedFragments, markdownContentMatches, markdownDisplayMatches, preserveMarkdownSource } from './MarkdownSource';
+import { MarkdownSourceBlock, RenderedFragments, SourceFingerprints, markdownContentMatches, markdownDisplayMatches, preserveMarkdownSource } from './MarkdownSource';
 import { EmphasisBoundarySerializer } from './Emphasis';
 import { protectMarkdownTocs } from './MarkdownToc';
 import { normalizeInlineStructure } from './InlineStructure';
@@ -187,6 +187,7 @@ export class MarkdownHtmlConverter {
 
     private readonly convertedRegions = new Map<string, string>();
     private readonly renderedFragments: RenderedFragments = { context: '', html: new Map() };
+    private readonly sourceFingerprints = new SourceFingerprints();
 
     private initializeTurndownService(): void {
         // Initialize Turndown service with proper settings for nested lists
@@ -2124,7 +2125,7 @@ export class MarkdownHtmlConverter {
             if (footnoteContext.depth === 0 && footnoteContext.preserveSource !== false) {
                 const cache = readSource();
                 preservedSource = preserveMarkdownSource(html, cache.text, cache.html, () =>
-                    cache.blocks ??= originalDocument.getSourceBlocks(this.renderedFragments));
+                    cache.blocks ??= originalDocument.getSourceBlocks(this.renderedFragments), this.sourceFingerprints);
             } else if (footnoteContext.inlineSources?.length) {
                 preservedSource = preserveMarkdownSource(html, documentText, '', () => footnoteContext.inlineSources!);
             }

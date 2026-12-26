@@ -21,6 +21,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - Show a footnote that is directly below a heading, a rule, a comment, code, or a formula as a footnote. It was shown as source, and a blank line was added above it when another part of the file was edited.
 - Fix text below a list that is indented by two or three spaces. When the text was indented, too, it was treated as part of the list, and the list was rewritten with an extra empty item when another part of the file was edited.
 - Fix a link definition at the start of a list item, as in "- [name]: https://example.com". Links could not use it, and the definition and those links were turned into plain text when another part of the file was edited. It is shown as read-only source now, like definitions elsewhere.
+- Write edits in long files to the file about twice as fast. In a file of several thousand lines, the first edit could hold up VS Code for seconds.
 
 ## [2.7.1] - 2026-12-25
 

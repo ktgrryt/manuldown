@@ -6,7 +6,51 @@ const { createWindow } = require('@mixmark-io/domino');
 
 export type RenderedFragments = { context: string; html: Map<string, string> };
 
+type BlockFingerprint = { children: string[]; content: string };
+
+/**
+ * What the blocks of a file display, by their HTML. An edit changes one block,
+ * so the next save finds nearly all the others here and need not parse them.
+ */
+export class SourceFingerprints {
+    private previous = new Map<string, BlockFingerprint>();
+    private current = new Map<string, BlockFingerprint>();
+
+    /** Forget the blocks that the last save did not have. */
+    public startSave(): void {
+        this.previous = this.current;
+        this.current = new Map();
+    }
+
+    public of(html: string): BlockFingerprint {
+        let result = this.current.get(html);
+        if (!result) {
+            result = this.previous.get(html) ?? this.read(html);
+            this.current.set(html, result);
+        }
+        return result;
+    }
+
+    private read(html: string): BlockFingerprint {
+        const block = root(html);
+        return {
+            children: Array.from<any>(block.children).map(fingerprint),
+            content: Array.from<any>(block.childNodes).map(fingerprint).join(''),
+        };
+    }
+}
+
 export type MarkdownSourceBlock = { source: string; start: number; end: number; html: string; inline?: boolean; literal?: boolean };
+
+const comparedAttributes = ['href', 'src', 'alt', 'title', 'start', 'type', 'checked',
+    'data-mdw-reference-label', 'data-mdw-soft-break', 'data-mdw-break-prefix', 'data-mdw-image-hardbreak',
+    'data-mdw-image-hardbreak-prefix', 'data-mdw-opaque-source', 'data-mdw-footnote-definition',
+    'data-mdw-math-delimiter', 'data-mdw-front-matter', 'data-mdw-front-matter-close',
+    'data-mdw-callout', 'data-mdw-callout-format',
+    'data-mdw-callout-type', 'data-mdw-callout-header', 'data-mdw-callout-footer',
+    'data-mdw-toc', 'data-mdw-toc-max-level',
+    'data-mdw-header-row', 'data-mdw-header-col', 'data-mdw-indent-wrapper'];
+const withoutAttributes = ';'.repeat(comparedAttributes.length - 1);
 
 // Compare document content, excluding reconstructed Webview controls and styles.
 // No source supplied by the Webview is trusted: all reused text comes from the
@@ -71,15 +115,8 @@ function fingerprint(node: any): string {
     if (node.hasAttribute('data-mdw-footnote-ref')) {
         return `footnote:${node.getAttribute('data-mdw-footnote-ref')}`;
     }
-    const attributes = ['href', 'src', 'alt', 'title', 'start', 'type', 'checked',
-        'data-mdw-reference-label', 'data-mdw-soft-break', 'data-mdw-break-prefix', 'data-mdw-image-hardbreak',
-        'data-mdw-image-hardbreak-prefix', 'data-mdw-opaque-source', 'data-mdw-footnote-definition',
-        'data-mdw-math-delimiter', 'data-mdw-front-matter', 'data-mdw-front-matter-close',
-        'data-mdw-callout', 'data-mdw-callout-format',
-        'data-mdw-callout-type', 'data-mdw-callout-header', 'data-mdw-callout-footer',
-        'data-mdw-toc', 'data-mdw-toc-max-level',
-        'data-mdw-header-row', 'data-mdw-header-col', 'data-mdw-indent-wrapper'];
-    const values = attributes.map(name => {
+    // Most elements have no attributes at all.
+    const values = (node.attributes.length === 0 ? withoutAttributes : comparedAttributes.map(name => {
         let value = node.getAttribute(name);
         if (name === 'src') {
             value = node.getAttribute('data-md-path') || value;
@@ -94,7 +131,7 @@ function fingerprint(node: any): string {
             }
         }
         return value === null ? '' : `${name}=${JSON.stringify(value)}`;
-    }).join(';') + (/^(TH|TD)$/.test(tag) ? `;align=${node.style.textAlign || node.getAttribute('align') || ''}` : '');
+    }).join(';')) + (/^(TH|TD)$/.test(tag) ? `;align=${node.style.textAlign || node.getAttribute('align') || ''}` : '');
     if (tag === 'PRE' && node.hasAttribute('data-mdw-opaque-source')) {
         return `${tag}(${values})`;
     }
@@ -277,12 +314,13 @@ function endsWithBlankLine(text: string): boolean {
 }
 
 export function preserveMarkdownSource(html: string, source: string, originalHtml: string,
-    blocks: () => MarkdownSourceBlock[]): { html: string; restore: (markdown: string) => string } {
+    blocks: () => MarkdownSourceBlock[], fingerprints = new SourceFingerprints()): { html: string; restore: (markdown: string) => string } {
     const submitted = root(html);
     // Unchanged code and links are taken out below, with any formatting in them.
     moveFormattingOfAtoms(submitted);
     const baseline = root(originalHtml);
-    if (fingerprint(submitted) === fingerprint(baseline)) {
+    const submittedNodes = new Map(Array.from<any>(submitted.childNodes).map(node => [node, fingerprint(node)]));
+    if (Array.from(submittedNodes.values()).join('') === Array.from<any>(baseline.childNodes).map(fingerprint).join('')) {
         return { html: '', restore: () => source };
     }
     const isBlankParagraphElement = (node: any): boolean => !!(
@@ -323,7 +361,8 @@ export function preserveMarkdownSource(html: string, source: string, originalHtm
     const namespace = `MDWSOURCE${getNonce()}`;
     const entries: Array<MarkdownSourceBlock & { marker: string }> = [];
     const children = Array.from<any>(submitted.children);
-    const signatures = children.map(fingerprint);
+    // Sorting the notes changed the elements around them.
+    const signatures = children.map(node => definitions.length ? fingerprint(node) : submittedNodes.get(node)!);
     const positions = new Map<string, number[]>();
     signatures.forEach((value, index) => {
         const indices = positions.get(value) || [];
@@ -332,8 +371,9 @@ export function preserveMarkdownSource(html: string, source: string, originalHtm
     });
     const used = new Set<number>();
     const sourceBlocks = blocks();
+    fingerprints.startSave();
     for (const block of sourceBlocks.filter(block => !block.inline)) {
-        const rendered = Array.from<any>(root(block.html).children).map(fingerprint);
+        const rendered = fingerprints.of(block.html).children;
         if (rendered.length === 0) {
             continue;
         }
@@ -380,9 +420,7 @@ export function preserveMarkdownSource(html: string, source: string, originalHtm
         }
     }
     for (const block of sourceBlocks.filter(block => block.inline && !block.literal)) {
-        const original = root(block.html);
-        const expected = Array.from<any>(original.childNodes).map(fingerprint).join('');
-        const candidate = inlineNodes.get(expected)?.find(node =>
+        const candidate = inlineNodes.get(fingerprints.of(block.html).content)?.find(node =>
             submitted.contains(node) && canReuseInlineSource(node, block));
         if (candidate) {
             const marker = `${namespace}INLINE${inlineEntries.length}END`;
@@ -394,50 +432,58 @@ export function preserveMarkdownSource(html: string, source: string, originalHtm
         html: submitted.innerHTML,
         restore(markdown) {
             const pattern = new RegExp(`${namespace}(\\d+)END`, 'g');
-            let output = '';
+            const output: string[] = [];
+            // The output from its last visible character on. Reading the end of one
+            // long string for each block would copy all of it each time.
+            let end = '';
+            const append = (text: string): void => {
+                output.push(text);
+                const visible = text.trimEnd();
+                end = visible === '' ? end + text : text.slice(visible.length - 1);
+            };
+            const separate = (): void => {
+                if (end !== '' && !endsWithBlankLine(end)) {
+                    append(end.endsWith('\n') ? '\n' : '\n\n');
+                }
+            };
             let cursor = 0;
             let previous: MarkdownSourceBlock | undefined;
             const appendGenerated = (text: string, isTrailing = false): void => {
                 if (/^\n*$/.test(text)) {
-                    if (output === '' && hasInsertedLeadingBlank && text.length > 0) {
-                        output += text;
+                    if (end === '' && hasInsertedLeadingBlank && text.length > 0) {
+                        append(text);
                     } else if (isTrailing && hasInsertedTrailingBlank && text.length > 0) {
-                        let existingEnd = output.length;
-                        while (existingEnd > 0 && output.charCodeAt(existingEnd - 1) === 10) {
-                            existingEnd--;
-                        }
-                        const existingTrailing = output.length - existingEnd;
+                        const existingTrailing = end.match(/\n*$/)![0].length;
                         const desiredTrailing = Math.max(2, text.length + 1);
                         if (desiredTrailing > existingTrailing) {
-                            output += '\n'.repeat(desiredTrailing - existingTrailing);
+                            append('\n'.repeat(desiredTrailing - existingTrailing));
                         }
-                    } else if (!isTrailing && output !== '' && text.length > 2) {
-                        if (!output.endsWith('\n\n')) {
-                            output += output.endsWith('\n') ? '\n' : '\n\n';
+                    } else if (!isTrailing && end !== '' && text.length > 2) {
+                        if (!end.endsWith('\n\n')) {
+                            append(end.endsWith('\n') ? '\n' : '\n\n');
                         }
-                        output += '\n'.repeat(text.length - 2);
+                        append('\n'.repeat(text.length - 2));
                         previous = undefined;
                     }
                     return;
                 }
-                if (output !== '' && !endsWithBlankLine(output)) {
-                    output += output.endsWith('\n') ? '\n' : '\n\n';
-                }
-                output += (output === '' && hasInsertedLeadingBlank) ? text : text.replace(/^\n+/, '');
+                const isFirst = end === '';
+                separate();
+                append(isFirst && hasInsertedLeadingBlank ? text : text.replace(/^\n+/, ''));
                 previous = undefined;
             };
             for (const match of markdown.matchAll(pattern)) {
                 appendGenerated(markdown.slice(cursor, match.index), false);
                 const entry = entries[Number(match[1])];
-                if (output !== '' && !/^\n+$/.test(output) && previous?.end !== entry.start && !endsWithBlankLine(output)) {
-                    output += output.endsWith('\n') ? '\n' : '\n\n';
+                if (!/^\n+$/.test(end) && previous?.end !== entry.start) {
+                    separate();
                 }
-                output += entry.source;
+                append(entry.source);
                 previous = entry;
                 cursor = match.index! + match[0].length;
             }
             appendGenerated(markdown.slice(cursor), true);
-            let restored = entries.length ? output : markdown;
+            let restored = entries.length ? output.join('') : markdown;
             for (const entry of inlineEntries) {
                 restored = restored.split(entry.marker).join(entry.source);
             }
