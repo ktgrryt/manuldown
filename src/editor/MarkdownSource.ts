@@ -152,6 +152,198 @@ function root(html: string): any {
     return createWindow(`<div id="mdw-source-root">${html}</div>`).document.getElementById('mdw-source-root');
 }
 
+/**
+ * What a block displays can depend on the blocks around it: a link definition, a fence that
+ * is not closed, or an item that opens a list at another level. Rendered on its own, such a
+ * block does not match the document, so an edit elsewhere would write it again. Join it with
+ * its neighbors until every block is exactly what the document displays for its source.
+ */
+function matchBlocksToDocument(all: MarkdownSourceBlock[], elements: any[], displayed: string[],
+    fingerprints: SourceFingerprints): MarkdownSourceBlock[] {
+    const blocks = all.filter(block => !block.inline);
+    const rendered = blocks.map(block => fingerprints.of(block.html).children);
+    const isAt = (block: number, position: number, end: number): boolean => position >= 0 &&
+        position + rendered[block].length <= end &&
+        rendered[block].every((value, offset) => value === displayed[position + offset]);
+    const output: MarkdownSourceBlock[] = [];
+    const add = (first: number, end: number, from: number, to: number): void => {
+        if (first === end && from === to) {
+            return;
+        }
+        if (end - first === 1 && to > from && isAt(first, from, to) && rendered[first].length === to - from) {
+            output.push(blocks[first]);
+            return;
+        }
+        const html = elements.slice(from, to).map(element => element.outerHTML).join('\n');
+        const previous = output[output.length - 1];
+        // Neither source without a display nor the reverse can be a block of its own.
+        if (previous && (first === end || from === to)) {
+            output[output.length - 1] = {
+                ...previous,
+                source: previous.source + blocks.slice(first, end).map(block => block.source).join(''),
+                end: end > first ? blocks[end - 1].end : previous.end,
+                html: html ? `${previous.html}\n${html}` : previous.html,
+            };
+        } else if (first < end) {
+            output.push({
+                source: blocks.slice(first, end).map(block => block.source).join(''),
+                start: blocks[first].start, end: blocks[end - 1].end, html,
+            });
+        }
+    };
+    const match = (first: number, end: number, from: number, to: number): void => {
+        while (first < end && rendered[first].length > 0 && isAt(first, from, to)) {
+            add(first, first + 1, from, from + rendered[first].length);
+            from += rendered[first++].length;
+        }
+        let lastEnd = end;
+        let lastTo = to;
+        while (lastEnd > first && rendered[lastEnd - 1].length > 0 &&
+            lastTo - rendered[lastEnd - 1].length >= from && isAt(lastEnd - 1, lastTo - rendered[lastEnd - 1].length, lastTo)) {
+            lastTo -= rendered[--lastEnd].length;
+        }
+        // Between the two, only what occurs once on both sides surely belongs together.
+        const count = (values: string[]): Map<string, number> => {
+            const counts = new Map<string, number>();
+            values.forEach(value => counts.set(value, (counts.get(value) ?? 0) + 1));
+            return counts;
+        };
+        const middle = displayed.slice(from, lastTo);
+        const displayedCounts = count(middle);
+        const renderedCounts = count(rendered.slice(first, lastEnd).flat());
+        const places = new Map(middle.map((value, offset) => [value, from + offset]));
+        for (let block = first; block < lastEnd; block++) {
+            const start = rendered[block][0];
+            if (displayedCounts.get(start) === 1 && renderedCounts.get(start) === 1 && isAt(block, places.get(start)!, lastTo) &&
+                places.get(start)! >= from) {
+                const position = places.get(start)!;
+                add(first, block, from, position);
+                add(block, block + 1, position, position + rendered[block].length);
+                first = block + 1;
+                from = position + rendered[block].length;
+            }
+        }
+        add(first, lastEnd, from, lastTo);
+        for (let block = lastEnd; block < end; block++) {
+            add(block, block + 1, lastTo, lastTo + rendered[block].length);
+            lastTo += rendered[block].length;
+        }
+    };
+    match(0, blocks.length, 0, displayed.length);
+    return [...output, ...all.filter(block => block.inline)];
+}
+
+/** Whether two sources differ in nothing but letters and digits at one place. */
+export function differsInOneWord(first: string, second: string): boolean {
+    let start = 0;
+    while (start < first.length && first[start] === second[start]) {
+        start++;
+    }
+    let end = 0;
+    while (end < Math.min(first.length, second.length) - start &&
+        first[first.length - 1 - end] === second[second.length - 1 - end]) {
+        end++;
+    }
+    return /^[\p{L}\p{M}\p{N}]*$/u.test(first.slice(start, first.length - end) + second.slice(start, second.length - end));
+}
+
+/**
+ * When an edit only changed text, the places in the source where the same change can be made.
+ * `written` is the source that the converter wrote. None when it is such a change.
+ */
+export function textEditCandidates(source: string, originalHtml: string, editedHtml: string, written: string,
+    escape: (text: string) => string): string[] {
+    const readTexts = (html: string): string[] => {
+        const texts: string[] = [];
+        const visit = (node: any): void => {
+            if (node.nodeType === 3) {
+                if (node.nodeValue.trim() !== '') {
+                    texts.push(node.nodeValue);
+                }
+            } else if (!node.hasAttribute?.('data-exclude-from-markdown')) {
+                Array.from<any>(node.childNodes).forEach(visit);
+            }
+        };
+        const content = root(html);
+        content.normalize();
+        visit(content);
+        return texts;
+    };
+    const before = readTexts(originalHtml);
+    const after = readTexts(editedHtml);
+    const changed = before.findIndex((text, index) => text !== after[index]);
+    if (before.length !== after.length || changed < 0 || before.some((text, index) => index > changed && text !== after[index])) {
+        return [];
+    }
+    const [original, edited] = [before[changed], after[changed]];
+    const shortest = Math.min(original.length, edited.length);
+    let start = 0;
+    while (start < shortest && original[start] === edited[start]) {
+        start++;
+    }
+    let tail = 0;
+    while (tail < shortest - start && original[original.length - 1 - tail] === edited[edited.length - 1 - tail]) {
+        tail++;
+    }
+    const inserted = edited.slice(start, edited.length - tail);
+    if (/[\n\u00a0]/.test(inserted) || / {2}/.test(edited.slice(Math.max(0, start - 1), edited.length - tail + 1))) {
+        return [];
+    }
+    // Find the place by the words around it.
+    const isWord = (character: string | undefined): boolean => character !== undefined && /[\p{L}\p{M}\p{N}]/u.test(character);
+    const change = start;
+    const changeEnd = original.length - tail;
+    let end = changeEnd;
+    const extend = (): void => {
+        while (isWord(original[start - 1])) {
+            start--;
+        }
+        while (isWord(original[end])) {
+            end++;
+        }
+    };
+    extend();
+    if (!isWord(original[start])) {
+        while (start > 0 && !isWord(original[start])) {
+            start--;
+        }
+        extend();
+    }
+    const text = original.slice(start, end);
+    if (text.trim() === '') {
+        return [];
+    }
+    // Code has no escapes.
+    const replacements = Array.from(new Set([escape(inserted), inserted]),
+        value => original.slice(start, change) + value + original.slice(changeEnd, end));
+    let same = 0;
+    while (same < source.length && source[same] === written[same]) {
+        same++;
+    }
+    let sameEnd = 0;
+    while (sameEnd < Math.min(source.length, written.length) - same &&
+        source[source.length - 1 - sameEnd] === written[written.length - 1 - sameEnd]) {
+        sameEnd++;
+    }
+    const withoutEscapes = (value: string): string =>
+        value.replace(/\\/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trimEnd();
+    const candidates: string[] = [];
+    for (let at = source.indexOf(text, Math.max(0, same - text.length)); at >= 0 && at <= source.length - sameEnd &&
+        candidates.length < 6; at = source.indexOf(text, at + 1)) {
+        if (isWord(text[0]) && isWord(source[at - 1])) {
+            continue;
+        }
+        const after = at + text.length;
+        if (same >= at && source.length - sameEnd <= after && withoutEscapes(replacements[1] ?? replacements[0]) === withoutEscapes(
+            source.slice(at, same) + written.slice(same, written.length - sameEnd) + source.slice(source.length - sameEnd, after))) {
+            // Nothing but the text was written, in the usual spelling.
+            return [];
+        }
+        candidates.push(...replacements.map(value => source.slice(0, at) + value + source.slice(at + text.length)));
+    }
+    return candidates;
+}
+
 export function markdownContentMatches(firstHtml: string, secondHtml: string): boolean {
     return fingerprint(root(firstHtml)) === fingerprint(root(secondHtml));
 }
@@ -314,13 +506,15 @@ function endsWithBlankLine(text: string): boolean {
 }
 
 export function preserveMarkdownSource(html: string, source: string, originalHtml: string,
-    blocks: () => MarkdownSourceBlock[], fingerprints = new SourceFingerprints()): { html: string; restore: (markdown: string) => string } {
+    blocks: (match: (all: MarkdownSourceBlock[]) => MarkdownSourceBlock[]) => MarkdownSourceBlock[],
+    fingerprints = new SourceFingerprints()): { html: string; restore: (markdown: string) => string } {
     const submitted = root(html);
     // Unchanged code and links are taken out below, with any formatting in them.
     moveFormattingOfAtoms(submitted);
     const baseline = root(originalHtml);
     const submittedNodes = new Map(Array.from<any>(submitted.childNodes).map(node => [node, fingerprint(node)]));
-    if (Array.from(submittedNodes.values()).join('') === Array.from<any>(baseline.childNodes).map(fingerprint).join('')) {
+    const baselineNodes = new Map(Array.from<any>(baseline.childNodes).map(node => [node, fingerprint(node)]));
+    if (Array.from(submittedNodes.values()).join('') === Array.from(baselineNodes.values()).join('')) {
         return { html: '', restore: () => source };
     }
     const isBlankParagraphElement = (node: any): boolean => !!(
@@ -370,8 +564,11 @@ export function preserveMarkdownSource(html: string, source: string, originalHtm
         positions.set(value, indices);
     });
     const used = new Set<number>();
-    const sourceBlocks = blocks();
     fingerprints.startSave();
+    const sourceBlocks = blocks(all => {
+        const elements = Array.from<any>(baseline.children);
+        return matchBlocksToDocument(all, elements, elements.map(element => baselineNodes.get(element)!), fingerprints);
+    });
     for (const block of sourceBlocks.filter(block => !block.inline)) {
         const rendered = fingerprints.of(block.html).children;
         if (rendered.length === 0) {

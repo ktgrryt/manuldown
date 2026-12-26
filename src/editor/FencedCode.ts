@@ -97,7 +97,20 @@ export function getFencedCodeLines(markdown: string): Array<FencedCodeLine | nul
         }
         return { offset, matched };
     };
-    return (markdown.match(/[^\n]*\n|[^\n]+$/g) ?? []).map(segment => {
+    // Without an end before the next blank line, "$$" is text, and a fence can follow it.
+    const closesDollarMath = (segments: string[], opening: number): boolean => {
+        for (let index = opening + 1; index < segments.length; index++) {
+            const content = segments[index].replace(/^(?:[ \t]*>)*/, '').trimEnd();
+            if (content.trim() === '') {
+                return false;
+            }
+            if (content.endsWith('$$')) {
+                return true;
+            }
+        }
+        return false;
+    };
+    return (markdown.match(/[^\n]*\n|[^\n]+$/g) ?? []).map((segment, index, segments) => {
         const line = segment.replace(/\r?\n$/, '');
         if (fence) {
             const { offset, matched } = consumeContainers(line, fence.containers);
@@ -142,7 +155,7 @@ export function getFencedCodeLines(markdown: string): Array<FencedCodeLine | nul
             }
             return null;
         }
-        if (/^ {0,3}\$\$[ \t]*$/.test(contentLine)) {
+        if (/^ {0,3}\$\$[ \t]*$/.test(contentLine) && closesDollarMath(segments, index)) {
             inDollarMath = true;
             return null;
         }

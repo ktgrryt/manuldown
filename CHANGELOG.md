@@ -27,6 +27,11 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - Fix text, headings, and rules below a list that is indented by two or three spaces. When they were indented, too, they were treated as part of the list, and the list was rewritten with an extra empty item when another part of the file was edited.
 - Fix a list that could be indented differently on save when another file with the same list was edited before.
 - Fix a link definition at the start of a list item, as in "- [name]: https://example.com". Links could not use it, and the definition and those links were turned into plain text when another part of the file was edited. It is shown as read-only source now, like definitions elsewhere.
+- Keep the parts of a file that were not edited exactly as they are, whatever is above or below them. A part whose meaning depends on its neighbors, such as text below an indented list or below code that is not closed, was written again when another part was edited.
+- Keep how a paragraph, heading, or code block is written when only text in it is changed. Indented code and "~~~" were changed to "```", for example, and a heading underlined with "===" to "#".
+- Fix files that could not be saved, and content that was not shown, when a callout contained HTML.
+- Fix paragraphs that were split in two below a line such as "[name]: text" that is not a link definition, or a line such as "[name]:" being repeated when the heading below it was edited.
+- Fix definitions of links and footnotes in lists, quotations, and callouts in them that were not shown, and were removed from the file when the list was changed. The words behind the language of a code fence were lost in the same way below "$$" that is not closed.
 - Write edits in long files to the file about twice as fast. In a file of several thousand lines, the first edit could hold up VS Code for seconds.
 
 ## [2.7.1] - 2026-12-25
