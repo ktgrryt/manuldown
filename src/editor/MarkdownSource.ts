@@ -1,6 +1,7 @@
 import { getNonce } from '../utils/getNonce';
 import { marked } from 'marked';
 import { moveFormattingOfAtoms } from './InlineStructure';
+import type { SourceHistory } from './SourceHistory';
 
 const { createWindow } = require('@mixmark-io/domino');
 
@@ -507,15 +508,22 @@ function endsWithBlankLine(text: string): boolean {
 
 export function preserveMarkdownSource(html: string, source: string, originalHtml: string,
     blocks: (match: (all: MarkdownSourceBlock[]) => MarkdownSourceBlock[]) => MarkdownSourceBlock[],
-    fingerprints = new SourceFingerprints()): { html: string; restore: (markdown: string) => string } {
+    fingerprints = new SourceFingerprints(), history?: SourceHistory): { html: string; restore: (markdown: string) => string; earlier?: string } {
     const submitted = root(html);
     // Unchanged code and links are taken out below, with any formatting in them.
     moveFormattingOfAtoms(submitted);
     const baseline = root(originalHtml);
     const submittedNodes = new Map(Array.from<any>(submitted.childNodes).map(node => [node, fingerprint(node)]));
     const baselineNodes = new Map(Array.from<any>(baseline.childNodes).map(node => [node, fingerprint(node)]));
-    if (Array.from(submittedNodes.values()).join('') === Array.from(baselineNodes.values()).join('')) {
+    const displayed = Array.from(submittedNodes.values()).join('');
+    const baselineDisplay = Array.from(baselineNodes.values()).join('');
+    history?.add(baselineDisplay, source);
+    if (displayed === baselineDisplay) {
         return { html: '', restore: () => source };
+    }
+    const earlier = history?.find(displayed);
+    if (earlier !== undefined) {
+        return { html: '', restore: () => earlier, earlier };
     }
     const isBlankParagraphElement = (node: any): boolean => !!(
         node &&

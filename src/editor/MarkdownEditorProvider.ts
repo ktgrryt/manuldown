@@ -1832,6 +1832,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                     this.transcription?.disconnect(documentKey);
                     this.webviewPanels.delete(documentKey);
                     this.sessionTrustedSources.delete(documentKey);
+                    this.htmlConverter.sourceHistories.delete(documentKey);
                     this.pendingSourceSelections.delete(documentKey);
                     this.sourceSelectionOrigins.delete(documentKey);
                     if (this.pendingRecordingPanel === documentKey) {

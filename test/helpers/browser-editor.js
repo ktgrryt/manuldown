@@ -108,6 +108,9 @@ async function openEditor(t, source, options = {}) {
     // The Markdown the extension writes for the editor HTML.
     const save = (html, original = '') => new MarkdownEditorProvider({})
         .htmlToMarkdown(html, { uri: uri('/workspace/notes.md'), getText: () => original });
+    // The same, by the extension that is open all the time and knows what it wrote before.
+    provider.rememberTrustedSourcesFromHtml(document.uri.toString(), content, source);
+    const saveAgain = (html, original) => provider.htmlToMarkdown(html, { uri: document.uri, getText: () => original });
     const reset = async value => {
         const rendered = render(value);
         await evaluate(`window.postMessage({type:'init',content:${JSON.stringify(rendered)}},'*')`);
@@ -120,7 +123,7 @@ async function openEditor(t, source, options = {}) {
             document.getElementById('editor').focus();getSelection().removeAllRanges();getSelection().addRange(range);})()`);
         await settle();
     };
-    return { evaluate, waitFor, key, settle, render, save, reset, select, requestedAssets, browser, connection, sessionId };
+    return { evaluate, waitFor, key, settle, render, save, saveAgain, reset, select, requestedAssets, browser, connection, sessionId };
 }
 
 module.exports = { openEditor };
