@@ -3018,11 +3018,6 @@ export class TableManager {
             button.title = `Align ${alignment}`;
         }
         this.headerPopover = createGroup('md-table-header-popover', 'Table header options');
-        const deletion = createGroup('md-table-deletion', 'Delete');
-        createIconButton(deletion, 'trash-can', () => {
-            this._deleteSelectedStructure();
-            this._focusEditorWithoutScroll();
-        });
 
         doc.body.appendChild(bar);
         this.structureBar = bar;
@@ -3073,13 +3068,13 @@ export class TableManager {
     _syncStructureBar() {
         const structure = this.structureDrag ? null : this._normalizeStructureSelection();
         const headerTarget = this.structureDrag ? null : this._getHeaderToggleTarget();
-        const bar = structure || headerTarget ? this._ensureStructureBar() : null;
+        const isColumn = structure?.type === 'col';
+        const bar = isColumn || headerTarget ? this._ensureStructureBar() : null;
         if (!bar) {
             this._hideStructureBar();
             return;
         }
 
-        const isColumn = structure?.type === 'col';
         const alignments = bar.querySelector('.md-table-alignments');
         alignments.hidden = !isColumn;
         if (isColumn) {
@@ -3087,14 +3082,6 @@ export class TableManager {
             for (const button of Array.from(alignments.querySelectorAll('button'))) {
                 button.setAttribute('aria-pressed', String(button.getAttribute('data-alignment') === current));
             }
-        }
-        const deletion = bar.querySelector('.md-table-deletion');
-        deletion.hidden = !structure;
-        if (structure) {
-            const label = isColumn ? 'Delete column' : 'Delete row';
-            const button = deletion.querySelector('button');
-            button.setAttribute('aria-label', label);
-            button.title = label;
         }
         bar.setAttribute('aria-label', !structure ? 'Table header options' : isColumn ? 'Table column' : 'Table row');
         this._syncHeaderToggles(headerTarget);
@@ -3205,15 +3192,10 @@ export class TableManager {
             top = Math.max(minTop, Math.min(viewportHeight - height - margin, below));
         }
         let left = bounds.left;
-        let minLeft = margin;
         if (handleRect && structure.type === 'col') {
             left = (handleRect.left + handleRect.right - width) / 2;
-        } else if (handleRect && structure.index > 0) {
-            // Leave the text of the row above visible.
-            left = handleRect.right - width;
-            minLeft = 2;
         }
-        left = Math.max(minLeft, Math.min(left, viewportWidth - width - margin));
+        left = Math.max(margin, Math.min(left, viewportWidth - width - margin));
 
         popover.style.left = `${Math.round(left)}px`;
         popover.style.top = `${Math.round(top)}px`;

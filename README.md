@@ -121,9 +121,9 @@ Select a range of cells, a row, or a column to apply toolbar formatting across t
 | Select column | `Ctrl+Shift+Option+Up/Down` | `Ctrl+Alt+Up/Down` |
 | Select row | `Ctrl+Shift+Option+Left/Right` | `Ctrl+Alt+Left/Right` |
 | Move selected column / row | `Shift+Left/Right` (column), `Shift+Up/Down` (row) | `Shift+Left/Right` (column), `Shift+Up/Down` (row) |
-| Go to the buttons of the selected column / row | `Tab` | `Tab` |
+| Go to the buttons above the selected column / header row | `Tab` | `Tab` |
 
-A selected column or row shows buttons to align (columns) or delete it.
+A selected column shows buttons to align it. `Backspace` or `Delete` deletes the selected column or row.
 
 ### Emacs Keybindings (macOS Only)
 
