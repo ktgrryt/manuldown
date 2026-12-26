@@ -62,6 +62,8 @@ export class TableManager {
         this.insertLineHorizontal = null;
 
         this.dialog = null;
+        // Controls of the selected row or column, or of the cells that cover one.
+        this.structureBar = null;
         this.headerPopover = null;
         this.headerPopoverContext = null;
 
@@ -87,7 +89,7 @@ export class TableManager {
         window.addEventListener('resize', () => {
             this._syncStructureSelectionUI();
             this._syncHandleVisibility();
-            this._syncHeaderTogglePopover();
+            this._syncStructureBar();
         });
         window.addEventListener('blur', () => {
             this.cancelCellDrag();
@@ -97,7 +99,7 @@ export class TableManager {
         });
         this.editor.addEventListener('scroll', () => {
             this._clearInsertHover();
-            this._syncHeaderTogglePopover();
+            this._syncStructureBar();
         }, { passive: true });
         this.editor.addEventListener('copy', (e) => this._handleCopy(e));
         this.editor.addEventListener('cut', (e) => this._handleCut(e));
@@ -339,7 +341,7 @@ export class TableManager {
 
     handleMouseDown(e) {
         if (e.button !== 0) return false;
-        if (this.headerPopover && e.target && this.headerPopover.contains(e.target)) {
+        if (this.structureBar && e.target && this.structureBar.contains(e.target)) {
             return true;
         }
         this.cancelCellDrag();
@@ -622,6 +624,10 @@ export class TableManager {
             if (structureSelection && this._handleStructureMoveKeydown(e, structureSelection)) {
                 return true;
             }
+            if (isTab && !e.shiftKey && !isModifier && this._focusStructureBar()) {
+                e.preventDefault();
+                return true;
+            }
             if (!isDeleteKey && (isNavigation || isTab || isEnter || isPlainInput || isCtrlNavMove || isLineBoundaryMove)) {
                 const anchorCell = this._getStructureAnchorCell(structureSelection);
                 this.clearStructureSelection();
@@ -671,6 +677,58 @@ export class TableManager {
         }
 
         return false;
+    }
+
+    /** Deletes the selected row or column, and selects the one that takes its place. */
+    _deleteSelectedStructure() {
+        const structureSelection = this._normalizeStructureSelection();
+        if (!structureSelection) return false;
+
+        this.stateManager.saveState();
+        const { table, type, index } = structureSelection;
+        const handled = type === 'row'
+            ? this._deleteRowAt(table, index, 0)
+            : this._deleteColumnAt(table, index, 0);
+        if (!handled) return false;
+
+        if (table.isConnected) {
+            const nextMaxIndex = type === 'row'
+                ? table.rows.length - 1
+                : this._getColumnCount(table) - 1;
+            if (nextMaxIndex >= 0) {
+                this._setStructureSelection(type, table, Math.min(index, nextMaxIndex));
+            } else {
+                this.clearStructureSelection();
+            }
+        } else {
+            this.clearStructureSelection();
+        }
+
+        if (this.notifyChange) this.notifyChange();
+        return true;
+    }
+
+    /** Aligns the selected column. The alignment that it already has is removed. */
+    _alignSelectedColumn(alignment) {
+        const selection = this._normalizeStructureSelection();
+        if (!selection || selection.type !== 'col') return;
+
+        const { table, index } = selection;
+        const next = this._getColumnAlignment(table, index) === alignment ? null : alignment;
+        this.stateManager.saveState();
+        for (const row of Array.from(table.rows)) {
+            const cell = row.cells[index];
+            if (!cell) continue;
+            if (next) cell.setAttribute('align', next);
+            else cell.removeAttribute('align');
+        }
+        this._syncStructureBar();
+        if (this.notifyChange) this.notifyChange();
+        this.stateManager?.commitStateAfterChange?.();
+    }
+
+    _getColumnAlignment(table, index) {
+        return table.rows[0]?.cells[index]?.getAttribute('align') || null;
     }
 
     _handleStructureMoveKeydown(e, structureSelection) {
@@ -1327,34 +1385,9 @@ export class TableManager {
         const isDeleteKey = isBackwardDelete || e.key === 'Delete';
         if (!isDeleteKey) return false;
 
-        const structureSelection = this._normalizeStructureSelection();
-        if (structureSelection) {
+        if (this._normalizeStructureSelection()) {
             e.preventDefault();
-            this.stateManager.saveState();
-            const { table, type, index } = structureSelection;
-            let handled = false;
-            if (type === 'row') {
-                handled = this._deleteRowAt(table, index, 0);
-            } else {
-                handled = this._deleteColumnAt(table, index, 0);
-            }
-            if (!handled) return false;
-
-            if (table.isConnected) {
-                const nextMaxIndex = type === 'row'
-                    ? table.rows.length - 1
-                    : this._getColumnCount(table) - 1;
-                if (nextMaxIndex >= 0) {
-                    this._setStructureSelection(type, table, Math.min(index, nextMaxIndex));
-                } else {
-                    this.clearStructureSelection();
-                }
-            } else {
-                this.clearStructureSelection();
-            }
-
-            if (this.notifyChange) this.notifyChange();
-            return true;
+            return this._deleteSelectedStructure();
         }
 
         const domSelected = this._getDomSelectedCells();
@@ -1831,7 +1864,7 @@ export class TableManager {
         this.selectionRange = null;
         this._syncSelectionHandleContextFromSelection();
         this.updateWholeTableSelection();
-        this._syncHeaderTogglePopover();
+        this._syncStructureBar();
     }
 
     clearStructureSelection() {
@@ -1841,7 +1874,7 @@ export class TableManager {
         this._clearStructureSelectionVisuals();
         this._syncHandleVisibility();
         this.updateWholeTableSelection();
-        this._syncHeaderTogglePopover();
+        this._syncStructureBar();
     }
 
     selectCellRange(startCell, endCell) {
@@ -1876,7 +1909,7 @@ export class TableManager {
         this.selectedCells = cells;
         this.selectionRange = { table, minRow, maxRow, minCol, maxCol };
         this.updateWholeTableSelection();
-        this._syncHeaderTogglePopover();
+        this._syncStructureBar();
     }
 
     updateWholeTableSelection() {
@@ -2086,7 +2119,7 @@ export class TableManager {
             }
             setTimeout(() => this._focusEditorWithoutScroll(), 0);
         }
-        this._syncHeaderTogglePopover();
+        this._syncStructureBar();
     }
 
     _handleGlobalHoverCleanup(e) {
@@ -2348,8 +2381,6 @@ export class TableManager {
         const visibleHandles = this.editor.querySelectorAll('.md-table-structure-handle.visible');
         visibleHandles.forEach(handle => handle.classList.remove('visible'));
 
-        if (this.hasStructureSelection()) return;
-
         // Only reveal the row and column controls for the cell under the pointer.
         const context = this._normalizeHandleContext(this.hoverHandleContext);
         if (!context) return;
@@ -2381,7 +2412,7 @@ export class TableManager {
         const selection = this._normalizeStructureSelection();
         if (!selection) {
             this._syncHandleVisibility();
-            this._syncHeaderTogglePopover();
+            this._syncStructureBar();
             return;
         }
 
@@ -2389,7 +2420,7 @@ export class TableManager {
         if (!cells.length) {
             this.structureSelection = null;
             this._syncHandleVisibility();
-            this._syncHeaderTogglePopover();
+            this._syncStructureBar();
             return;
         }
 
@@ -2410,14 +2441,14 @@ export class TableManager {
         const wrapper = selection.table.closest('.md-table-wrapper');
         if (!wrapper) {
             this._syncHandleVisibility();
-            this._syncHeaderTogglePopover();
+            this._syncStructureBar();
             return;
         }
         const outline = this._ensureStructureOutline(wrapper);
         const bounds = this._getStructureBounds(cells);
         if (!outline || !bounds) {
             this._syncHandleVisibility();
-            this._syncHeaderTogglePopover();
+            this._syncStructureBar();
             return;
         }
 
@@ -2429,7 +2460,7 @@ export class TableManager {
         outline.classList.add('active');
         this._syncHandleVisibility();
         this.updateWholeTableSelection();
-        this._syncHeaderTogglePopover();
+        this._syncStructureBar();
     }
 
     _clearStructureSelectionVisuals() {
@@ -2536,6 +2567,8 @@ export class TableManager {
             startY: e.clientY,
             isDragging: false,
         };
+        // The bar follows when the button is released.
+        this._hideStructureBar();
     }
 
     _handleStructureDragMove(e) {
@@ -2553,7 +2586,7 @@ export class TableManager {
 
         if (!drag.isDragging) {
             drag.isDragging = true;
-            this._hideHeaderTogglePopover();
+            this._hideStructureBar();
             const selection = window.getSelection();
             if (selection) selection.removeAllRanges();
             document.body.classList.add('md-table-structure-dragging');
@@ -2888,9 +2921,9 @@ export class TableManager {
             this.anchorCell = cells[0] || null;
             this.focusCell = cells[cells.length - 1] || null;
             this.updateWholeTableSelection();
-            this._syncHeaderTogglePopover();
+            this._syncStructureBar();
         } else {
-            this._syncHeaderTogglePopover();
+            this._syncStructureBar();
         }
 
         if (this.notifyChange) this.notifyChange();
@@ -2899,7 +2932,6 @@ export class TableManager {
     }
 
     _getHeaderToggleTarget() {
-        if (this.structureDrag && this.structureDrag.isDragging) return null;
         if (this.isMouseDown && this.isDragging) return null;
 
         const structure = this._normalizeStructureSelection();
@@ -2935,42 +2967,149 @@ export class TableManager {
         return null;
     }
 
-    _ensureHeaderTogglePopover() {
+    _ensureStructureBar() {
         const doc = this.editor?.ownerDocument || (typeof document !== 'undefined' ? document : null);
         if (!doc || !doc.body) return null;
-        if (this.headerPopover && this.headerPopover.isConnected) {
-            return this.headerPopover;
+        if (this.structureBar && this.structureBar.isConnected) {
+            return this.structureBar;
         }
-        const popover = doc.createElement('div');
-        popover.className = 'md-table-header-popover';
-        popover.setAttribute('data-exclude-from-markdown', 'true');
-        popover.setAttribute('role', 'toolbar');
-        popover.setAttribute('aria-label', 'Table header options');
-        popover.hidden = true;
-        popover.addEventListener('mousedown', (e) => {
+        const bar = doc.createElement('div');
+        bar.className = 'md-table-structure-bar';
+        bar.setAttribute('data-exclude-from-markdown', 'true');
+        bar.setAttribute('role', 'toolbar');
+        bar.hidden = true;
+        bar.addEventListener('mousedown', (e) => {
             e.preventDefault();
             e.stopPropagation();
         });
-        doc.body.appendChild(popover);
-        this.headerPopover = popover;
-        return popover;
-    }
+        bar.addEventListener('keydown', (e) => this._handleStructureBarKeydown(e));
 
-    _hideHeaderTogglePopover() {
-        this.headerPopoverContext = null;
-        if (this.headerPopover) {
-            this.headerPopover.hidden = true;
+        const createGroup = (className, label) => {
+            const group = doc.createElement('div');
+            group.className = `md-table-structure-bar-group ${className}`;
+            group.setAttribute('role', 'group');
+            group.setAttribute('aria-label', label);
+            bar.appendChild(group);
+            return group;
+        };
+        const createIconButton = (group, icon, onClick) => {
+            const button = doc.createElement('button');
+            button.type = 'button';
+            button.className = 'md-table-structure-bar-button';
+            const image = doc.createElement('span');
+            image.className = `md-icon md-icon--${icon}`;
+            image.setAttribute('aria-hidden', 'true');
+            button.appendChild(image);
+            button.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onClick();
+            });
+            group.appendChild(button);
+            return button;
+        };
+
+        const alignments = createGroup('md-table-alignments', 'Column alignment');
+        for (const alignment of ['left', 'center', 'right']) {
+            const button = createIconButton(alignments, `text--align--${alignment}`,
+                () => this._alignSelectedColumn(alignment));
+            button.setAttribute('data-alignment', alignment);
+            button.setAttribute('aria-label', `Align ${alignment}`);
+            button.title = `Align ${alignment}`;
         }
+        this.headerPopover = createGroup('md-table-header-popover', 'Table header options');
+        const deletion = createGroup('md-table-deletion', 'Delete');
+        createIconButton(deletion, 'trash-can', () => {
+            this._deleteSelectedStructure();
+            this._focusEditorWithoutScroll();
+        });
+
+        doc.body.appendChild(bar);
+        this.structureBar = bar;
+        return bar;
     }
 
-    _syncHeaderTogglePopover() {
-        const target = this._getHeaderToggleTarget();
-        if (!target) {
-            this._hideHeaderTogglePopover();
+    _hideStructureBar() {
+        this.headerPopoverContext = null;
+        if (!this.structureBar) return;
+        // A hidden control cannot keep the focus.
+        if (this.structureBar.contains(this.structureBar.ownerDocument.activeElement)) {
+            this._focusEditorWithoutScroll();
+        }
+        this.structureBar.hidden = true;
+        this.headerPopover.hidden = true;
+    }
+
+    _getStructureBarButtons() {
+        return Array.from(this.structureBar?.querySelectorAll('button') || [])
+            .filter(button => !button.closest('[hidden]'));
+    }
+
+    _focusStructureBar() {
+        const button = this._getStructureBarButtons()[0];
+        if (!button) return false;
+        button.focus({ preventScroll: true });
+        return true;
+    }
+
+    _handleStructureBarKeydown(e) {
+        if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+        const buttons = this._getStructureBarButtons();
+        const current = buttons.indexOf(e.target);
+        let next = null;
+        if (e.key === 'ArrowRight') next = (current + 1) % buttons.length;
+        else if (e.key === 'ArrowLeft') next = (current - 1 + buttons.length) % buttons.length;
+        else if (e.key === 'Home') next = 0;
+        else if (e.key === 'End') next = buttons.length - 1;
+
+        if (next !== null) buttons[next]?.focus({ preventScroll: true });
+        // Escape ends the selection, as everywhere else.
+        else if (e.key === 'Tab') this._focusEditorWithoutScroll();
+        else return;
+        e.preventDefault();
+        e.stopPropagation();
+    }
+
+    _syncStructureBar() {
+        const structure = this.structureDrag ? null : this._normalizeStructureSelection();
+        const headerTarget = this.structureDrag ? null : this._getHeaderToggleTarget();
+        const bar = structure || headerTarget ? this._ensureStructureBar() : null;
+        if (!bar) {
+            this._hideStructureBar();
             return;
         }
-        const popover = this._ensureHeaderTogglePopover();
-        if (!popover) return;
+
+        const isColumn = structure?.type === 'col';
+        const alignments = bar.querySelector('.md-table-alignments');
+        alignments.hidden = !isColumn;
+        if (isColumn) {
+            const current = this._getColumnAlignment(structure.table, structure.index);
+            for (const button of Array.from(alignments.querySelectorAll('button'))) {
+                button.setAttribute('aria-pressed', String(button.getAttribute('data-alignment') === current));
+            }
+        }
+        const deletion = bar.querySelector('.md-table-deletion');
+        deletion.hidden = !structure;
+        if (structure) {
+            const label = isColumn ? 'Delete column' : 'Delete row';
+            const button = deletion.querySelector('button');
+            button.setAttribute('aria-label', label);
+            button.title = label;
+        }
+        bar.setAttribute('aria-label', !structure ? 'Table header options' : isColumn ? 'Table column' : 'Table row');
+        this._syncHeaderToggles(headerTarget);
+
+        bar.hidden = false;
+        this._positionStructureBar(bar, structure, headerTarget);
+    }
+
+    _syncHeaderToggles(target) {
+        const popover = this.headerPopover;
+        popover.hidden = !target;
+        if (!target) {
+            this.headerPopoverContext = null;
+            return;
+        }
 
         const doc = popover.ownerDocument;
         const config = this.getTableHeaderConfig(target.table);
@@ -3022,12 +3161,13 @@ export class TableManager {
             button.setAttribute('aria-checked', checked ? 'true' : 'false');
         });
 
-        popover.hidden = false;
-        this._positionHeaderTogglePopover(popover, target.cells);
     }
 
-    _positionHeaderTogglePopover(popover, cells) {
-        if (!popover || !cells || !cells.length) return;
+    _positionStructureBar(popover, structure, headerTarget) {
+        const cells = structure
+            ? this._collectStructureCells(structure.table, structure.type, structure.index)
+            : headerTarget.cells;
+        if (!cells.length) return;
         if (typeof cells[0]?.getBoundingClientRect !== 'function') return;
         const bounds = this._getStructureBounds(cells);
         if (!bounds) {
@@ -3051,15 +3191,29 @@ export class TableManager {
         const viewportWidth = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1024;
         const viewportHeight = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 768;
         const margin = 8;
-        const gap = 12;
+        // The handle of a column stands out above the table.
+        const gap = structure?.type === 'row' ? 4 : 12;
         const minTop = editorRect ? Math.max(margin, editorRect.top + 4) : margin;
+
+        const handle = structure && cells[0].querySelector(`:scope > .md-table-${structure.type}-handle`);
+        const handleRect = handle?.getBoundingClientRect();
 
         let top = bounds.top - height - gap;
         if (top < minTop) {
-            top = Math.min(viewportHeight - height - margin, bounds.bottom + 8);
+            // Close to the handle of a column, which can be far from its end.
+            const below = handleRect && structure.type === 'col' ? handleRect.bottom + 6 : bounds.bottom + 8;
+            top = Math.max(minTop, Math.min(viewportHeight - height - margin, below));
         }
         let left = bounds.left;
-        left = Math.max(margin, Math.min(left, viewportWidth - width - margin));
+        let minLeft = margin;
+        if (handleRect && structure.type === 'col') {
+            left = (handleRect.left + handleRect.right - width) / 2;
+        } else if (handleRect && structure.index > 0) {
+            // Leave the text of the row above visible.
+            left = handleRect.right - width;
+            minLeft = 2;
+        }
+        left = Math.max(minLeft, Math.min(left, viewportWidth - width - margin));
 
         popover.style.left = `${Math.round(left)}px`;
         popover.style.top = `${Math.round(top)}px`;
@@ -5648,7 +5802,7 @@ export class TableManager {
             this.structureSelection = null;
             this._clearStructureSelectionVisuals();
         }
-        this._syncHeaderTogglePopover();
+        this._syncStructureBar();
         const parent = wrapper.parentElement || this.editor;
         const next = this._getNextNavigableSiblingNode(wrapper);
         const prev = this._getPrevNavigableSiblingNode(wrapper);
