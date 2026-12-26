@@ -97,3 +97,19 @@ test('/table inserts a table and puts the caret in its first cell', { timeout: 6
     assert.equal(await savedMarkdown('para\n'), 'para\n\n| Q |  |\n| --- | --- |\n|  |  |\n');
     assert.deepEqual(await evaluate('editorErrors'), []);
 });
+
+test('columns are aligned as the file says, also in rows and columns that are added', { timeout: 60_000 }, async t => {
+    const { reset, place, message, evaluate } = await openTable(t);
+    const alignments = () => evaluate(`Array.from(document.querySelectorAll('#editor table tr'), row =>
+        Array.from(row.cells, cell => getComputedStyle(cell).textAlign).join(' '))`);
+    await reset('| a | b | c | d |\n| --- | :-- | :-: | --: |\n| e | f | g | h |\n');
+    const row = 'left left center right';
+    assert.deepEqual(await alignments(), [row, row]);
+    await place('e', 1);
+    await message({ type: 'tableCommand', command: 'insertRowBelow' });
+    assert.deepEqual(await alignments(), [row, row, row]);
+    await place('g', 1);
+    await message({ type: 'tableCommand', command: 'insertColumnRight' });
+    const wider = 'left left center left right';
+    assert.deepEqual(await alignments(), [wider, wider, wider]);
+});

@@ -717,6 +717,14 @@ body[data-list-dash-style="true"] #editor ul ul ul {
     position: relative;
 }
 
+#editor table.md-table :is(td, th)[align="center"] {
+    text-align: center;
+}
+
+#editor table.md-table :is(td, th)[align="right"] {
+    text-align: right;
+}
+
 #editor table.md-table th {
     font-weight: 600;
     background-color: var(--md-table-header-background, var(--md-block-background));
