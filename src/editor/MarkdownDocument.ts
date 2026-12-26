@@ -530,6 +530,22 @@ export class MarkdownDocument {
                 '(?= {0,3}(?:>|#{1,6}(?:[ \\t]|$)|`{3,}|~{3,}|<!--\\s*manuldown:table\\b|' +
                 '(?:[*+-]|\\d+[.)])(?:[ \\t]|$)|(?:[*_-][ \\t]*){3,}(?:\\n|$)))'
             );
+            const emptyQuoteLines = new RegExp(`(?:\\n[ \\t]*${blockquoteEmptyLineMarker}(?:\\n\\n|\\n?$))+`, 'g');
+            const restoreHtmlSource = (html: string): string => {
+                const withBlankLines = html
+                    .replace(new RegExp(`^[ \\t]*${blanklineMarker}(?:\\n|$)`, 'gm'), '')
+                    .replace(emptyQuoteLines, (lines, offset: number, text: string) => {
+                        // Between two lines of text, the first empty line got no marker.
+                        const isBetweenText = /\S[ \t]*\n$/.test(text.slice(0, offset)) &&
+                            /^[ \t]*\S/.test(text.slice(offset + lines.length));
+                        return '\n'.repeat(lines.split(blockquoteEmptyLineMarker).length - 1 + (isBetweenText ? 1 : 0));
+                    });
+                // Marked cuts off the blank line behind a marker at the end.
+                const end = withBlankLines.match(/\n*$/)![0];
+                const withLineEnd = withBlankLines.slice(0, withBlankLines.length - end.length) + '\n\n';
+                return opaqueBlockProtection.restoreSource(
+                    codeInfoProtection.restoreSource(codeTabProtection.restore(withLineEnd))).replace(/\n+$/, '') + end;
+            };
             // A row and the line of dashes below it. The text of a task cannot be a table,
             // and dashes left of the item's text do not belong to it.
             const listTableMarker = new RegExp(
@@ -623,6 +639,12 @@ export class MarkdownDocument {
                     return parse(keepInListItems, endLists, new Set([...literalLines, ...linesInSource]));
                 }
                 this.referenceLinks = tokens.links;
+                marked.walkTokens(tokens, token => {
+                    // HTML in a list item or a quotation. Its source is kept for saving.
+                    if (token.type === 'html' && token.raw.includes('MDW_')) {
+                        token.raw = restoreHtmlSource(token.raw);
+                    }
+                });
                 markSingleLineBreaks(tokens);
                 const parts = marked.parser(tokens).split(listEndMarker);
                 if (endLists && parts.length !== sourceIndentAnnotatedMarkdown.split(listEndMarker).length) {
@@ -1494,14 +1516,54 @@ export class MarkdownDocument {
         return closingLines;
     }
 
+    /** The top-level HTML blocks of more than one line, without the blank line that ends them. */
+    private multiLineHtmlRanges(source: string): Array<{ start: number; end: number }> {
+        const ranges: Array<{ start: number; end: number }> = [];
+        if (!/^ {0,3}<(?:[!?]|pre|script|style|textarea|[/A-Za-z].*\r?\n[ \t]*\S)/im.test(source)) {
+            return ranges;
+        }
+        // Marked reads CRLF as LF.
+        const normalized = source.replace(/\r\n?/g, '\n');
+        const lineEnds = normalized.length === source.length ? null : Array.from(source.matchAll(/\r\n/g), match => match.index);
+        let passedLineEnds = 0;
+        const sourceOffset = (offset: number): number => {
+            while (lineEnds && lineEnds[passedLineEnds] < offset + passedLineEnds) {
+                passedLineEnds++;
+            }
+            return offset + passedLineEnds;
+        };
+        let cursor = 0;
+        for (const token of marked.lexer(normalized)) {
+            const start = normalized.indexOf(token.raw, cursor);
+            if (start < 0) {
+                break;
+            }
+            cursor = start + token.raw.length;
+            if (token.type !== 'html') {
+                continue;
+            }
+            const endsAtBlankLine = !/^ {0,3}<(?:[!?]|(?:script|pre|style|textarea)(?:[\s>]|$))/i.test(token.raw);
+            const raw = endsAtBlankLine ? token.raw.replace(/(?:\n[ \t]*)+$/, '') : token.raw;
+            if (raw.trimEnd().includes('\n')) {
+                ranges.push({ start: sourceOffset(start), end: sourceOffset(start + raw.length) });
+            }
+        }
+        return ranges;
+    }
+
     private protectNonRenderedMarkdown(markdown: string): {
         markdown: string;
         sources: string[];
         referenceMarkers: string[];
         restore: (html: string) => string;
+        restoreSource: (source: string) => string;
     } {
         const protectedBlocks: Array<{ marker: string; source: string; kind: string }> = [];
         let protectedMarkdown = markdown;
+        // What each marker, with the line endings around it, stands for in the source.
+        const replacements: Array<{ text: string; source: string }> = [];
+        const restoreSource = (text: string): string =>
+            replacements.reduceRight((result, replacement) => result.split(replacement.text).join(replacement.source), text);
 
         const addProtectedBlock = (source: string, kind: string): string => {
             const marker = this.createPlaceholderMarker(
@@ -1586,10 +1648,10 @@ export class MarkdownDocument {
                     const source = rawHtmlSegments.slice(index, boundaryEndIndex + 1).join('');
                     const marker = addProtectedBlock(source, 'raw-html-block');
                     const lineEnding = source.includes('\r\n') ? '\r\n' : '\n';
-                    if (!endsWithBlankLine(rawHtmlOutput[rawHtmlOutput.length - 1])) {
-                        rawHtmlOutput.push(lineEnding);
-                    }
-                    rawHtmlOutput.push(`${marker}${lineEnding}${lineEnding}`);
+                    const text = (endsWithBlankLine(rawHtmlOutput[rawHtmlOutput.length - 1]) ? '' : lineEnding) +
+                        `${marker}${lineEnding}${lineEnding}`;
+                    replacements.push({ text, source });
+                    rawHtmlOutput.push(text);
                     index = boundaryEndIndex;
                     continue;
                 }
@@ -1619,19 +1681,29 @@ export class MarkdownDocument {
             const lineEnding = source.includes('\r\n')
                 ? '\r\n'
                 : '\n';
-            if (!endsWithBlankLine(rawHtmlOutput[rawHtmlOutput.length - 1])) {
-                rawHtmlOutput.push(lineEnding);
-            }
-            rawHtmlOutput.push(`${marker}${lineEnding}${lineEnding}`);
+            const text = (endsWithBlankLine(rawHtmlOutput[rawHtmlOutput.length - 1]) ? '' : lineEnding) +
+                `${marker}${lineEnding}${lineEnding}`;
+            replacements.push({ text, source });
+            rawHtmlOutput.push(text);
             index = boundaryEndIndex;
         }
         protectedMarkdown = rawHtmlOutput.join('');
 
+        const markerAfterSeparator = (after: string): string =>
+            /^[ \t]*\r?\n/.test(after) ? '\n' : '\n\n';
+        // The passes below would take lines in HTML that is not closed for Markdown.
+        for (const range of this.multiLineHtmlRanges(protectedMarkdown).reverse()) {
+            const source = restoreSource(protectedMarkdown.slice(range.start, range.end));
+            const marker = addProtectedBlock(source, 'raw-html-block');
+            const before = protectedMarkdown.slice(0, range.start);
+            const after = protectedMarkdown.slice(range.end);
+            protectedMarkdown = before + (endsWithBlankLine(before) ? '' : '\n') + marker +
+                (source.endsWith('\n') ? markerAfterSeparator(after) : '') + after;
+        }
+
         // Extract only lexer-confirmed blocks before whitespace/list markers
         // are inserted. Their original delimiters and body remain trustworthy
         // source, and body rendering uses the ordinary document pipeline.
-        const markerAfterSeparator = (after: string): string =>
-            /^[ \t]*\r?\n/.test(after) ? '\n' : '\n\n';
         for (const range of calloutRanges(protectedMarkdown).reverse()) {
             const source = protectedMarkdown.slice(range.start, range.end);
             const marker = addProtectedBlock(source, (this.footnoteContext?.calloutDepth ?? 0) >= MAX_CALLOUT_DEPTH
@@ -1738,10 +1810,11 @@ export class MarkdownDocument {
             const marker = addProtectedBlock(source, 'reference-definition');
             const sourceLineEnding = source.includes('\r\n') ? '\r\n' : '\n';
             const previousOutput = output[output.length - 1] || '';
-            if (previousOutput !== '' && !previousOutput.endsWith('\n')) {
-                output.push(sourceLineEnding);
-            }
-            output.push(`${marker}${sourceLineEnding}${sourceLineEnding}`);
+            const text = (previousOutput !== '' && !previousOutput.endsWith('\n') ? sourceLineEnding : '') +
+                `${marker}${sourceLineEnding}${sourceLineEnding}`;
+            // The definition itself stays in front of its marker.
+            replacements.push({ text, source: '' });
+            output.push(text);
             pendingReferenceDefinitions.length = 0;
         };
         let awaitingReferenceDestination = false;
@@ -1842,7 +1915,8 @@ export class MarkdownDocument {
                     }
                 }
                 return restoredHtml;
-            }
+            },
+            restoreSource,
         };
     }
 
@@ -1942,11 +2016,13 @@ export class MarkdownDocument {
     private protectFencedCodeInfoStrings(markdown: string): {
         markdown: string;
         restore: (html: string) => string;
+        restoreSource: (source: string) => string;
     } {
         const segments = markdown.match(/[^\n]*\n|[^\n]+$/g) ?? [];
         const fencedLines = getFencedCodeLines(markdown);
         const infoMarker = this.createPlaceholderMarker(markdown, 'CODE_INFO');
         const infoStrings: string[] = [];
+        const infoSources: string[] = [];
         const output = segments.map((segment, index) => {
             const fenced = fencedLines[index];
             if (fenced?.kind !== 'open' || fenced.quoteDepth > MAX_QUOTE_DEPTH) {
@@ -1959,10 +2035,11 @@ export class MarkdownDocument {
                 return segment;
             }
             infoStrings.push(`${match[2]} ${match[3]}`);
+            infoSources.push(line.slice(match[1].length));
             return `${segment.slice(0, fenced.offset)}${match[1]}${infoMarker}${infoStrings.length - 1}END${lineEnding}`;
         });
         if (infoStrings.length === 0) {
-            return { markdown, restore: (html) => html };
+            return { markdown, restore: (html) => html, restoreSource: (source) => source };
         }
         const escapedMarker = infoMarker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         return {
@@ -1974,6 +2051,9 @@ export class MarkdownDocument {
                     const language = info.split(/\s+/)[0] ?? '';
                     return `class="language-${escapeAttribute(language)}" data-mdw-code-info="${escapeAttribute(info)}"`;
                 }
+            ),
+            restoreSource: (source) => source.replace(
+                new RegExp(`${escapedMarker}(\\d+)END`, 'g'), (_match, index: string) => infoSources[Number(index)]
             ),
         };
     }
