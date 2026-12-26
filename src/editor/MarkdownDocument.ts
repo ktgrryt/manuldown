@@ -481,13 +481,13 @@ export class MarkdownDocument {
         'wbr'
     ]);
 
-    private fragmentContext?: { depth: number; links: Links; listIndent: number | null };
+    private fragmentContext?: ReturnType<MarkdownDocument['createFragmentContext']>;
 
     constructor(
         private readonly document: vscode.TextDocument,
         private readonly webview?: vscode.Webview,
         private readonly footnoteContext: {
-            depth: number; links: Links; calloutDepth?: number; listIndent?: number | null;
+            depth: number; links: Links; calloutDepth?: number; listIndent?: number | null; markers?: Map<string, string>;
         } | undefined = undefined
     ) { }
 
@@ -802,11 +802,14 @@ export class MarkdownDocument {
         return new MarkdownDocument(fragmentDocument, undefined, this.fragmentContext).toHtml();
     }
 
-    private createFragmentContext(protectedMarkdown: string): { depth: number; links: Links; listIndent: number | null } {
+    private createFragmentContext(protectedMarkdown: string, links = marked.lexer(protectedMarkdown).links): {
+        depth: number; links: Links; listIndent: number | null; markers: Map<string, string>;
+    } {
         return {
             depth: this.footnoteContext?.depth ?? 0,
-            links: marked.lexer(protectedMarkdown).links,
+            links,
             listIndent: this.detectListIndentSize(protectedMarkdown),
+            markers: new Map(),
         };
     }
 
@@ -859,7 +862,8 @@ export class MarkdownDocument {
         if (merged.length && source.slice(0, merged[0].start).trim() === '') {
             merged[0].start = 0;
         }
-        this.fragmentContext ??= this.createFragmentContext(protection.markdown);
+        this.fragmentContext ??= this.createFragmentContext(protection.markdown,
+            protection.markdown === source ? tokens.links : undefined);
         const context = JSON.stringify([this.document.uri?.toString(), this.fragmentContext]);
         const known = rendered.context === context ? rendered.html : new Map<string, string>();
         rendered.context = context;
@@ -2514,9 +2518,17 @@ export class MarkdownDocument {
     }
 
     private createPlaceholderMarker(content: string, purpose: string): string {
+        // The parts of a file share their markers, so that the patterns that find
+        // them are not compiled again for each part.
+        const markers = this.footnoteContext?.markers;
+        const shared = markers?.get(purpose);
+        if (shared && !content.includes(shared)) {
+            return shared;
+        }
         for (let attempt = 0; attempt < 100; attempt++) {
             const marker = `MDW_${purpose}_${getNonce()}`;
             if (!content.includes(marker)) {
+                markers?.set(purpose, marker);
                 return marker;
             }
         }
