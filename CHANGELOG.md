@@ -12,6 +12,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - Show link definitions in quotations and in every list as read-only source, like definitions elsewhere. Some were hidden, and were removed from the file when an item was added to the list or the quotation was changed.
 
 ### Fixed
+- Show the alignment of table columns (`:---:` and `---:`) in the editor. All columns were shown aligned to the left, although the file and the exports had the alignment.
 - Fix files that could not be saved when an HTML comment or a tag such as "<pre>" was not closed and two or more blank lines followed.
 - Fix HTML that is not closed being turned into a code block when it contained a code fence or a link definition and another part of the file was edited.
 - Fix a code block at the start of a list item that is not closed in the file, as in "- ```sh". The next line that is not indented was shown as part of the code, and was written into it when another part of the file was edited.
