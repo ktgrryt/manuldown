@@ -646,7 +646,7 @@ export class MarkdownDocument {
                     }
                 });
                 markSingleLineBreaks(tokens);
-                this.showNestedDefinitions(tokens, opaqueBlockProtection.markdown);
+                this.showNestedDefinitions(tokens, opaqueBlockProtection.referenceSources);
                 const parts = marked.parser(tokens).split(listEndMarker);
                 if (endLists && parts.length !== sourceIndentAnnotatedMarkdown.split(listEndMarker).length) {
                     // A marker became part of the source of another block, such as HTML.
@@ -1573,6 +1573,7 @@ export class MarkdownDocument {
         markdown: string;
         sources: string[];
         referenceMarkers: string[];
+        referenceSources: Map<string, string>;
         restore: (html: string) => string;
         restoreSource: (source: string) => string;
     } {
@@ -1580,8 +1581,13 @@ export class MarkdownDocument {
         let protectedMarkdown = markdown;
         // What each marker, with the line endings around it, stands for in the source.
         const replacements: Array<{ text: string; source: string }> = [];
-        const restoreSource = (text: string): string =>
-            replacements.reduceRight((result, replacement) => result.split(replacement.text).join(replacement.source), text);
+        const restoreSource = (text: string): string => {
+            const result = replacements.reduceRight(
+                (value, replacement) => value.split(replacement.text).join(replacement.source), text);
+            // The line endings around a marker can be outside of the text.
+            return protectedBlocks.reduceRight((value, block) => value.split(block.marker).join(
+                block.kind === 'reference-definition' ? '' : block.source.replace(/(?:\r?\n)+$/, '')), result);
+        };
 
         const addProtectedBlock = (source: string, kind: string): string => {
             const marker = this.createPlaceholderMarker(
@@ -1715,30 +1721,36 @@ export class MarkdownDocument {
             const marker = addProtectedBlock(source, 'raw-html-block');
             const before = protectedMarkdown.slice(0, range.start);
             const after = protectedMarkdown.slice(range.end);
-            protectedMarkdown = before + (endsWithBlankLine(before) ? '' : '\n') + marker +
-                (source.endsWith('\n') ? markerAfterSeparator(after) : '') + after;
+            const text = (endsWithBlankLine(before) ? '' : '\n') + marker +
+                (source.endsWith('\n') ? markerAfterSeparator(after) : '');
+            replacements.push({ text, source });
+            protectedMarkdown = before + text + after;
         }
 
         // Extract only lexer-confirmed blocks before whitespace/list markers
         // are inserted. Their original delimiters and body remain trustworthy
         // source, and body rendering uses the ordinary document pipeline.
         for (const range of calloutRanges(protectedMarkdown).reverse()) {
-            const source = protectedMarkdown.slice(range.start, range.end);
+            const source = restoreSource(protectedMarkdown.slice(range.start, range.end));
             const marker = addProtectedBlock(source, (this.footnoteContext?.calloutDepth ?? 0) >= MAX_CALLOUT_DEPTH
                 ? 'callout-source' : 'callout');
             const before = protectedMarkdown.slice(0, range.start);
             const after = protectedMarkdown.slice(range.end);
-            protectedMarkdown = before + (endsWithBlankLine(before) ? '' : '\n') + marker + markerAfterSeparator(after) + after;
+            const text = (endsWithBlankLine(before) ? '' : '\n') + marker + markerAfterSeparator(after);
+            replacements.push({ text, source });
+            protectedMarkdown = before + text + after;
         }
 
         // Comment-delimited live TOCs remain one source block. The lexer-based
         // ranges exclude literal examples in fenced code and raw HTML.
         for (const range of markdownTocRanges(protectedMarkdown).reverse()) {
-            const source = protectedMarkdown.slice(range.start, range.end);
+            const source = restoreSource(protectedMarkdown.slice(range.start, range.end));
             const marker = addProtectedBlock(source, 'toc');
             const before = protectedMarkdown.slice(0, range.start);
             const after = protectedMarkdown.slice(range.end);
-            protectedMarkdown = before + (endsWithBlankLine(before) ? '' : '\n') + marker + markerAfterSeparator(after) + after;
+            const text = (endsWithBlankLine(before) ? '' : '\n') + marker + markerAfterSeparator(after);
+            replacements.push({ text, source });
+            protectedMarkdown = before + text + after;
         }
 
         // Extract definitions before Marked parses reference-style links. Their
@@ -1777,9 +1789,8 @@ export class MarkdownDocument {
                 footnoteOutput.push(segment);
                 continue;
             }
-            if (!endsWithBlankLine(footnoteOutput[footnoteOutput.length - 1])) {
-                footnoteOutput.push(segment.endsWith('\r\n') ? '\r\n' : '\n');
-            }
+            const separator = endsWithBlankLine(footnoteOutput[footnoteOutput.length - 1]) ? ''
+                : segment.endsWith('\r\n') ? '\r\n' : '\n';
 
             let endIndex = index;
             while (endIndex + 1 < footnoteSegments.length) {
@@ -1810,12 +1821,14 @@ export class MarkdownDocument {
                 endIndex++;
             }
 
-            const source = footnoteSegments.slice(index, endIndex + 1).join('');
+            const source = restoreSource(footnoteSegments.slice(index, endIndex + 1).join(''));
             const marker = addProtectedBlock(source, 'footnote-definition');
             const lineEnding = source.includes('\r\n')
                 ? '\r\n'
                 : '\n';
-            footnoteOutput.push(`${marker}${lineEnding}${lineEnding}`);
+            const text = `${separator}${marker}${lineEnding}${lineEnding}`;
+            replacements.push({ text, source });
+            footnoteOutput.push(text);
             index = endIndex;
         }
         protectedMarkdown = footnoteOutput.join('');
@@ -1831,7 +1844,7 @@ export class MarkdownDocument {
             if (pendingReferenceDefinitions.length === 0) {
                 return;
             }
-            const source = pendingReferenceDefinitions.join('');
+            const source = restoreSource(pendingReferenceDefinitions.join(''));
             const marker = addProtectedBlock(source, 'reference-definition');
             const sourceLineEnding = source.includes('\r\n') ? '\r\n' : '\n';
             const previousOutput = output[output.length - 1] || '';
@@ -1842,9 +1855,28 @@ export class MarkdownDocument {
             output.push(text);
             pendingReferenceDefinitions.length = 0;
         };
+        // The marker would split a paragraph, so only what Marked reads as a definition gets
+        // one. A definition cannot interrupt a paragraph.
+        const definitionRule = marked.Lexer.rules.block.gfm.def;
+        let place: 'start' | 'paragraph' | 'other' = 'start';
+        const updatePlace = (index: number, line: string): void => {
+            if (referenceFencedLines[index] || line.trim() === '' || this.endsBlock(line) ||
+                pendingReferenceDefinitions.length > 0 || /^ {0,3}(?:=+|-+)[ \t]*$/.test(line)) {
+                place = 'start';
+            } else if (footnoteInterruptingBlockPattern.test(line) || line.includes('|')) {
+                place = 'other';
+            } else if (place === 'start') {
+                place = /^(?: {4}| {0,3}\t)/.test(line) ? 'other' : 'paragraph';
+            }
+        };
+        const startsDefinition = (index: number): boolean => place !== 'paragraph' &&
+            definitionRule.test(segments.slice(index, index + 4).join('').replace(/\r\n/g, '\n'));
         let awaitingReferenceDestination = false;
         let lastReferenceLineWasBlank = false;
         for (const [index, segment] of segments.entries()) {
+            if (index > 0) {
+                updatePlace(index - 1, segments[index - 1].replace(/\r?\n$/, ''));
+            }
             const lineEnding = segment.endsWith('\r\n')
                 ? '\r\n'
                 : (segment.endsWith('\n') ? '\n' : '');
@@ -1875,7 +1907,7 @@ export class MarkdownDocument {
                 lastReferenceLineWasBlank = true;
                 continue;
             }
-            if (/^ {0,3}\[[^\]\r\n]+\]:[ \t]*\S/.test(line)) {
+            if (/^ {0,3}\[[^\]\r\n]+\]:[ \t]*\S/.test(line) && startsDefinition(index)) {
                 output.push(segment);
                 pendingReferenceDefinitions.push(segment);
                 lastReferenceLineWasBlank = false;
@@ -1884,7 +1916,8 @@ export class MarkdownDocument {
             if (
                 /^ {0,3}\[[^\]\r\n]+\]:[ \t]*$/.test(line) &&
                 index + 1 < segments.length &&
-                segments[index + 1].replace(/\r?\n$/, '').trim() !== ''
+                segments[index + 1].replace(/\r?\n$/, '').trim() !== '' &&
+                startsDefinition(index)
             ) {
                 output.push(segment);
                 pendingReferenceDefinitions.push(segment);
@@ -1908,10 +1941,13 @@ export class MarkdownDocument {
         flushReferenceDefinitions();
         protectedMarkdown = output.join('');
 
+        const referenceSources = new Map(protectedBlocks.filter(block => block.kind === 'reference-definition')
+            .map(block => [block.marker, block.source]));
         return {
             markdown: protectedMarkdown,
             sources: protectedBlocks.map(block => block.source),
-            referenceMarkers: protectedBlocks.filter(block => block.kind === 'reference-definition').map(block => block.marker),
+            referenceMarkers: Array.from(referenceSources.keys()),
+            referenceSources,
             restore: (html: string): string => {
                 let restoredHtml = html;
                 for (const block of protectedBlocks) {
@@ -1937,6 +1973,17 @@ export class MarkdownDocument {
                             new RegExp(`(?:<br\\b[^>]*>\\s*)?${escapedMarker}`, 'g'),
                             ''
                         );
+                        continue;
+                    }
+                    if (restoredHtml.includes(block.marker)) {
+                        // It is in other text or code, so show the source there. Leaving
+                        // the marker would make the file impossible to save.
+                        const replacement = replacements.find(({ text }) => text.includes(block.marker));
+                        for (const { text, source } of [
+                            ...(replacement ? [replacement] : []), { text: block.marker, source: block.source.trimEnd() },
+                        ]) {
+                            restoredHtml = restoredHtml.split(text).join(escapeOpaqueSourceForHtml(source));
+                        }
                     }
                 }
                 return restoredHtml;
@@ -1946,14 +1993,12 @@ export class MarkdownDocument {
     }
 
     /**
-     * Marked renders nothing for a definition. In a list or a quotation, where there is no
+     * Marked renders nothing for a definition. In a list, a quotation, or a callout in them, where there is no
      * marker that shows its source, it would be lost when that list or quotation changes.
      */
-    private showNestedDefinitions(tokens: Token[], markdown: string): void {
-        const hasMarker = (token: Token | undefined): boolean => {
-            const marker = token?.raw.match(/^\s*(MDW_OPAQUE_reference-definition_\w+)/)?.[1];
-            return marker !== undefined && markdown.includes(marker);
-        };
+    private showNestedDefinitions(tokens: Token[], referenceSources: ReadonlyMap<string, string>): void {
+        const markedSource = (token: Token | undefined): string | undefined =>
+            referenceSources.get(token?.raw.match(/^\s*(MDW_OPAQUE_reference-definition_\w+)/)?.[1] ?? '');
         const visit = (children: Token[]): void => {
             for (let first = 0; first < children.length; first++) {
                 if (children[first].type !== 'def') {
@@ -1964,7 +2009,19 @@ export class MarkdownDocument {
                     end++;
                 }
                 const next = children[end]?.type === 'space' ? children[end + 1] : children[end];
-                if (!hasMarker(next)) {
+                const shown = markedSource(next);
+                if (shown !== undefined && next.type === 'text') {
+                    // A marker is only restored from a paragraph of its own.
+                    const marker = next.raw.trim();
+                    if (referenceSources.has(marker)) {
+                        children.splice(children.indexOf(next), 1);
+                    }
+                } else if (shown !== undefined) {
+                    while (end > first && shown.includes(children[end - 1].raw.trim())) {
+                        end--;
+                    }
+                }
+                if (end > first) {
                     const source = children.slice(first, end).map(token => token.raw).join('').trimEnd() + '\n';
                     children.splice(first, end - first, {
                         type: 'listSourceIndent', raw: renderOpaqueSource(source, 'reference-definition', true),
@@ -1973,7 +2030,7 @@ export class MarkdownDocument {
             }
         };
         marked.walkTokens(tokens, token => {
-            if (token.type === 'list_item' || token.type === 'blockquote') {
+            if (token.type === 'list_item' || token.type === 'blockquote' || token.type === 'callout') {
                 visit(token.tokens ?? []);
             }
         });

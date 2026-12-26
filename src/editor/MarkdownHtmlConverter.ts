@@ -11,7 +11,7 @@ import {
     parseFootnoteDefinition,
     serializeFootnoteDefinition,
 } from './Footnotes';
-import { MarkdownSourceBlock, RenderedFragments, SourceFingerprints, markdownContentMatches, markdownDisplayMatches, preserveMarkdownSource } from './MarkdownSource';
+import { MarkdownSourceBlock, RenderedFragments, SourceFingerprints, differsInOneWord, markdownContentMatches, markdownDisplayMatches, preserveMarkdownSource, textEditCandidates } from './MarkdownSource';
 import { EmphasisBoundarySerializer } from './Emphasis';
 import { protectMarkdownTocs } from './MarkdownToc';
 import { normalizeInlineStructure } from './InlineStructure';
@@ -1199,6 +1199,27 @@ export class MarkdownHtmlConverter {
         return `[${content}](${href}${title ? ` "${title}"` : ''})`;
     }
 
+    /**
+     * When only text was changed, but more than that was written, make the change in the
+     * file itself, if that displays the edited document.
+     */
+    private applyTextEdit(written: string, original: { text: string; html: string }, document: vscode.TextDocument, editedHtml: string): string | null {
+        const { text: source, html: originalHtml } = original;
+        if (written === source || differsInOneWord(source, written)) {
+            return null;
+        }
+        const candidates = textEditCandidates(source, originalHtml, editedHtml, written,
+            text => this.escapeHtmlLikeText(this.turndownService.escape(text)));
+        for (const text of candidates) {
+            const html = new MarkdownDocument({ getText: () => text, uri: document.uri } as vscode.TextDocument).toHtml();
+            if (markdownDisplayMatches(html, editedHtml)) {
+                this.sourceCache = { text, html };
+                return text;
+            }
+        }
+        return null;
+    }
+
     /** Leave the layout of an edited block as it is in the file. */
     private keepSourceLayout(markdown: string, document: vscode.TextDocument, original: MarkdownDocument,
         editedHtml: string, sessionTrustedSources?: TrustedDocumentSources): string {
@@ -2126,8 +2147,8 @@ export class MarkdownHtmlConverter {
             let preservedSource = { html, restore: (value: string) => value };
             if (footnoteContext.depth === 0 && footnoteContext.preserveSource !== false) {
                 const cache = readSource();
-                preservedSource = preserveMarkdownSource(html, cache.text, cache.html, () =>
-                    cache.blocks ??= originalDocument.getSourceBlocks(this.renderedFragments), this.sourceFingerprints);
+                preservedSource = preserveMarkdownSource(html, cache.text, cache.html, match =>
+                    cache.blocks ??= match(originalDocument.getSourceBlocks(this.renderedFragments)), this.sourceFingerprints);
             } else if (footnoteContext.inlineSources?.length) {
                 preservedSource = preserveMarkdownSource(html, documentText, '', () => footnoteContext.inlineSources!);
             }
@@ -2695,11 +2716,18 @@ export class MarkdownHtmlConverter {
             if (documentText.replace(/\r\n?/g, '\n') !== this.convertedRegionsText) {
                 this.convertedRegions.clear();
             }
+            // Keeping the layout can replace the cache.
+            const original = readSource();
             const merged = this.keepSourceLayout(restoredMarkdown, document, originalDocument,
                 restoreSpaces(editedHtml), sessionTrustedSources);
             this.convertedRegionsText = merged === restoredMarkdown
                 ? this.preserveLiteralSourceSpelling(markdown, document, restore, restoredMarkdown)
                 : merged;
+            const textEdit = this.applyTextEdit(this.convertedRegionsText, original, document, restoreSpaces(editedHtml));
+            if (textEdit !== null) {
+                this.convertedRegions.clear();
+                this.convertedRegionsText = textEdit;
+            }
             return this.convertedRegionsText;
         } catch (error) {
             console.error('Error converting HTML to Markdown:', error);
