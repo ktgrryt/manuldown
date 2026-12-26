@@ -627,7 +627,9 @@ export class MarkdownDocument {
             let html = parse(true);
             if (html.includes(blanklineMarker) || html.includes(blockquoteEmptyLineMarker)) {
                 // Marked reads the list differently, so that a marker is not a paragraph.
-                html = parse(false);
+                html = parse(false)
+                    // Code that only Marked sees can contain them. The file could not be saved with them.
+                    .replace(new RegExp(`[ \\t]*(?:${blanklineMarker}|${blockquoteEmptyLineMarker})\\n?`, 'g'), '');
             }
             html = this.applyListItemSourceIndentMarkers(
                 html,
@@ -1578,6 +1580,12 @@ export class MarkdownDocument {
             }
             return first < index && (first === 0 || isBlankSegment(footnoteSegments[first - 1]));
         };
+        // Neither is a heading, a rule, a comment, code, or a formula.
+        const mathBlockEnds = new Set(footnoteSegments.map((segment, index) =>
+            segment.includes('$$') ? this.findMathBlockEnd(footnoteSegments, index) : -1));
+        const isAfterEndOfBlock = (index: number): boolean => footnoteFencedLines[index - 1] !== null ||
+            mathBlockEnds.has(index - 1) || this.endsBlock(footnoteSegments[index - 1]) ||
+            /^ {0,3}=+\s*$/.test(footnoteSegments[index - 1]) && index > 1 && !this.endsBlock(footnoteSegments[index - 2]);
         for (let index = 0; index < footnoteSegments.length; index++) {
             const segment = footnoteSegments[index];
             const line = segment.replace(/\r?\n$/, '');
@@ -1586,7 +1594,8 @@ export class MarkdownDocument {
             if (
                 footnoteFencedLines[index] ||
                 !footnoteDefinitionPattern.test(line) ||
-                !(endsWithBlankLine(footnoteOutput[footnoteOutput.length - 1]) || isAfterReferenceDefinitions(index))
+                !(endsWithBlankLine(footnoteOutput[footnoteOutput.length - 1]) || isAfterReferenceDefinitions(index) ||
+                    isAfterEndOfBlock(index))
             ) {
                 footnoteOutput.push(segment);
                 continue;
@@ -1877,7 +1886,11 @@ export class MarkdownDocument {
         const escapedMarker = infoMarker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         return {
             markdown: output.join(''),
+            // Without the class, the line was not a fence for Marked, as in "Body\n10. text\n    ```js a".
             restore: (html) => html.replace(
+                new RegExp(`(?<!class="language-)${escapedMarker}(\\d+)END`, 'g'),
+                (_match, index: string) => escapeAttribute(infoStrings[Number(index)] ?? '')
+            ).replace(
                 new RegExp(`class="language-${escapedMarker}(\\d+)END"`, 'g'),
                 (_match, index: string) => {
                     const info = infoStrings[Number(index)] ?? '';
