@@ -108,7 +108,7 @@ body.toc-resizing {
 .slash-command-menu,
 .search-bar,
 .md-table-dialog,
-.md-table-header-popover,
+.md-table-structure-bar,
 .md-image-cleanup-dialog {
     background: var(--md-ui-surface);
     color: var(--md-ui-foreground);
@@ -1075,7 +1075,7 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
     cursor: grabbing;
 }
 
-.md-table-header-popover {
+.md-table-structure-bar {
     position: fixed;
     z-index: 1200;
     display: inline-flex;
@@ -1087,8 +1087,56 @@ body.md-table-structure-dragging #editor .md-table-structure-handle {
     user-select: none;
 }
 
-.md-table-header-popover[hidden] {
+.md-table-structure-bar-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+}
+
+.md-table-structure-bar[hidden],
+.md-table-structure-bar-group[hidden] {
     display: none;
+}
+
+.md-table-structure-bar-group:not([hidden]) ~ .md-table-structure-bar-group {
+    padding-left: 4px;
+    border-left: 1px solid var(--md-ui-border);
+}
+
+.md-table-structure-bar-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--md-ui-radius);
+    background: transparent;
+    color: var(--md-ui-muted);
+    cursor: pointer;
+}
+
+.md-table-structure-bar-button:hover {
+    background: var(--md-ui-hover);
+    color: var(--md-ui-foreground);
+}
+
+.md-table-structure-bar-button[aria-pressed="true"] {
+    background: var(--md-ui-selected);
+    color: var(--md-ui-foreground);
+}
+
+.md-table-structure-bar-button:is(:focus-visible, :where([data-keyboard-focus]) :focus) {
+    outline: 1px solid var(--vscode-focusBorder, #007fd4);
+    outline-offset: -1px;
+}
+
+@media (forced-colors: active) {
+    .md-table-structure-bar-button[aria-pressed="true"] {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .md-table-header-toggle {
