@@ -106,3 +106,14 @@ test('an edit never changes another part of the file', () => {
     }
     assert.deepEqual(problems, []);
 });
+
+test('the blank line below a quotation that ends with a definition stays', () => {
+    for (const definition of ['[^1]: note', '[r]: https://example.com/', '<div>text</div>', '<!-- text -->']) {
+        const quotation = `> one\n>\n> ${definition}\n`;
+        // The quotation was changed and moved to the start, and the paragraph that is below it now was changed.
+        const changed = render(quotation).replace('one', 'one!');
+        const moved = save(`${changed}<p>first!</p><p>last</p>`, `first\n\n${quotation}\nlast\n`);
+        assert.equal(moved.replace(/^> $/gm, '>'), `> one!\n>\n> ${definition}\n\nfirst!\n\nlast\n`);
+        assert.match(render(moved), /<p>first!<\/p>/);
+    }
+});
