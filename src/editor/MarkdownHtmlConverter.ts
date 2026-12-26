@@ -16,6 +16,7 @@ import { EmphasisBoundarySerializer } from './Emphasis';
 import { protectMarkdownTocs } from './MarkdownToc';
 import { normalizeInlineStructure } from './InlineStructure';
 import { keepSourceLayout } from './SourceLayout';
+import { SourceHistory } from './SourceHistory';
 import { restoreTypedSpaces } from './TypedSpaces';
 import { isCalloutFormatChange, isCalloutTypeChange, parseCallout, serializeCallout } from './Callouts';
 import { formatTableHeaderComment, readTableHeaderConfigFromNode } from './TableHeaders';
@@ -173,6 +174,8 @@ export class MarkdownHtmlConverter {
     }
     private currentListIndent = '  ';
     public readonly sessionTrustedSources = new Map<string, TrustedDocumentSources>();
+    /** By the address of the file. */
+    public readonly sourceHistories = new Map<string, SourceHistory>();
     private nestedConverter?: MarkdownHtmlConverter;
     private currentEmptyListItemMarker: string | null = null;
     private currentMathBlockFenceInfo: string | null = null;
@@ -1593,6 +1596,19 @@ export class MarkdownHtmlConverter {
         }
     }
 
+    private getSourceHistory(document: vscode.TextDocument): SourceHistory | undefined {
+        const documentKey = document?.uri?.toString?.();
+        if (!documentKey) {
+            return undefined;
+        }
+        let history = this.sourceHistories.get(documentKey);
+        if (!history) {
+            history = new SourceHistory();
+            this.sourceHistories.set(documentKey, history);
+        }
+        return history;
+    }
+
     private getSessionTrustedSources(
         document: vscode.TextDocument,
         context: MarkdownConversionContext
@@ -2144,11 +2160,20 @@ export class MarkdownHtmlConverter {
                 ...(footnoteContext.trustedPlaceholders || []), ...protectedTocs.markers, ...new Set(spaceMarkers),
             ];
             const editedHtml = html;
-            let preservedSource = { html, restore: (value: string) => value };
+            let preservedSource: ReturnType<typeof preserveMarkdownSource> = { html, restore: value => value };
+            const history = footnoteContext.depth === 0 && footnoteContext.preserveSource !== false
+                ? this.getSourceHistory(document) : undefined;
             if (footnoteContext.depth === 0 && footnoteContext.preserveSource !== false) {
                 const cache = readSource();
+                history?.open(cache.text);
                 preservedSource = preserveMarkdownSource(html, cache.text, cache.html, match =>
-                    cache.blocks ??= match(originalDocument.getSourceBlocks(this.renderedFragments)), this.sourceFingerprints);
+                    cache.blocks ??= match(originalDocument.getSourceBlocks(this.renderedFragments)), this.sourceFingerprints, history);
+                if (preservedSource.earlier !== undefined) {
+                    this.convertedRegions.clear();
+                    this.convertedRegionsText = preservedSource.earlier;
+                    history?.write(preservedSource.earlier);
+                    return preservedSource.earlier;
+                }
             } else if (footnoteContext.inlineSources?.length) {
                 preservedSource = preserveMarkdownSource(html, documentText, '', () => footnoteContext.inlineSources!);
             }
@@ -2728,6 +2753,7 @@ export class MarkdownHtmlConverter {
                 this.convertedRegions.clear();
                 this.convertedRegionsText = textEdit;
             }
+            history?.write(this.convertedRegionsText);
             return this.convertedRegionsText;
         } catch (error) {
             console.error('Error converting HTML to Markdown:', error);

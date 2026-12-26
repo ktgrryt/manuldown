@@ -32,6 +32,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - Fix files that could not be saved, and content that was not shown, when a callout contained HTML.
 - Fix paragraphs that were split in two below a line such as "[name]: text" that is not a link definition, or a line such as "[name]:" being repeated when the heading below it was edited.
 - Fix definitions of links and footnotes in lists, quotations, and callouts in them that were not shown, and were removed from the file when the list was changed. The words behind the language of a code fence were lost in the same way below "$$" that is not closed.
+- Write the file as it was when an edit is undone. After replacing or deleting a large part of a file, Undo brought the text back, but lists got blank lines, numbered lists were numbered again, and "~~~" became "```", for example.
 - Write edits in long files to the file about twice as fast. In a file of several thousand lines, the first edit could hold up VS Code for seconds.
 
 ## [2.7.1] - 2026-12-25
