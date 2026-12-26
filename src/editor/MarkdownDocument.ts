@@ -602,6 +602,7 @@ export class MarkdownDocument {
                 const tokens = lexer.lex(sourceIndentAnnotatedMarkdown);
                 this.referenceLinks = tokens.links;
                 markSingleLineBreaks(tokens);
+                this.showNestedDefinitions(tokens, opaqueBlockProtection.markdown);
                 const parts = marked.parser(tokens).split(listEndMarker);
                 if (endLists && parts.length !== sourceIndentAnnotatedMarkdown.split(listEndMarker).length) {
                     // A marker became part of the source of another block, such as HTML.
@@ -1754,6 +1755,40 @@ export class MarkdownDocument {
                 return restoredHtml;
             }
         };
+    }
+
+    /**
+     * Marked renders nothing for a definition. In a list or a quotation, where there is no
+     * marker that shows its source, it would be lost when that list or quotation changes.
+     */
+    private showNestedDefinitions(tokens: Token[], markdown: string): void {
+        const hasMarker = (token: Token | undefined): boolean => {
+            const marker = token?.raw.match(/^\s*(MDW_OPAQUE_reference-definition_\w+)/)?.[1];
+            return marker !== undefined && markdown.includes(marker);
+        };
+        const visit = (children: Token[]): void => {
+            for (let first = 0; first < children.length; first++) {
+                if (children[first].type !== 'def') {
+                    continue;
+                }
+                let end = first + 1;
+                while (children[end]?.type === 'def' || children[end]?.type === 'space' && children[end + 1]?.type === 'def') {
+                    end++;
+                }
+                const next = children[end]?.type === 'space' ? children[end + 1] : children[end];
+                if (!hasMarker(next)) {
+                    const source = children.slice(first, end).map(token => token.raw).join('').trimEnd() + '\n';
+                    children.splice(first, end - first, {
+                        type: 'listSourceIndent', raw: renderOpaqueSource(source, 'reference-definition', true),
+                    });
+                }
+            }
+        };
+        marked.walkTokens(tokens, token => {
+            if (token.type === 'list_item' || token.type === 'blockquote') {
+                visit(token.tokens ?? []);
+            }
+        });
     }
 
     private renderCalloutBlock(source: string): string {
