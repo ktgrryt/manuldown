@@ -6,6 +6,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+## [2.7.2] - 2026-12-26
+
 ### Added
 - Align a table column with the buttons that appear above it when it is selected.
 
