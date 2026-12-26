@@ -363,6 +363,7 @@ export class TableManager {
         if (this.hoverInsert && this.hoverInsert.table) {
             e.preventDefault();
             this.stateManager.saveState();
+            this._focusEditorWithoutScroll();
             if (this.hoverInsert.type === 'col') {
                 this._insertColumn(this.hoverInsert.table, this.hoverInsert.index);
             } else if (this.hoverInsert.type === 'row') {
@@ -380,6 +381,7 @@ export class TableManager {
         if (!cellFromPoint && (isInTableWrapper || isEditorBackground) &&
             this._handleClickOutsideTable(e.clientX, e.clientY)) {
             e.preventDefault();
+            this._focusEditorWithoutScroll();
             this._clearInsertHover();
             this.clearCellSelection();
             return true;
@@ -388,6 +390,7 @@ export class TableManager {
         const edge = this._getEdgeFromTarget(e.target);
         if (edge) {
             e.preventDefault();
+            this._focusEditorWithoutScroll();
             this._clearInsertHover();
             this.clearCellSelection();
             const wrapper = edge.closest('.md-table-wrapper');
@@ -422,6 +425,7 @@ export class TableManager {
             const wrapper = e.target.closest && e.target.closest('.md-table-wrapper');
             if (wrapper) {
                 e.preventDefault();
+                this._focusEditorWithoutScroll();
                 this._clearInsertHover();
                 this.clearCellSelection();
                 const table = wrapper.querySelector('table');
@@ -461,6 +465,7 @@ export class TableManager {
                     const tableRect = table.getBoundingClientRect();
                     if (e.clientY > tableRect.bottom) {
                         e.preventDefault();
+                        this._focusEditorWithoutScroll();
                         this._clearInsertHover();
                         this.clearCellSelection();
                         this._moveCursorAfterWrapper(hitWrapper);
@@ -468,6 +473,7 @@ export class TableManager {
                     }
                     if (e.clientY < tableRect.top) {
                         e.preventDefault();
+                        this._focusEditorWithoutScroll();
                         this._clearInsertHover();
                         this.clearCellSelection();
                         this._moveCursorBeforeWrapper(hitWrapper);
@@ -492,6 +498,7 @@ export class TableManager {
             // Shift-click explicitly selects the cell; an ordinary click leaves
             // native text placement and selection to the browser.
             e.preventDefault();
+            this._focusEditorWithoutScroll();
             this.selectCellRange(cell, cell);
             this._setCursorToCellStart(cell);
         }
@@ -2677,7 +2684,8 @@ export class TableManager {
     _focusEditorWithoutScroll() {
         if (!this.editor || typeof this.editor.focus !== 'function') return;
         const doc = this.editor.ownerDocument || (typeof document !== 'undefined' ? document : null);
-        if (doc && doc.activeElement === this.editor) return;
+        const hasFocus = typeof doc?.hasFocus === 'function' ? doc.hasFocus() : true;
+        if (doc && doc.activeElement === this.editor && hasFocus) return;
         const prevScrollTop = this.editor.scrollTop;
         const prevScrollLeft = this.editor.scrollLeft;
         try {
