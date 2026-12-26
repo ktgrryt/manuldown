@@ -49,11 +49,11 @@ test('a selected row or column shows the controls that apply to it', { timeout: 
     const { clickHandle, controls, press, pointAt, mouse, savedMarkdown, evaluate } = await openTable(t);
     assert.deepEqual(await controls(), []);
     for (const [handle, expected] of [
-        [COLUMN(1), ['Align left', 'Align center', 'Align right', 'Header column', 'Delete column']],
+        [COLUMN(1), ['Align left', 'Align center', 'Align right', 'Header column']],
         // Without Escape in between: the handles stay in reach while a column is selected.
-        [ROW(1), ['Delete row']],
-        [COLUMN(2), ['Align left', 'Align center*', 'Align right', 'Delete column']],
-        [HEADER_ROW, ['Header row*', 'Delete row']],
+        [ROW(1), []],
+        [COLUMN(2), ['Align left', 'Align center*', 'Align right']],
+        [HEADER_ROW, ['Header row*']],
     ]) {
         await clickHandle(handle);
         assert.deepEqual(await controls(), expected, handle);
@@ -68,13 +68,13 @@ test('a selected row or column shows the controls that apply to it', { timeout: 
     await mouse('mousePressed', point, 1);
     assert.deepEqual(await controls(), []);
     await mouse('mouseReleased', point);
-    assert.equal((await controls()).length, 4);
+    assert.equal((await controls()).length, 3);
     assert.equal(await savedMarkdown(TABLE), TABLE);
     assert.deepEqual(await evaluate('editorErrors'), []);
 });
 
-test('the bar aligns a column and deletes rows and columns, with undo', { timeout: 60_000 }, async t => {
-    const { reset, clickHandle, clickButton, controls, savedMarkdown, undo, evaluate } = await openTable(t);
+test('the bar aligns a column and Backspace deletes rows and columns, with undo', { timeout: 60_000 }, async t => {
+    const { reset, press, clickHandle, clickButton, controls, savedMarkdown, undo, evaluate } = await openTable(t);
     const divider = async () => (await savedMarkdown(TABLE)).split('\n')[3];
     await clickHandle(COLUMN(1));
     await clickButton('Align right');
@@ -87,16 +87,16 @@ test('the bar aligns a column and deletes rows and columns, with undo', { timeou
     for (let count = 0; count < 3; count++) await undo();
     assert.equal(await savedMarkdown(TABLE), TABLE);
 
-    for (const [handle, button, expected] of [
-        [ROW(1), 'Delete row', 'before\n\n| a | b |\n| --- | :-: |\n| e | f |\n\nafter\n'],
-        [COLUMN(2), 'Delete column', 'before\n\n| a |\n| --- |\n| c |\n| e |\n\nafter\n'],
+    for (const [handle, key, expected] of [
+        [ROW(1), 'Backspace', 'before\n\n| a | b |\n| --- | :-: |\n| e | f |\n\nafter\n'],
+        [COLUMN(2), 'Backspace', 'before\n\n| a |\n| --- |\n| c |\n| e |\n\nafter\n'],
     ]) {
         await reset(TABLE);
         await clickHandle(handle);
-        await clickButton(button);
+        await press(key);
         assert.equal(await savedMarkdown(TABLE), expected);
         await undo();
-        assert.equal(await savedMarkdown(TABLE), TABLE, `${button}: undone`);
+        assert.equal(await savedMarkdown(TABLE), TABLE, `${handle}: undone`);
     }
     assert.deepEqual(await evaluate('editorErrors'), []);
 });
@@ -111,7 +111,7 @@ test('the bar is above the handle, or below when there is no space above', { tim
             : bar.bottom <= handle.top ? 'above' : bar.top < handle.bottom ? 'over'
             : bar.top - handle.bottom < 12 ? 'below' : 'far below';
     })()`);
-    for (const handle of [COLUMN(1), COLUMN(2), ROW(2)]) {
+    for (const handle of [COLUMN(1), COLUMN(2), HEADER_ROW]) {
         await clickHandle(handle);
         assert.equal(await place(handle), 'above', handle);
     }
@@ -128,10 +128,10 @@ test('the bar is above the handle, or below when there is no space above', { tim
 });
 
 test('the bar works with the keyboard', { timeout: 60_000 }, async t => {
-    const { reset, place, press, controls, focused, savedMarkdown, evaluate } = await openTable(t);
+    const { reset, place, press, type, controls, focused, savedMarkdown, evaluate } = await openTable(t);
     await place('c', 1);
     await press('Control+Alt+ArrowDown');
-    assert.equal((await controls()).length, 5);
+    assert.equal((await controls()).length, 4);
     await press('Tab');
     assert.equal(await focused(), 'Align left');
     await press('ArrowRight');
@@ -141,10 +141,10 @@ test('the bar works with the keyboard', { timeout: 60_000 }, async t => {
     assert.match((await savedMarkdown(TABLE)).split('\n')[3], /^\| -+: \| :-+: \|$/);
     assert.equal(await focused(), 'Align right');
     for (let count = 0; count < 3; count++) await press('ArrowLeft');
-    assert.equal(await focused(), 'Delete column', 'the arrow keys go around');
+    assert.equal(await focused(), 'Header column', 'the arrow keys go around');
     await press('Tab');
     assert.equal(await focused(), 'editor');
-    assert.equal((await controls()).length, 5, 'the column stays selected');
+    assert.equal((await controls()).length, 4, 'the column stays selected');
     await press('Tab');
     await press('Escape');
     assert.equal(await focused(), 'editor');
@@ -153,10 +153,18 @@ test('the bar works with the keyboard', { timeout: 60_000 }, async t => {
     await reset(TABLE);
     await place('c', 1);
     await press('Control+Alt+ArrowRight');
-    await press('Tab');
-    assert.equal(await focused(), 'Delete row');
-    await press('Enter');
+    assert.deepEqual(await controls(), []);
+    await press('Backspace');
     assert.equal(await savedMarkdown(TABLE), 'before\n\n| a | b |\n| --- | :-: |\n| e | f |\n\nafter\n');
     assert.equal(await focused(), 'editor');
+
+    // Without a bar, Tab goes to a cell.
+    await reset(TABLE);
+    await place('c', 1);
+    await press('Control+Alt+ArrowRight');
+    await press('Tab');
+    assert.equal(await focused(), 'editor');
+    await type('Q');
+    assert.match(await savedMarkdown(TABLE), /Q/);
     assert.deepEqual(await evaluate('editorErrors'), []);
 });

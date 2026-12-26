@@ -7,10 +7,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 ## [Unreleased]
 
 ### Added
-- Align or delete a table column, or delete a row, with the buttons that appear above it when it is selected.
+- Align a table column with the buttons that appear above it when it is selected.
 
 ### Changed
-- `Tab` with a table row or column selected moves to these buttons. It went to a cell before.
+- `Tab` with a table column or the header row selected moves to the buttons above it. It went to a cell before.
 - Update Mermaid from 11 to 13. Some diagrams look different: flowchart nodes are larger with right-angled branches, and mindmaps spread horizontally. Text on custom-colored nodes and in ER diagram rows is easier to read.
 - Update KaTeX to 0.19.
 - Show link definitions in quotations and in every list as read-only source, like definitions elsewhere. Some were hidden, and were removed from the file when an item was added to the list or the quotation was changed.
