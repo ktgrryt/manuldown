@@ -9,6 +9,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 ### Changed
 - Update Mermaid from 11 to 13. Some diagrams look different: flowchart nodes are larger with right-angled branches, and mindmaps spread horizontally. Text on custom-colored nodes and in ER diagram rows is easier to read.
 - Update KaTeX to 0.19.
+- Show link definitions in quotations and in every list as read-only source, like definitions elsewhere. Some were hidden, and were removed from the file when an item was added to the list or the quotation was changed.
 
 ### Fixed
 - Fix files that could not be saved when an HTML comment or a tag such as "<pre>" was not closed and two or more blank lines followed.
