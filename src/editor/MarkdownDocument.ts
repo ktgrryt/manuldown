@@ -1010,6 +1010,8 @@ export class MarkdownDocument {
         // The innermost item that the line belongs to. Its other lines move with
         // it, or code in the item would end at its first line.
         let currentItem: { level: ListLevel; quoteDepth: number } | null = null;
+        // Whether there was one before the line that is being read.
+        let wasInItem = false;
         const indentWithItem = (line: string): string => {
             if (!currentItem || currentItem.level.sourceContentColumn === currentItem.level.parserContentColumn) {
                 return line;
@@ -1031,6 +1033,7 @@ export class MarkdownDocument {
         // item. Forgetting that parent made a following child list reopen
         // inside a separate, empty indent wrapper.
         const keepContinuedItems = (line: string): void => {
+            wasInItem = currentItem !== null;
             currentItem = null;
             for (const [quotePrefix, stack] of Array.from(activeListStacks)) {
                 const quoteDepth = quotePrefix.match(/>/g)?.length ?? 0;
@@ -1060,12 +1063,14 @@ export class MarkdownDocument {
         // Text that continues a paragraph stays in the item, and must not be cut from it.
         const endWrapper = (line: string, index: number): void => {
             const continuesText = index > 0 && !fencedLines[index] && !fencedLines[index - 1] && !this.endsBlock(segments[index - 1]);
-            mayBeInDroppedItem = continuesText && (mayBeInDroppedItem || !currentItem);
+            mayBeInDroppedItem = continuesText && (mayBeInDroppedItem || wasInItem && !currentItem);
             if (!wrappedItem || !listEndMarker) {
                 return;
             }
             const { quoteDepth, contentColumn, level: { sourceIndent } } = wrappedItem;
-            const content = new RegExp(`^((?:[ \\t]*>[ \\t]?){${quoteDepth}})([ \\t]*)(>?)`).exec(line);
+            const content = new RegExp(
+                `^((?:[ \\t]*>[ \\t]?){${quoteDepth}})([ \\t]*)(>|#{1,6}(?=[ \\t]|$)|(?=([*_-])(?:[ \\t]*\\4){2,}[ \\t]*$)|)`
+            ).exec(line);
             const column = content ? widthAfter(content[1], content[2]) : 0;
             if (content && (column >= contentColumn || content[1].length + content[2].length === line.length)) {
                 return;
@@ -1076,8 +1081,14 @@ export class MarkdownDocument {
             if (Math.min(column, sourceIndent) >= sourceContentColumn + 4) {
                 return;
             }
-            const startsQuote = content?.[3] === '>' && column < 4;
-            if (content && !startsQuote && continuesText) {
+            // A quotation, a heading, or a rule. Below text that is not in the item, dashes
+            // can underline a heading.
+            const isBelowItem = (): boolean => {
+                const above = new RegExp(`^((?:[ \\t]*>[ \\t]?){${quoteDepth}})([ \\t]*)(?:[*+-]|\\d+[.)]|)(?=[ \\t]|$)|`).exec(segments[index - 1])!;
+                return above[0] !== '' && (/\S$/.test(above[0]) || widthAfter(above[1], above[2]) >= contentColumn);
+            };
+            const startsBlock = column < 4 && (content?.[3] || content?.[4] && (content[4] !== '-' || isBelowItem()));
+            if (content && !startsBlock && continuesText) {
                 return;
             }
             if (content) {

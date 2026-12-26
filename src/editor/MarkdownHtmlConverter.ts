@@ -186,6 +186,8 @@ export class MarkdownHtmlConverter {
     } | undefined;
 
     private readonly convertedRegions = new Map<string, string>();
+    /** The file that they were written for. */
+    private convertedRegionsText = '';
     private readonly renderedFragments: RenderedFragments = { context: '', html: new Map() };
 
     private initializeTurndownService(): void {
@@ -2687,11 +2689,17 @@ export class MarkdownHtmlConverter {
             if (footnoteContext.depth !== 0 || footnoteContext.preserveSource === false) {
                 return restoredMarkdown;
             }
+            // How a part is written also depends on what is around it, so what was
+            // written for another file, or before a change elsewhere, does not apply.
+            if (documentText.replace(/\r\n?/g, '\n') !== this.convertedRegionsText) {
+                this.convertedRegions.clear();
+            }
             const merged = this.keepSourceLayout(restoredMarkdown, document, originalDocument,
                 restoreSpaces(editedHtml), sessionTrustedSources);
-            return merged === restoredMarkdown
+            this.convertedRegionsText = merged === restoredMarkdown
                 ? this.preserveLiteralSourceSpelling(markdown, document, restore, restoredMarkdown)
                 : merged;
+            return this.convertedRegionsText;
         } catch (error) {
             console.error('Error converting HTML to Markdown:', error);
             throw error;

@@ -19,7 +19,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - Fix the line below a list item that is only a heading, a rule, or HTML, as in "- # Title". When that line is not indented, it was shown as part of the item, and was indented when another part of the file was edited.
 - Fix files that could not be saved when a code fence with more than a language, as in "```js title=...", was below "10. text" that directly follows a paragraph, or behind "- - [ ]".
 - Show a footnote that is directly below a heading, a rule, a comment, code, or a formula as a footnote. It was shown as source, and a blank line was added above it when another part of the file was edited.
-- Fix text below a list that is indented by two or three spaces. When the text was indented, too, it was treated as part of the list, and the list was rewritten with an extra empty item when another part of the file was edited.
+- Fix text, headings, and rules below a list that is indented by two or three spaces. When they were indented, too, they were treated as part of the list, and the list was rewritten with an extra empty item when another part of the file was edited.
+- Fix a list that could be indented differently on save when another file with the same list was edited before.
 - Fix a link definition at the start of a list item, as in "- [name]: https://example.com". Links could not use it, and the definition and those links were turned into plain text when another part of the file was edited. It is shown as read-only source now, like definitions elsewhere.
 
 ## [2.7.1] - 2026-12-25

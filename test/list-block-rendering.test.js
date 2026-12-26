@@ -256,3 +256,34 @@ test('text that only looks like a link definition stays text in an item', () => 
     }
     assert.match(render('- [x]:\n  ```\n  a\n  ```\n'), /\[x\]:<pre><code>a\n<\/code>/);
 });
+
+test('text below an indented list stays out of it, whatever is above the list', () => {
+    const { render, save } = require('./helpers/markdown-conversion');
+    const lists = ['  - a\n\n  after', '  - a\n  > after', '   1. a\n\n   after', '    - a\n\n  after', '  - # a\n  after'];
+    for (const above of ['one\ntwo\n\n', 'H\n===\n\n', 'H\n===\n', 'H\n---\n\n', '| a |\n| - |\n| 1 |\n\n', '> one\n> two\n\n', '- x\n\none\ntwo\n\n', '# H\none\ntwo\n\n']) {
+        for (const list of lists) {
+            const file = `first\n\n${above}${list}\n`;
+            const html = render(file);
+            assert.match(html, /<\/ul>\s*<\/li>\s*<\/ul>\s*<(?:p|blockquote)>|<\/ol>\s*<\/li>\s*<\/ol>\s*<(?:p|blockquote)>/, file);
+            assert.equal(save(html.replace('>first<', '>first!<'), file), file.replace('first', 'first!'));
+        }
+    }
+    // Unlike text, these do not continue the text of the item directly above them.
+    for (const below of ['  # after', '  ***\n\n  after', '  ---\n\n  after', '  ___', '  > after']) {
+        for (const list of ['  - a', '   1. a', '> x\n\n  - a\n  - b']) {
+            const file = `first\n\n${list}\n${below}\n`;
+            const html = render(file);
+            assert.match(html, /<\/(ul|ol)>\s*<\/li>\s*<\/\1>\s*<(?:h1|hr|blockquote)/, file);
+            assert.equal(save(html.replace('>first<', '>first!<'), file), file.replace('first', 'first!'));
+        }
+    }
+    // The dashes underline a heading that is not in the list, and are no rule.
+    const heading = 'first\n\n  - a\n    # h\nH\n---\n';
+    assert.match(render(heading), /<h2[^>]*>H<\/h2>/);
+    assert.equal(save(render(heading).replace('>first<', '>first!<'), heading), heading.replace('first', 'first!'));
+    // Here, the line that is not indented continues the text of the outer item, which contains the list.
+    for (const list of lists.slice(0, 2)) {
+        const file = `first\n\n- x\ny\nz\n\n${list}\n`;
+        assert.equal(save(render(file).replace('>first<', '>first!<'), file), file.replace('first', 'first!'));
+    }
+});

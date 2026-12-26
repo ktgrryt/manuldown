@@ -42,3 +42,11 @@ test('a footnote directly below a heading, a rule, a comment, or code is a footn
         assert.doesNotMatch(html, /data-mdw-footnote-definition/, block);
     }
 });
+
+test('saving a file does not depend on the files that were saved before it', () => {
+    const edit = file => save(render(file).replace('>first<', '>first!<'), file);
+    // The same item is in another list there.
+    edit('first\n\n| a |\n| - |\n| 1 |\n\n    - [ ] **c**\nafter\n\n1. x\n   y\n\n   1. b\n\n  - c\n');
+    const file = 'first\n\none\ntwo\nthree\n\n\n      - **c**\n      - [ ] b\n      - # h\n   - c\n';
+    assert.equal(edit(file), file.replace('first', 'first!'));
+});
