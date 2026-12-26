@@ -537,7 +537,7 @@ export class MarkdownDocument {
                 '(?=[^\\n]*\\n {0,3}(?=[^\\n]*[|:])\\|?[ \\t]*:?-+:?[ \\t]*(?:\\|[ \\t]*:?-+:?[ \\t]*)*\\|?[ \\t]*(?:\\n|$))'
             );
             const listFenceMarker = `(${listIndentMarkerPrefix}\\d+M[0-9a-f]{2})F(\\d+)END`;
-            const parse = (keepInListItems: boolean, endLists = true): string => {
+            const parse = (keepInListItems: boolean, endLists = true, literalLines = new Set<number>()): string => {
                 const blockquoteBlankPreservedMarkdown = this.preserveEmptyBlockquoteLines(
                     escapedPlaceholderMarkdown,
                     blockquoteEmptyLineMarker,
@@ -549,12 +549,15 @@ export class MarkdownDocument {
                     keepInListItems
                 );
                 const itemsWithSecondLine = new Set<string>();
+                const itemLines: number[] = [];
                 const sourceIndentAnnotatedMarkdown = this.annotateListItemSourceIndents(
                     preprocessedMarkdown,
                     listIndentWrapperMarker,
                     endLists ? listEndMarker : '',
                     listIndentMarkerPrefix,
-                    itemsWithSecondLine
+                    itemsWithSecondLine,
+                    literalLines,
+                    itemLines
                 );
                 const lexer: InstanceType<typeof marked.Lexer> = new marked.Lexer({
                     ...marked.defaults,
@@ -614,12 +617,17 @@ export class MarkdownDocument {
                     Object.assign(lexer.tokens.links, this.footnoteContext.links);
                 }
                 const tokens = lexer.lex(sourceIndentAnnotatedMarkdown);
+                const linesInSource = this.findItemLinesInSource(tokens, listIndentMarkerPrefix, itemLines);
+                if (linesInSource.length > 0) {
+                    // They are not items, and the source is kept for saving, so it must not be changed.
+                    return parse(keepInListItems, endLists, new Set([...literalLines, ...linesInSource]));
+                }
                 this.referenceLinks = tokens.links;
                 markSingleLineBreaks(tokens);
                 const parts = marked.parser(tokens).split(listEndMarker);
                 if (endLists && parts.length !== sourceIndentAnnotatedMarkdown.split(listEndMarker).length) {
                     // A marker became part of the source of another block, such as HTML.
-                    return parse(keepInListItems, false);
+                    return parse(keepInListItems, false, literalLines);
                 }
                 let html = parts.join('')
                     // Move the marker of an item from the language of its code to the front.
@@ -880,6 +888,38 @@ export class MarkdownDocument {
         return root.innerHTML;
     }
 
+    /**
+     * The lines with the marker of a list item that are part of HTML or a link. `itemLines`
+     * has the line of each marker.
+     */
+    private findItemLinesInSource(tokens: Token[], markerPrefix: string, itemLines: number[]): number[] {
+        const keepsSource = (token: Token): boolean => token.type === 'html' || token.type === 'link';
+        let found = false;
+        marked.walkTokens(tokens, token => {
+            found ||= keepsSource(token) && token.raw.includes(markerPrefix);
+        });
+        if (!found) {
+            return [];
+        }
+        const lines: number[] = [];
+        const countMarkers = (list: Token[]): number =>
+            list.reduce((count, token) => count + token.raw.split(markerPrefix).length - 1, 0);
+        const visit = (list: Token[], first: number): void => {
+            for (const token of list) {
+                const count = countMarkers([token]);
+                const children: Token[] = (token.type === 'list' ? token.items : (token as Tokens.Generic).tokens) ?? [];
+                if (keepsSource(token)) {
+                    lines.push(...itemLines.slice(first, first + count));
+                } else if (count > 0 && countMarkers(children) === count) {
+                    visit(children, first);
+                }
+                first += count;
+            }
+        };
+        visit(tokens, 0);
+        return lines;
+    }
+
     private detectListIndentSize(markdown: string): number | null {
         const fencedLines = getFencedCodeLines(markdown);
         const fencedMask = fencedLines.map((entry) => Boolean(entry && entry.kind !== 'open'));
@@ -920,7 +960,11 @@ export class MarkdownDocument {
         indentWrapperMarker: string,
         listEndMarker: string,
         sourceIndentMarkerPrefix: string,
-        itemsWithSecondLine: Set<string>
+        itemsWithSecondLine: Set<string>,
+        // Lines that look like items but are not.
+        literalLines: ReadonlySet<number>,
+        // Receives the line of each source indent marker, in order.
+        itemLines: number[]
     ): string {
         const segments = markdown.match(/[^\n]*\n|[^\n]+$/g);
         if (!segments || segments.length === 0) {
@@ -1047,7 +1091,7 @@ export class MarkdownDocument {
             }
 
             // TeX lines such as "+ c" or "- x" in a "$$" block are not items.
-            if (index <= mathBlockEnd) {
+            if (index <= mathBlockEnd || literalLines.has(index)) {
                 output.push(indentWithItem(segment));
                 continue;
             }
@@ -1180,6 +1224,7 @@ export class MarkdownDocument {
                 ? `${fence[1]}${itemMarker}F${fence[2].length}END${fence[3]}`
                 : `${itemMarker}END ${rest || '&nbsp;'}`;
             output.push(markerPrefix + itemText + lineEnding);
+            itemLines.push(index);
             // For the items around this one, Marked takes the line below code that is not
             // closed as a continuation of their text. Only a bullet or "1." is an item
             // wherever it stands; others may be text of the paragraph above.

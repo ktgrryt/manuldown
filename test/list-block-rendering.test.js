@@ -174,6 +174,26 @@ test('a line that is not indented still continues the text of an item', () => {
     }
 });
 
+test('lines that look like list items in an HTML block stay as they are', () => {
+    const { render, save } = require('./helpers/markdown-conversion');
+    for (const block of ['<div>\n- b', '<div>\n      - b', '</div>\n- b\n  - c', '<div>\n1. b\n2. c', '<div>\ntext\n- b', '<br>\n- b', '<p>\n* b', '<div>\n-\n---', '<div>\n- [ ] t\n-   ',
+        '<details>\n<summary>S</summary>\n- b', '<div>\n- ```\n  a', '<div>\n- [x]: /a', '<div>\n> - b', '<div>\n- <b>x</b>', '<div>\n-\tb', '> <div>\n> - b', '- x\n\n  <div>\n  - b',
+        '- b\n\n<div>\n- b\n\n- b', '  - a\n\n  <div>\n  - b', 'text <b\n2) c>x</b>', '[a\n2) b][x]\n\n[x]: /a']) {
+        for (const file of [`${block}\n\nmore\n`, `- b\n\ntext\n\n${block}\n\n- b\n\nmore\n`]) {
+            const html = render(file);
+            assert.doesNotMatch(html, /MDW_/);
+            for (const [, source] of html.matchAll(/data-mdw-opaque-source="([^"]*)"/g)) {
+                assert.doesNotMatch(Buffer.from(source, 'base64').toString(), /MDW_/, file);
+            }
+            assert.equal(save(html, file), file);
+            assert.equal(save(html.replace('>more<', '>more!<'), file), file.replace('more', 'more!'));
+        }
+    }
+    // Only the lines in the HTML block are not items.
+    const items = render('- b\n\n<div>\n- b\n\n- b\n').match(/<li data-mdw-source-indent="0"/g);
+    assert.equal(items.length, 2);
+});
+
 test('text below an indented list is not part of the list, and the list stays as it is', () => {
     const { render, save } = require('./helpers/markdown-conversion');
     const { createWindow } = require('@mixmark-io/domino');
