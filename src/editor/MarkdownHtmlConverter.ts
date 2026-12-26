@@ -1620,7 +1620,7 @@ export class MarkdownHtmlConverter {
             `${html}\n${documentText}`,
             'OPAQUE_SOURCE'
         );
-        const preservedSources: Array<{ marker: string; source: string; block: boolean }> = [];
+        const preservedSources: Array<{ marker: string; source: string; block: boolean; endsContainer: boolean }> = [];
         let renderedOpaqueSources: Set<string> | undefined;
 
         const isRenderedOpaqueSource = (kind: string, lfDecoded: string): boolean => {
@@ -1686,7 +1686,10 @@ export class MarkdownHtmlConverter {
                 return;
             }
             const marker = `${placeholderNamespace}${block ? 'BLOCK' : 'INLINE'}${preservedSources.length}END`;
-            preservedSources.push({ marker, source, block });
+            preservedSources.push({
+                marker, source, block,
+                endsContainer: !node.nextElementSibling && /^(?:BLOCKQUOTE|LI)$/.test(node.parentElement?.nodeName ?? ''),
+            });
             if (block) {
                 const replacement = dom.createElement('p');
                 replacement.textContent = marker;
@@ -1750,9 +1753,11 @@ export class MarkdownHtmlConverter {
                     // owns its trailing newline(s), consume those generated
                     // separators; otherwise keep them so the next block is not
                     // glued onto the restored line (e.g. a quote-source block).
-                    const trailingPattern = preserved.block && preserved.source.endsWith('\n')
-                        ? '(?:\\r?\\n){0,2}'
-                        : '';
+                    // At the end of a quotation or an item, they separate that from
+                    // the block below it, which would continue the last line.
+                    const trailingPattern = !preserved.block || !preserved.source.endsWith('\n') ? ''
+                        : preserved.endsContainer && !preserved.source.endsWith('\n\n') ? '(?:\\r?\\n)?'
+                            : '(?:\\r?\\n){0,2}';
                     if (preserved.block) {
                         restored = restored.replace(
                             new RegExp(`(^|\\n)([^\\n]*)${this.escapeRegExp(preserved.marker)}${trailingPattern}`, 'g'),
