@@ -6,6 +6,9 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+### Fixed
+- Fix Undo (`Cmd+Z` / `Ctrl+Z`) and other editor shortcuts showing "Open a ManulDown editor to use document history." when a ManulDown tab is active, including right after adding a table column or row from the hover insert line.
+
 ## [2.7.2] - 2026-12-26
 
 ### Added
