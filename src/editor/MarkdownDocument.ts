@@ -1222,7 +1222,8 @@ export class MarkdownDocument {
             for (let depth = parentDepth + 1; depth < sourceDepth; depth++) {
                 // Each level starts at the content of the one around it at least.
                 const wrapperIndent = Math.max(depth * parserNestedIndent, wrapperContentColumn);
-                output.push(`${blockquotePrefix}${' '.repeat(wrapperIndent)}${marker} ${indentWrapperMarker}${lineEnding}`);
+                // The last line of a file can be without a line break, but the item follows this one.
+                output.push(`${blockquotePrefix}${' '.repeat(wrapperIndent)}${marker} ${indentWrapperMarker}${lineEnding || '\n'}`);
                 wrapperContentColumn = wrapperIndent + marker.length + 1;
             }
 
