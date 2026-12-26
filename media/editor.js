@@ -3933,7 +3933,8 @@ import { isChildFrameMessageSource } from './modules/MessageSourceGuard.js';
     }
 
     function focusEditorWithoutScroll() {
-        if (document.activeElement === editor) return;
+        const hasFocus = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
+        if (document.activeElement === editor && hasFocus) return;
         try {
             editor.focus({ preventScroll: true });
         } catch (focusError) {

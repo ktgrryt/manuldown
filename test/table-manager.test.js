@@ -1025,3 +1025,52 @@ test('handlePaste falls back to selectedCells[0] when selectionRange is null and
         Object.assign(global, original);
     }
 });
+
+test('hover column insertion focuses the editor even when the iframe does not have focus', async () => {
+    const { TableManager } = await tableManagerModulePromise;
+    const manager = Object.create(TableManager.prototype);
+    const events = [];
+    const table = {};
+    const ownerDocument = {
+        activeElement: null,
+        hasFocus: () => false,
+    };
+    const editor = {
+        ownerDocument,
+        scrollTop: 0,
+        scrollLeft: 0,
+        focus(options) {
+            events.push(['focus', options]);
+        },
+    };
+    ownerDocument.activeElement = editor;
+
+    manager.editor = editor;
+    manager.structureBar = null;
+    manager.hoverInsert = { table, type: 'col', index: 1 };
+    manager.cancelCellDrag = () => {};
+    manager._getStructureHandleInfoFromTarget = () => null;
+    manager.hasStructureSelection = () => false;
+    manager.stateManager = { saveState: () => events.push(['saveState']) };
+    manager._insertColumn = (...args) => events.push(['insertColumn', ...args]);
+    manager._refreshInsertHoverFromPoint = () => {};
+    manager.notifyChange = () => events.push(['notifyChange']);
+
+    const handled = manager.handleMouseDown({
+        button: 0,
+        target: null,
+        clientX: 10,
+        clientY: 10,
+        preventDefault: () => events.push(['preventDefault']),
+    });
+
+    assert.equal(handled, true);
+    assert.deepEqual(events, [
+        ['preventDefault'],
+        ['saveState'],
+        ['focus', { preventScroll: true }],
+        ['insertColumn', table, 1],
+        ['notifyChange'],
+    ]);
+});
+

@@ -2129,6 +2129,51 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         }
     }
 
+    private getActiveTabWebviewPanel(allPanels: readonly vscode.WebviewPanel[]): vscode.WebviewPanel | null {
+        const activeTab = vscode.window.tabGroups?.activeTabGroup?.activeTab;
+        const input = activeTab?.input;
+        const tabInputCustomCtor = vscode.TabInputCustom;
+        if (
+            typeof tabInputCustomCtor !== 'function' ||
+            !(input instanceof tabInputCustomCtor) ||
+            input.viewType !== MarkdownEditorProvider.viewType
+        ) {
+            return null;
+        }
+
+        const documentKey = input.uri.toString();
+        const candidates: vscode.WebviewPanel[] = [];
+        const sessions = this.documentPanels.get(documentKey);
+        if (sessions) {
+            for (const session of sessions) {
+                candidates.push(session.panel);
+            }
+        }
+        const primary = this.webviewPanels.get(documentKey);
+        if (primary && !candidates.includes(primary)) {
+            candidates.push(primary);
+        }
+
+        const activeColumn = activeTab?.group?.viewColumn ?? vscode.window.tabGroups?.activeTabGroup?.viewColumn;
+        if (candidates.length > 0) {
+            if (activeColumn !== undefined) {
+                const inColumn = candidates.find(panel => panel.viewColumn === activeColumn);
+                if (inColumn) {
+                    return inColumn;
+                }
+            }
+            if (this.lastActivePanel && candidates.includes(this.lastActivePanel) && this.lastActivePanel.visible) {
+                return this.lastActivePanel;
+            }
+            return candidates.find(panel => panel.visible) ?? candidates[0] ?? null;
+        }
+
+        const visibleInColumn = allPanels.filter(
+            panel => panel.visible && (activeColumn === undefined || panel.viewColumn === activeColumn)
+        );
+        return visibleInColumn.length === 1 ? visibleInColumn[0] : null;
+    }
+
     private getActiveWebviewPanel(options?: { requireActive?: boolean }): vscode.WebviewPanel | null {
         if (this.lastActivePanel && this.lastActivePanel.active) {
             return this.lastActivePanel;
@@ -2140,6 +2185,12 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
                 this.lastActivePanel = panel;
                 return panel;
             }
+        }
+
+        const activeTabPanel = this.getActiveTabWebviewPanel(allPanels);
+        if (activeTabPanel) {
+            this.lastActivePanel = activeTabPanel;
+            return activeTabPanel;
         }
 
         if (options?.requireActive) {

@@ -113,3 +113,63 @@ test('columns are aligned as the file says, also in rows and columns that are ad
     const wider = 'left left center left right';
     assert.deepEqual(await alignments(), [wider, wider, wider]);
 });
+
+test('clicking a hover insert line focuses the editor so typing and undo work immediately', { timeout: 60_000 }, async t => {
+    const { reset, type, message, savedMarkdown, evaluate, connection, sessionId, settle } = await openTable(t);
+    const mouse = (type, { x, y }, buttons = 0) => connection.send('Input.dispatchMouseEvent', {
+        type, x, y, buttons, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: 1,
+    }, sessionId);
+    const focusOutsideEditor = () => evaluate(`(() => {
+        const button = document.querySelector('.toolbar-btn[data-command="bold"]');
+        button.focus();
+        return document.activeElement === button;
+    })()`);
+
+    // Add a column while focus is on a control outside #editor.
+    await reset(TABLE);
+    assert.equal(await focusOutsideEditor(), true);
+    const colBoundary = await evaluate(`(() => {
+        const cell = document.querySelector('#editor table thead th:first-child');
+        const rect = cell.getBoundingClientRect();
+        return { x: rect.right - 1, y: rect.top + rect.height / 2 };
+    })()`);
+    await mouse('mouseMoved', colBoundary);
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.md-table-insert-line.vertical')).display"), 'block');
+    await mouse('mousePressed', colBoundary, 1);
+    await mouse('mouseReleased', colBoundary);
+    await settle();
+    assert.equal(await evaluate('document.activeElement?.id'), 'editor', 'column insert should focus the editor');
+    await type('Q');
+    assert.equal(
+        await savedMarkdown(TABLE),
+        table('| a | Q | b |\n| :-- | --- | --: |', '| c |  | d |', '| e |  | f |')
+    );
+    await message({ type: 'historyCommand', direction: 'undo' });
+    await message({ type: 'historyCommand', direction: 'undo' });
+    assert.equal(await savedMarkdown(TABLE), TABLE, 'hover-inserted column undone');
+
+    // Add a row while focus is on a control outside #editor.
+    await reset(TABLE);
+    assert.equal(await focusOutsideEditor(), true);
+    const rowBoundary = await evaluate(`(() => {
+        const cell = document.querySelector('#editor table tbody tr:first-child td:first-child');
+        const rect = cell.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.bottom - 1 };
+    })()`);
+    await mouse('mouseMoved', rowBoundary);
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.md-table-insert-line.horizontal')).display"), 'block');
+    await mouse('mousePressed', rowBoundary, 1);
+    await mouse('mouseReleased', rowBoundary);
+    await settle();
+    assert.equal(await evaluate('document.activeElement?.id'), 'editor', 'row insert should focus the editor');
+    await type('Q');
+    assert.equal(
+        await savedMarkdown(TABLE),
+        table(HEADER, '| c | d |', '| Q |  |', '| e | f |')
+    );
+    await message({ type: 'historyCommand', direction: 'undo' });
+    await message({ type: 'historyCommand', direction: 'undo' });
+    assert.equal(await savedMarkdown(TABLE), TABLE, 'hover-inserted row undone');
+    assert.deepEqual(await evaluate('editorErrors'), []);
+});
+
