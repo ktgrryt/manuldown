@@ -1051,7 +1051,7 @@
   },
   "dependencies": {
     "@mixmark-io/domino": "^2.3.0",
-    "docx": "^9.17.0",
+    "docx": "^9.18.0",
     "katex": "^0.19.1",
     "marked": "^18.4.2",
     "mermaid": "^13.0.0",
